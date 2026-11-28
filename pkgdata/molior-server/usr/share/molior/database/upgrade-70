@@ -1,11 +1,10 @@
 #!/bin/sh
 
 # mirror: a mirror project.
-# mirrorversion: each version of a mirror:
-#   rolling:     not locked after an update, can be updated again
+# mirrorversion: each version of a mirror (a mirror that is not locked is a rolling mirror):
 #   autoupdate:  a rolling mirror that is updated automatically
 #   last_update: time of the last successful update
-# Rows are created for the existing mirrors, with rolling and autoupdate off and no last_update.
+# Rows are created for the existing mirrors, with autoupdate off and no last_update.
 
 psql -v ON_ERROR_STOP=1 molior <<EOSQL
 
@@ -22,7 +21,6 @@ CREATE TABLE mirrorversion (
     id serial PRIMARY KEY,
     mirror_id integer NOT NULL REFERENCES mirror(id) ON DELETE CASCADE,
     projectversion_id integer NOT NULL UNIQUE REFERENCES projectversion(id) ON DELETE CASCADE,
-    rolling boolean DEFAULT false NOT NULL,
     autoupdate boolean DEFAULT false NOT NULL,
     last_update timestamp with time zone
 );

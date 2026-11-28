@@ -208,8 +208,10 @@ function MirrorHeader({ mirror, name, version, onAction, isAdmin }) {
             <tr>
               <td className="pe-4 py-1"><strong>Rolling</strong></td>
               <td className="pe-5 py-1">
-                <i className={`bi ${mirror.rolling ? 'bi-check-lg text-success' : 'bi-dash'}`} />
-                {mirror.rolling && mirror.autoupdate && <span className="text-muted ms-2">updated automatically</span>}
+                <i className={`bi ${mirror.is_locked ? 'bi-lock-fill' : 'bi-check-lg text-success'}`} />
+                <span className="text-muted ms-2">
+                  {mirror.is_locked ? 'locked' : mirror.autoupdate ? 'updated automatically' : 'not locked'}
+                </span>
               </td>
               <td className="pe-4 py-1"><strong>Last Update</strong></td>
               <td className="py-1">{mirror.last_update ? new Date(mirror.last_update).toLocaleString() : '-'}</td>

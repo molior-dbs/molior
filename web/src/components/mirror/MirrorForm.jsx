@@ -45,7 +45,7 @@ function mirrorToForm(m, isCopy = false) {
     mirrorkeyserver: m.mirrorkeyserver || 'hkp://keyserver.ubuntu.com:80',
     mirrorfilter: m.mirrorfilter || '',
     mirrorfilterwithdeps: !!m.mirrorfilterwithdeps,
-    rolling: !!m.rolling,
+    rolling: !m.is_locked,
     autoupdate: !!m.autoupdate,
   };
 }
@@ -370,7 +370,7 @@ export default function MirrorForm({ mirror, copyFrom, onClose }) {
                   <label className="form-check-label fw-semibold" htmlFor="rolling">Rolling mirror</label>
                 </div>
                 <small className="text-muted d-block ms-4 mb-3">
-                  The mirror is not locked after its update and can be updated again.
+                  The mirror is not locked and can be updated again. Without it the mirror is locked.
                 </small>
                 <div className="form-check">
                   <input className="form-check-input" type="checkbox" id="autoupdate"

@@ -17,11 +17,12 @@ from ...db import get_db
 from ...responses import PaginationParams
 from ....logger import logger
 from ....model.build import Build
-from ....model.mirror import Mirror, MirrorVersion, get_mirrorversion
+from ....model.mirror import Mirror, MirrorVersion, get_mirrorversion, mirror_can_update
 from ....model.mirrorkey import MirrorKey
 from ....model.project import Project
 from ....model.projectversion import ProjectVersion
 from ....molior.configuration import Configuration
+from ....molior.mirror_update import start_mirror_update
 from ....molior.queues import enqueue_aptly
 from ....tools import array2db, db2array, escape_for_like
 
@@ -90,7 +91,6 @@ def get_mirror(name: str, version: str, current_user: CurrentUser = Depends(auth
         "dependency_policy": mirror.dependency_policy,
         "mirrorfilter": mirror.mirror_filter,
         "mirrorfilterwithdeps": bool(mirror.mirror_filter_with_deps),
-        "rolling": bool(mirrorversion and mirrorversion.rolling),
         "autoupdate": bool(mirrorversion and mirrorversion.autoupdate),
         "last_update": mirrorversion.last_update.isoformat() if mirrorversion and mirrorversion.last_update else None,
     }
@@ -274,9 +274,11 @@ async def create_mirror(
         dependency_policy=dependency_policy,
         mirror_filter=mirrorfilter,
         mirror_filter_with_deps=mirrorfilterwithdeps,
+        # a rolling mirror is not locked, it can be updated again
+        is_locked=not body.rolling,
     )
     db.add(mirror)
-    db.add(MirrorVersion(mirror=mirror_entry, projectversion=mirror, rolling=bool(body.rolling),
+    db.add(MirrorVersion(mirror=mirror_entry, projectversion=mirror,
                          autoupdate=bool(body.rolling) and bool(body.autoupdate)))
     db.commit()
 
@@ -348,8 +350,11 @@ async def update_mirror(
     if not mirrorkey:
         raise HTTPException(status_code=400, detail=f"Mirror keys not found for mirror {mirror.id}")
 
-    if mirror.is_locked:
-        raise HTTPException(status_code=400, detail="Mirror is locked")
+    # a new or failed mirror, or a ready rolling (not locked) one
+    if not mirror_can_update(mirror):
+        if mirror.mirror_state == "ready":
+            raise HTTPException(status_code=400, detail="Mirror is locked")
+        raise HTTPException(status_code=400, detail=f"Mirror cannot be edited in state {mirror.mirror_state}")
 
     mirrortype = body.mirrortype.strip()
     basemirror = body.basemirror.strip()
@@ -386,9 +391,8 @@ async def update_mirror(
     mirror.is_basemirror = mirrortype == "1"
     mirror.mirror_filter = mirrorfilter
     mirror.mirror_filter_with_deps = bool(body.mirrorfilterwithdeps) and bool(mirrorfilter)
-    mirrorversion = get_mirrorversion(db, mirror)
-    mirrorversion.rolling = bool(body.rolling)
-    mirrorversion.autoupdate = bool(body.rolling) and bool(body.autoupdate)
+    mirror.is_locked = not body.rolling
+    get_mirrorversion(db, mirror).autoupdate = bool(body.rolling) and bool(body.autoupdate)
     if mirrortype == "2":
         mirror.dependency_policy = dependency_policy
 
@@ -408,10 +412,7 @@ async def update_mirror(
     mirrorkey.keyserver = mirrorkeyserver
     db.commit()
 
-    if mirror.mirror_state == "init_error":
-        await enqueue_aptly({"init_mirror": [mirror.id]})
-    else:
-        await enqueue_aptly({"update_mirror": [mirror.id]})
+    await start_mirror_update(db, mirror, init_states=("init_error",))
     return "Mirror update started"
 
 

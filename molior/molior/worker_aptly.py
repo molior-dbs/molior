@@ -142,6 +142,41 @@ def mirror_resume_state(tasks, names):
     return None, []
 
 
+def get_mirror_build(session, mirror_id, build_id=None):
+    '''The mirror build of a mirror task: the given build, or the latest mirror build of the mirror
+    (a task without build id: a retry, or queued by an older molior).'''
+    query = session.query(Build).filter(Build.buildtype == "mirror", Build.projectversion_id == mirror_id)
+    if build_id:
+        return query.filter(Build.id == build_id).first()
+    return query.order_by(Build.id.desc()).first()
+
+
+def mirror_switch_names(sources, names):
+    '''Snapshot names for the update of a published mirror (rolling mirror).
+
+    The published snapshots cannot be deleted, so the new download gets a snapshot under the other name
+    ("<name>-tmp", or "<name>" if "<name>-tmp" is published, e.g. after an interrupted update), the publish
+    point is switched to it, then the old snapshot is deleted and the new one renamed to "<name>".
+
+    Args:
+        sources (list): sources of the publish point, [{"Component": ..., "Name": <snapshot>}, ...].
+        names (list): aptly mirror names, see mirror_aptly_names().
+
+    Returns:
+        list of (component, aptly mirror, published snapshot, new snapshot), None if a published snapshot
+        does not belong to the mirror.
+    '''
+    result = []
+    for source in sources:
+        published = source["Name"]
+        base = published[:-len("-tmp")] if published.endswith("-tmp") else published
+        if base not in names:
+            return None
+        new = base if published != base else f"{base}-tmp"
+        result.append((source["Component"], base, published, new))
+    return result
+
+
 def mirror_pending_tasks(tasks, names):
     '''Return the ids of aptly tasks still queued or running on the mirror (e.g. a snapshot or delete queued
     before a molior restart). aptly runs tasks on the same mirror one after the other.
@@ -212,7 +247,7 @@ async def startup_mirror():
                 # Continuing it would publish again; a retry or an update by the admin starts it again
                 continue
 
-            build = session.query(Build).filter(Build.buildtype == "mirror", Build.projectversion_id == mirror.id).first()
+            build = get_mirror_build(session, mirror.id)
             if not build:
                 logger.info("no build found for mirror %s", mirrorname)
                 await mirror.set_mirror_state("error")
@@ -275,8 +310,24 @@ async def update_mirror(build_id, base_mirror, base_mirror_version, mirror, vers
 
     aptly = get_aptly_connection()
 
+    # the snapshots of a published (rolling) mirror stay, finalize_mirror() switches the publish point
+    published = set()
+    with Session() as session:
+        query = session.query(ProjectVersion).join(Project).filter(Project.is_mirror.is_(True))
+        query = query.filter(func.lower(Project.name) == mirror.lower())
+        pv = query.filter(func.lower(ProjectVersion.name) == version.lower()).first()
+        if pv:
+            try:
+                sources = await aptly.mirror_publish_sources(base_mirror, base_mirror_version, mirror, version,
+                                                             pv.mirror_distribution, pv.mirror_slash_workaround)
+                published = {source["Name"] for source in sources or []}
+            except Exception as exc:
+                logger.warning("mirror update: could not look up the publish point of %s-%s: %s", mirror, version, exc)
+
     # snapshots left from an earlier (failed) run would hide the new download, finalize_mirror() reuses existing ones
     for name in mirror_aptly_names(base_mirror, base_mirror_version, mirror, version, components):
+        if name in published:
+            continue
         try:
             if await aptly.snapshot_exists(name):
                 task = await aptly.DELETE(f"/snapshots/{name}")
@@ -335,6 +386,8 @@ async def finalize_mirror(build_id, base_mirror, base_mirror_version,
             mirror_id = mirror.id
             mirror_state = mirror.mirror_state
             session.commit()
+            published_sources = None  # set when a published (rolling) mirror is switched to new snapshots
+            switch = []
 
             if mirror_state == "updating":
                 while True:
@@ -424,16 +477,31 @@ async def finalize_mirror(build_id, base_mirror, base_mirror_version,
                     while mirror_pending_tasks(await aptly.get_tasks() or [], names):
                         await asyncio.sleep(5)
 
-                    # a snapshot made after the download (e.g. queued before a restart) is used as is
-                    missing = [component for component, name in zip(components, names)
-                               if not await aptly.snapshot_exists(name)]
-                    if missing:
-                        task_ids = await aptly.mirror_snapshot(base_mirror, base_mirror_version,
-                                                               mirror_project, mirror_version, missing)
-                    else:
+                    published_sources = await aptly.mirror_publish_sources(
+                        base_mirror, base_mirror_version, mirror_project, mirror_version,
+                        mirror.mirror_distribution, mirror.mirror_slash_workaround)
+                    if published_sources:
+                        # a published (rolling) mirror: new snapshots, the publish point is switched to them below
+                        switch = mirror_switch_names(published_sources, names)
+                        if switch is None:
+                            raise AptlyError(f"published snapshots {published_sources} are not of the mirror {names}", "")
                         task_ids = []
-                except AptlyError as exc:
+                        for _, aptly_mirror, _, new in switch:
+                            if await aptly.snapshot_exists(new):  # left from an interrupted update
+                                await aptly.wait_task((await aptly.DELETE(f"/snapshots/{new}"))["ID"])
+                            task_ids.append(await aptly.mirror_snapshot_as(aptly_mirror, new))
+                    else:
+                        # a snapshot made after the download (e.g. queued before a restart) is used as is
+                        missing = [component for component, name in zip(components, names)
+                                   if not await aptly.snapshot_exists(name)]
+                        if missing:
+                            task_ids = await aptly.mirror_snapshot(base_mirror, base_mirror_version,
+                                                                   mirror_project, mirror_version, missing)
+                        else:
+                            task_ids = []
+                except Exception as exc:  # AptlyError, or the exception of a failed POST
                     logger.error("error creating mirror %s snapshot: %s", mirrorname, exc)
+                    await build.log("E: error creating mirror snapshot: {}\n".format(exc))
                     await mirror.set_mirror_state("error")
                     await build.set_publish_failed()
                     session.commit()
@@ -476,9 +544,17 @@ async def finalize_mirror(build_id, base_mirror, base_mirror_version,
                 await build.log("I: publishing mirror\n")
                 logger.debug("publishing snapshot: %s", mirrorname)
                 try:
-                    task_id = await aptly.mirror_publish(base_mirror, base_mirror_version, mirror_project, mirror_version,
-                                                         mirror.mirror_distribution, components, architectures,
-                                                         mirror.mirror_slash_workaround)
+                    if published_sources:
+                        await build.log("I: switching the published mirror to the new snapshots\n")
+                        task_id = await aptly.mirror_publish_switch(
+                            base_mirror, base_mirror_version, mirror_project, mirror_version,
+                            mirror.mirror_distribution,
+                            [{"Component": component, "Name": new} for component, _, _, new in switch],
+                            mirror.mirror_slash_workaround)
+                    else:
+                        task_id = await aptly.mirror_publish(base_mirror, base_mirror_version, mirror_project,
+                                                             mirror_version, mirror.mirror_distribution, components,
+                                                             architectures, mirror.mirror_slash_workaround)
                 except Exception as exc:
                     # keep the aptly mirror and its snapshots: the download may be hundreds of GB
                     logger.error("error publishing mirror %s snapshot: %s", mirrorname, str(exc))
@@ -549,7 +625,20 @@ async def finalize_mirror(build_id, base_mirror, base_mirror_version,
                                  {"id": mirror_id, "progress": upd_progress["PercentPackages"]})
                     await asyncio.sleep(5)
 
-            if mirror.project.is_basemirror:
+            # after a switch: the old snapshots are free now, the new ones get the mirror names
+            for _, _, old, new in switch:
+                try:
+                    if not await aptly.wait_task((await aptly.DELETE(f"/snapshots/{old}"))["ID"]):
+                        raise AptlyError("delete task failed", "")
+                    if new.endswith("-tmp"):
+                        if not await aptly.wait_task(await aptly.snapshot_rename(new, old)):
+                            raise AptlyError("rename task failed", "")
+                except Exception as exc:
+                    # the publish is done, the next update takes the published snapshot from aptly
+                    logger.warning("mirror %s: cleanup of snapshot %s failed: %s", mirrorname, old, exc)
+
+            # a rolling base mirror keeps its build environments on an update, "Rebuild Build Images" renews them
+            if mirror.project.is_basemirror and not switch:
                 await create_chroots(mirror, build, mirror_project, mirror_version, session)
             else:
                 await build.set_successful()
@@ -703,7 +792,9 @@ class AptlyWorker:
         await buildlogdone(build_id)
 
     async def _init_mirror(self, args):
+        # [mirror id] or [mirror id, build id]
         mirror_id = args[0]
+        build_id = args[1] if len(args) > 1 else None
 
         with Session() as session:
             mirror = session.query(ProjectVersion).filter(ProjectVersion.id == mirror_id).first()
@@ -711,10 +802,11 @@ class AptlyWorker:
                 logger.error("aptly worker: mirror with id %d not found", mirror_id)
                 return False
 
-            build = session.query(Build).filter(Build.projectversion_id == mirror_id and Build.buildtype == "mirror").first()
+            build = get_mirror_build(session, mirror_id, build_id)
             if not build:
-                logger.error("aptly worker: no build found for mirror with id %d", str(mirror_id))
+                logger.error("aptly worker: no build found for mirror with id %d", mirror_id)
                 return False
+            build_id = build.id
 
             await build.set_building()
             await build.logtitle("Create Mirror")
@@ -787,19 +879,20 @@ class AptlyWorker:
             await mirror.set_mirror_state("created")
             session.commit()
 
-        args = {"update_mirror": [mirror_id]}
+        args = {"update_mirror": [mirror_id, build_id]}
         await enqueue_aptly(args)
         return True
 
     async def _update_mirror(self, args):
+        # [mirror id] or [mirror id, build id]
         mirror_id = args[0]
+        build_id = args[1] if len(args) > 1 else None
 
         with Session() as session:
 
-            build = session.query(Build).filter(Build.projectversion_id == mirror_id and Build.buildtype == "mirror").first()
+            build = get_mirror_build(session, mirror_id, build_id)
             if not build:
-                await build.log("E: aptly worker: no build found for mirror with id %d\n" % str(mirror_id))
-                logger.error("aptly worker: no build found for mirror with id %d", str(mirror_id))
+                logger.error("aptly worker: no build found for mirror with id %d", mirror_id)
                 return
 
             mirror = session.query(ProjectVersion).filter(ProjectVersion.id == mirror_id).first()

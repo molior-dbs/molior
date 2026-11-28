@@ -13,11 +13,11 @@ from sqlalchemy.sql import or_
 from ...auth import CurrentUser, authenticated, require_admin
 from ...db import get_db
 from ...responses import PaginationParams
-from ....model.mirror import MirrorVersion
+from ....model.mirror import MirrorVersion, mirror_can_update
 from ....model.mirrorkey import MirrorKey
 from ....model.project import Project
 from ....model.projectversion import ProjectVersion
-from ....molior.queues import enqueue_aptly
+from ....molior.mirror_update import start_mirror_update
 from ....tools import db2array, escape_for_like
 
 router = APIRouter(tags=["mirrors"])
@@ -64,7 +64,6 @@ def _mirror_data(mirror, db):
         "dependency_policy": mirror.dependency_policy,
         "mirrorfilter": mirror.mirror_filter,
         "mirrorfilterwithdeps": bool(mirror.mirror_filter_with_deps),
-        "rolling": bool(mirrorversion and mirrorversion.rolling),
         "autoupdate": bool(mirrorversion and mirrorversion.autoupdate),
         "last_update": mirrorversion.last_update.isoformat() if mirrorversion and mirrorversion.last_update else None,
     }
@@ -131,17 +130,11 @@ async def update_mirror(
     mirror = db.query(ProjectVersion).filter(ProjectVersion.id == id).first()
     if not mirror:
         raise HTTPException(status_code=404, detail="Mirror not found")
-    mirrorversion = db.query(MirrorVersion).filter(MirrorVersion.projectversion_id == mirror.id).first()
-    rolling = bool(mirrorversion and mirrorversion.rolling)
-    if mirror.is_locked and not rolling:
-        raise HTTPException(status_code=400, detail="Mirror is locked")
-    # a rolling mirror can also be updated when it is ready
-    allowed = ("error", "init_error", "new", "ready") if rolling else ("error", "init_error", "new")
-    if mirror.mirror_state not in allowed:
+    # a new or failed mirror, or a ready rolling (not locked) one
+    if not mirror_can_update(mirror):
+        if mirror.mirror_state == "ready":
+            raise HTTPException(status_code=400, detail="Mirror is locked")
         raise HTTPException(status_code=400, detail=f"Mirror cannot be updated in state {mirror.mirror_state}")
 
-    if mirror.mirror_state in ("new", "init_error"):
-        await enqueue_aptly({"init_mirror": [mirror.id]})
-    else:
-        await enqueue_aptly({"update_mirror": [mirror.id]})
+    await start_mirror_update(db, mirror)
     return "Successfully started update on mirror"

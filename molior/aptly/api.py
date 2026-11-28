@@ -346,11 +346,7 @@ class AptlyApi:
 
         # remove publish (may fail)
         try:
-            # in the url aptly takes '_' as '/' and '__' as '_'
-            if slash_workaround:
-                dist = mirror_distribution.replace("/", "_-").replace("_", "__")
-            else:
-                dist = mirror_distribution.replace("_", "__").replace("/", "_")
+            dist = self.publish_dist_url(mirror_distribution, slash_workaround)
             task = await self.DELETE(f"/publish/{publish_name}/{dist}")
             await self.wait_task(task["ID"])
         except Exception:
@@ -398,6 +394,71 @@ class AptlyApi:
             task = await self.DELETE(f"/snapshots/{name}")
             await self.wait_task(task["ID"])
         return True
+
+    @staticmethod
+    def publish_dist_url(mirror_distribution, slash_workaround=False):
+        """
+        The distribution of a mirror publish point as aptly takes it in the url: '_' is '/' and '__' is '_'.
+        """
+        if slash_workaround:
+            return mirror_distribution.replace("/", "_-").replace("_", "__")
+        return mirror_distribution.replace("_", "__").replace("/", "_")
+
+    async def mirror_publish_sources(self, base_mirror, base_mirror_version, mirror, version,
+                                     mirror_distribution, slash_workaround=False):
+        """
+        The sources of the publish point of a mirror.
+
+        Returns:
+            list: [{"Component": ..., "Name": <snapshot>}, ...], None if the mirror is not published (404).
+
+        Raises:
+            AptlyError: on any other answer, so that an error is not taken for "not published".
+        """
+        _, publish_name = self.get_aptly_names(base_mirror, base_mirror_version, mirror, version, is_mirror=True)
+        dist = self.publish_dist_url(mirror_distribution, slash_workaround)
+        async with aiohttp.ClientSession() as http:
+            async with http.get(f"{self.url}/publish/{publish_name}/{dist}", auth=self.auth) as resp:
+                if resp.status in self.SUCCESS:
+                    return json.loads(await resp.text()).get("Sources") or []
+                if resp.status == 404:
+                    return None
+                raise AptlyError(f"publish lookup '{publish_name}/{dist}' failed: HTTP {resp.status}", await resp.text())
+
+    async def mirror_snapshot_as(self, mirrorname, snapshot_name):
+        """
+        Creates a snapshot with the given name from an aptly mirror.
+
+        Returns:
+            int: aptly task ID
+        """
+        task = await self.POST(f"/mirrors/{mirrorname}/snapshots", data={"Name": snapshot_name})
+        return task["ID"]
+
+    async def mirror_publish_switch(self, base_mirror, base_mirror_version, mirror, version,
+                                    mirror_distribution, sources, slash_workaround=False):
+        """
+        Switches the publish point of a mirror to other snapshots (aptly publish update).
+
+        Args:
+            sources (list): [{"Component": ..., "Name": <snapshot>}, ...], all components of the publish point.
+
+        Returns:
+            int: aptly task ID
+        """
+        _, publish_name = self.get_aptly_names(base_mirror, base_mirror_version, mirror, version, is_mirror=True)
+        dist = self.publish_dist_url(mirror_distribution, slash_workaround)
+        data = {
+            "Snapshots": sources,
+            "Signing": {
+                "Batch": True,
+                "GpgKey": self.gpg_key,
+                "PassphraseFile": self.PASSPHRASE_FILE,
+            },
+            "AcquireByHash": True,
+        }
+        task = await self.PUT(f"/publish/{publish_name}/{dist}", data=data)
+        return task["ID"]
 
     async def mirror_snapshot(self, base_mirror, base_mirror_version, mirror, version, components):
         """

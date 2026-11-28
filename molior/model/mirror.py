@@ -5,6 +5,9 @@ from sqlalchemy.orm import relationship
 
 from .database import Base
 
+# a mirror in one of these states can be initialized or updated again, also when it is locked
+MIRROR_RETRY_STATES = ("error", "init_error", "new")
+
 
 class Mirror(Base):
     """
@@ -22,8 +25,8 @@ class Mirror(Base):
 class MirrorVersion(Base):
     """
     State of one version of a mirror (a projectversion of a mirror project).
+    A mirror that is not locked (projectversion.is_locked) is a rolling mirror: it can be updated again.
 
-    rolling:     the mirror is not locked after its update, it can be updated again
     autoupdate:  a rolling mirror that is updated automatically
     last_update: time of the last successful update
     """
@@ -35,7 +38,6 @@ class MirrorVersion(Base):
     mirror = relationship(Mirror, back_populates="versions")
     projectversion_id = Column(ForeignKey("projectversion.id", ondelete="CASCADE"), nullable=False, unique=True)
     projectversion = relationship("ProjectVersion")
-    rolling = Column(Boolean, nullable=False, default=False)
     autoupdate = Column(Boolean, nullable=False, default=False)
     last_update = Column(DateTime(timezone=True))
 
@@ -56,13 +58,21 @@ def get_mirrorversion(session, projectversion):
     return mirrorversion
 
 
+def mirror_can_update(projectversion):
+    """
+    A new or failed mirror can be initialized or updated again, a ready one only if it is rolling (not locked).
+    """
+    if projectversion.mirror_state in MIRROR_RETRY_STATES:
+        return True
+    return projectversion.mirror_state == "ready" and not projectversion.is_locked
+
+
 def mirror_update_done(session, projectversion):
     """
-    Called when a mirror update was successful: sets last_update, and locks the mirror unless it is rolling.
-    Does not create a missing row (the build environments of a base mirror end in parallel), such a mirror is locked.
+    Called when a mirror update was successful: sets last_update. The lock is set when the mirror is created or
+    edited (not rolling), the update does not change it.
+    Does not create a missing row (the build environments of a base mirror end in parallel).
     """
     mirrorversion = session.query(MirrorVersion).filter(MirrorVersion.projectversion_id == projectversion.id).first()
     if mirrorversion:
         mirrorversion.last_update = datetime.now(timezone.utc)
-    if not (mirrorversion and mirrorversion.rolling):
-        projectversion.is_locked = True
