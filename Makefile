@@ -11,7 +11,7 @@ K3D_VERSION ?= v5.9.0
 K3D_REGISTRY_PORT ?= 5000
 K3D_WEB_PORT ?= 8000
 K3D_APTLY_PORT ?= 8080
-APTLY_TARGET ?= release
+APTLY_TARGET ?= ci  # FIXME: switch to release once aptly 1.6.4 is released
 K3D_REGISTRY = k3d-$(K3D_CLUSTER)-registry
 
 ifndef MOLIOR_REGISTRY
