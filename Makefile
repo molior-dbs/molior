@@ -116,12 +116,23 @@ install:  ## Install molior with the helm chart (VALUES=<values file>, after dep
 	@test -z "$(VALUES)" || test -f "$(VALUES)" || { echo "VALUES file $(VALUES) not found"; exit 1; }
 	kubectl create namespace $(NAMESPACE) --dry-run=client -o yaml \
 		| kubectl apply -f -
-	kubectl get secret molior-passwords >/dev/null 2>&1 || kubectl create secret generic molior-passwords \
-		--from-literal=molior-password=molior-dev --from-literal=aptly-password=molior-dev \
-		--from-literal=registry-password=molior-dev
-	helm install molior charts/ $(if $(VALUES),-f $(VALUES)) \
+	@if ! kubectl -n $(NAMESPACE) get secret molior-passwords >/dev/null 2>&1; then touch .new-secrets; fi
+	helm install --namespace=$(NAMESPACE) molior charts/ $(if $(VALUES),-f $(VALUES)) \
 		--set registry.host=$(MOLIOR_REGISTRY) $(if $(MOLIOR_REGISTRY_PORT),--set registry.port=$(MOLIOR_REGISTRY_PORT)) --set molior.dev=$(MOLIOR_DEV) \
 		--set aptly.publicUrl=http://localhost:$(K3D_APTLY_PORT)
+	@if test -f .new-secrets; then \
+		rm .new-secrets; \
+		MOLIOR_PWD=$$(kubectl -n $(NAMESPACE) get secret molior-passwords -o jsonpath='{.data.molior-password}' 2>/dev/null | base64 -d 2>/dev/null); \
+		APTLY_PWD=$$(kubectl -n $(NAMESPACE) get secret molior-passwords -o jsonpath='{.data.aptly-password}' 2>/dev/null | base64 -d 2>/dev/null); \
+		REGISTRY_PWD=$$(kubectl -n $(NAMESPACE) get secret molior-passwords -o jsonpath='{.data.registry-password}' 2>/dev/null | base64 -d 2>/dev/null); \
+		echo ""; \
+		echo "Created molior-passwords secret with random values:"; \
+		echo "  molior-password: $${MOLIOR_PWD}"; \
+		echo "  aptly-password:  $${APTLY_PWD}"; \
+		echo "  registry-password: $${REGISTRY_PWD}"; \
+	else \
+		echo "Using existing molior-passwords secret"; \
+	fi
 
 reload: docker-images-molior deploy-molior  ## Rebuild molior, push it and restart its pod (dev loop)
 	kubectl rollout restart deployment/molior
