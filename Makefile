@@ -1,5 +1,5 @@
 # molior: build, test and run locally in k3d. `make` or `make help` lists the targets.
-# Local Development targets work on the local k3d cluster (kubectl context k3d-$(K3D_CLUSTER), not the current context).
+# The kubectl and helm targets use the current kubectl context; the k3d targets the cluster K3D_CLUSTER.
 
 MOLIOR_VERSION ?= dev
 export NAMESPACE := molior
