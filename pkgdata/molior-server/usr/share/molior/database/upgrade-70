@@ -1,0 +1,43 @@
+#!/bin/sh
+
+# mirror: a mirror project.
+# mirrorversion: each version of a mirror:
+#   rolling:     not locked after an update, can be updated again
+#   autoupdate:  a rolling mirror that is updated automatically
+#   last_update: time of the last successful update
+# Rows are created for the existing mirrors, with rolling and autoupdate off and no last_update.
+
+psql -v ON_ERROR_STOP=1 molior <<EOSQL
+
+BEGIN;
+
+CREATE TABLE mirror (
+    id serial PRIMARY KEY,
+    project_id integer NOT NULL UNIQUE REFERENCES project(id) ON DELETE CASCADE
+);
+ALTER TABLE mirror OWNER TO molior;
+ALTER SEQUENCE mirror_id_seq OWNER TO molior;
+
+CREATE TABLE mirrorversion (
+    id serial PRIMARY KEY,
+    mirror_id integer NOT NULL REFERENCES mirror(id) ON DELETE CASCADE,
+    projectversion_id integer NOT NULL UNIQUE REFERENCES projectversion(id) ON DELETE CASCADE,
+    rolling boolean DEFAULT false NOT NULL,
+    autoupdate boolean DEFAULT false NOT NULL,
+    last_update timestamp with time zone
+);
+ALTER TABLE mirrorversion OWNER TO molior;
+ALTER SEQUENCE mirrorversion_id_seq OWNER TO molior;
+CREATE INDEX ix_mirrorversion_mirror_id ON mirrorversion USING btree (mirror_id);
+
+INSERT INTO mirror (project_id)
+    SELECT id FROM project WHERE is_mirror ORDER BY id;
+
+INSERT INTO mirrorversion (mirror_id, projectversion_id)
+    SELECT mirror.id, projectversion.id FROM projectversion
+    JOIN mirror ON mirror.project_id = projectversion.project_id
+    ORDER BY projectversion.id;
+
+COMMIT;
+
+EOSQL

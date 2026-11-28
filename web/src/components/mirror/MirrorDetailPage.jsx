@@ -7,7 +7,7 @@
  */
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams, useNavigate, NavLink, Routes, Route, Navigate } from 'react-router-dom';
-import { fetchMirror, fetchMirrorDependents, fetchMirrorAptSources, deleteMirror, updateMirror, rebuildBuildImages } from '../../api/mirrors';
+import { fetchMirror, fetchMirrorDependents, fetchMirrorAptSources, deleteMirror, updateMirror, canUpdateMirror, rebuildBuildImages } from '../../api/mirrors';
 import { useAuth } from '../../context/AuthContext';
 import MirrorForm from './MirrorForm';
 import ConfirmModal from '../build/ConfirmModal';
@@ -76,11 +76,13 @@ function MirrorHeader({ mirror, name, version, onAction, isAdmin }) {
                 <i className="bi bi-copy me-2" />Copy
               </button>
             </li>
-            <li>
-              <button className="dropdown-item" onClick={() => onAction('update')}>
-                <i className="bi bi-arrow-clockwise me-2" />Update
-              </button>
-            </li>
+            {canUpdateMirror(mirror) && (
+              <li>
+                <button className="dropdown-item" onClick={() => onAction('update')}>
+                  <i className="bi bi-arrow-clockwise me-2" />Update
+                </button>
+              </li>
+            )}
             {isAdmin && mirror.is_basemirror && (
               <li>
                 <button className="dropdown-item" onClick={() => onAction('rebuildimages')}>
@@ -203,6 +205,15 @@ function MirrorHeader({ mirror, name, version, onAction, isAdmin }) {
                 <td colSpan={2} />
               </tr>
             )}
+            <tr>
+              <td className="pe-4 py-1"><strong>Rolling</strong></td>
+              <td className="pe-5 py-1">
+                <i className={`bi ${mirror.rolling ? 'bi-check-lg text-success' : 'bi-dash'}`} />
+                {mirror.rolling && mirror.autoupdate && <span className="text-muted ms-2">updated automatically</span>}
+              </td>
+              <td className="pe-4 py-1"><strong>Last Update</strong></td>
+              <td className="py-1">{mirror.last_update ? new Date(mirror.last_update).toLocaleString() : '-'}</td>
+            </tr>
           </tbody>
         </table>
       </div>
@@ -383,6 +394,7 @@ export default function MirrorDetailPage() {
   const [mirror,    setMirror]    = useState(null);
   const [loadError, setLoadError] = useState('');
   const [modal,     setModal]     = useState(null);
+  const [actionError, setActionError] = useState('');
 
   const base = `/mirror/${name}/${version}`;
 
@@ -404,7 +416,11 @@ export default function MirrorDetailPage() {
 
   function onAction(type) {
     if (type === 'update') {
-      if (mirror) updateMirror(mirror.id).catch(() => {});
+      if (!mirror) return;
+      setActionError('');
+      updateMirror(mirror.id)
+        .then(reload)
+        .catch(e => setActionError(`Update failed: ${e.message}`));
       return;
     }
     setModal({ type });
@@ -447,6 +463,9 @@ export default function MirrorDetailPage() {
       {/* ── Header ── */}
       {loadError && (
         <div className="alert alert-danger py-2">Failed to load mirror: {loadError}</div>
+      )}
+      {actionError && (
+        <div className="alert alert-danger py-2">{actionError}</div>
       )}
       <MirrorHeader mirror={mirror} name={name} version={version} onAction={onAction} isAdmin={!!currentUser?.is_admin} />
 

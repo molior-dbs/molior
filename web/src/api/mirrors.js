@@ -37,6 +37,13 @@ export async function deleteMirror(name, version) {
   if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.detail || res.status); }
 }
 
+/** Same rule as POST /api/mirror/{id}/update: a mirror in error or new, or a rolling mirror that is ready. */
+export function canUpdateMirror(mirror) {
+  if (mirror.is_locked && !mirror.rolling) return false;
+  const states = mirror.rolling ? ['error', 'init_error', 'new', 'ready'] : ['error', 'init_error', 'new'];
+  return states.includes(mirror.state);
+}
+
 export async function updateMirror(id) {
   const res = await fetch(apiUrl(`/api/mirror/${id}/update`), { method: 'POST', credentials: 'same-origin' });
   if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.detail || res.status); }

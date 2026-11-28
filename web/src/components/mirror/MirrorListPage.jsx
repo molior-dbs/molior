@@ -9,7 +9,7 @@
  */
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { fetchMirrors, deleteMirror, updateMirror } from '../../api/mirrors';
+import { fetchMirrors, deleteMirror, updateMirror, canUpdateMirror } from '../../api/mirrors';
 import MirrorForm from './MirrorForm';
 import ConfirmModal from '../build/ConfirmModal';
 import ContextMenu from '../common/ContextMenu';
@@ -92,7 +92,9 @@ export default function MirrorListPage() {
           <li><button className="dropdown-item" onClick={() => { navigate(`/mirror/${ctxMenu.m.name}/${ctxMenu.m.version}`); setCtxMenu(null); }}><i className="bi bi-list me-2" />Details</button></li>
           <li><button className="dropdown-item" onClick={() => { setModal({ type: 'edit', mirror: ctxMenu.m }); setCtxMenu(null); }}><i className="bi bi-pencil me-2" />Edit</button></li>
           <li><button className="dropdown-item" onClick={() => { setModal({ type: 'copy', mirror: ctxMenu.m }); setCtxMenu(null); }}><i className="bi bi-copy me-2" />Copy</button></li>
-          <li><button className="dropdown-item" onClick={() => { updateMirror(ctxMenu.m.id).catch(() => {}); setCtxMenu(null); }}><i className="bi bi-arrow-clockwise me-2" />Update</button></li>
+          {canUpdateMirror(ctxMenu.m) && (
+            <li><button className="dropdown-item" onClick={() => { updateMirror(ctxMenu.m.id).catch(() => {}); setCtxMenu(null); }}><i className="bi bi-arrow-clockwise me-2" />Update</button></li>
+          )}
           <li><button className="dropdown-item text-danger" onClick={() => { setModal({ type: 'delete', mirror: ctxMenu.m }); setCtxMenu(null); }}><i className="bi bi-trash me-2" />Delete</button></li>
         </ContextMenu>
       )}
@@ -223,11 +225,13 @@ export default function MirrorListPage() {
                           <i className="bi bi-copy me-2" />Copy
                         </button>
                       </li>
-                      <li>
-                        <button className="dropdown-item" onClick={() => updateMirror(m.id)}>
-                          <i className="bi bi-arrow-clockwise me-2" />Update
-                        </button>
-                      </li>
+                      {canUpdateMirror(m) && (
+                        <li>
+                          <button className="dropdown-item" onClick={() => updateMirror(m.id).catch(() => {})}>
+                            <i className="bi bi-arrow-clockwise me-2" />Update
+                          </button>
+                        </li>
+                      )}
                       <li>
                         <button className="dropdown-item text-danger" onClick={() => setModal({ type: 'delete', mirror: m })}>
                           <i className="bi bi-trash me-2" />Delete

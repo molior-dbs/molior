@@ -23,6 +23,7 @@ from ..model.build import Build
 from ..model.project import Project
 from ..model.projectversion import ProjectVersion, get_projectversion_byid
 from ..model.chroot import Chroot
+from ..model.mirror import Mirror, MirrorVersion, mirror_update_done
 from ..model.mirrorkey import MirrorKey
 from ..model.buildtask import BuildTask
 from ..model.sourepprover import SouRepProVer
@@ -552,7 +553,7 @@ async def finalize_mirror(build_id, base_mirror, base_mirror_version,
                 await create_chroots(mirror, build, mirror_project, mirror_version, session)
             else:
                 await build.set_successful()
-                mirror.is_locked = True
+                mirror_update_done(session, mirror)
                 await mirror.set_mirror_state("ready")
                 session.commit()
 
@@ -864,7 +865,7 @@ class AptlyWorker:
                 if mirror.project.is_basemirror:
                     await create_chroots(mirror, build, mirror.project.name, mirror.name, session)
                 else:
-                    mirror.is_locked = True
+                    mirror_update_done(session, mirror)
                     await mirror.set_mirror_state("ready")
                     await build.set_successful()
                     session.commit()
@@ -1577,6 +1578,8 @@ class AptlyWorker:
             mirrorkey = session.query(MirrorKey).filter(MirrorKey.projectversion_id == mirror.id).first()
             if mirrorkey:
                 session.delete(mirrorkey)
+            # the foreign keys cascade too, deleted here so it does not depend on the database
+            session.query(MirrorVersion).filter(MirrorVersion.projectversion_id == mirror.id).delete()
             session.commit()
 
             session.delete(mirror)
@@ -1584,6 +1587,7 @@ class AptlyWorker:
 
             # delete parent project if no mirror versions left
             if not project.projectversions:
+                session.query(Mirror).filter(Mirror.project_id == project.id).delete()
                 session.delete(project)
 
             session.commit()

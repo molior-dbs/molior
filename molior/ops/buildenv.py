@@ -4,6 +4,7 @@ from ..logger import logger
 from ..model.database import Session
 from ..model.build import Build
 from ..model.chroot import Chroot
+from ..model.mirror import mirror_update_done
 from ..molior.queues import enqueue_task, buildlog
 
 
@@ -115,7 +116,7 @@ async def CreateBuildEnv(chroot_id, build_id, dist,
 
         chroot = session.query(Chroot).filter(Chroot.id == chroot_id).first()
         chroot.ready = True
-        chroot.basemirror.is_locked = True
+        mirror_update_done(session, chroot.basemirror)
         chroot.basemirror.mirror_state = "ready"
 
         session.commit()

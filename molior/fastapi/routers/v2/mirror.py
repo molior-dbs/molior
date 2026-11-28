@@ -17,6 +17,7 @@ from ...db import get_db
 from ...responses import PaginationParams
 from ....logger import logger
 from ....model.build import Build
+from ....model.mirror import Mirror, MirrorVersion, get_mirrorversion
 from ....model.mirrorkey import MirrorKey
 from ....model.project import Project
 from ....model.projectversion import ProjectVersion
@@ -50,6 +51,8 @@ def get_mirror(name: str, version: str, current_user: CurrentUser = Depends(auth
     mirrorkeyurl = mirrorkey.keyurl if mirrorkey else ""
     mirrorkeyids = mirrorkey.keyids[1:-1] if mirrorkey and mirrorkey.keyids else ""
     mirrorkeyserver = mirrorkey.keyserver if mirrorkey else ""
+
+    mirrorversion = db.query(MirrorVersion).filter(MirrorVersion.projectversion_id == mirror.id).first()
 
     apt_url = mirror.get_apt_repo(url_only=True)
     basemirror_id = -1
@@ -87,6 +90,9 @@ def get_mirror(name: str, version: str, current_user: CurrentUser = Depends(auth
         "dependency_policy": mirror.dependency_policy,
         "mirrorfilter": mirror.mirror_filter,
         "mirrorfilterwithdeps": bool(mirror.mirror_filter_with_deps),
+        "rolling": bool(mirrorversion and mirrorversion.rolling),
+        "autoupdate": bool(mirrorversion and mirrorversion.autoupdate),
+        "last_update": mirrorversion.last_update.isoformat() if mirrorversion and mirrorversion.last_update else None,
     }
 
 
@@ -164,6 +170,8 @@ class CreateMirrorBody(BaseModel):
     dependencylevel: Optional[str] = "strict"
     mirrorfilter: Optional[str] = ""
     mirrorfilterwithdeps: Optional[bool] = False
+    rolling: Optional[bool] = False
+    autoupdate: Optional[bool] = False
 
 
 @router.post("/mirror")
@@ -243,6 +251,14 @@ async def create_mirror(
         mirror_project = Project(name=mirrorname, is_mirror=True, is_basemirror=is_basemirror)
         db.add(mirror_project)
 
+    # the mirror row of the project: created with a new mirror project, or by upgrade-70 for the existing ones
+    mirror_entry = None
+    if mirror_project.id:
+        mirror_entry = db.query(Mirror).filter(Mirror.project_id == mirror_project.id).first()
+    if not mirror_entry:
+        mirror_entry = Mirror(project=mirror_project)
+        db.add(mirror_entry)
+
     mirror = ProjectVersion(
         name=mirrorversion,
         project=mirror_project,
@@ -260,6 +276,8 @@ async def create_mirror(
         mirror_filter_with_deps=mirrorfilterwithdeps,
     )
     db.add(mirror)
+    db.add(MirrorVersion(mirror=mirror_entry, projectversion=mirror, rolling=bool(body.rolling),
+                         autoupdate=bool(body.rolling) and bool(body.autoupdate)))
     db.commit()
 
     mirrorkey = MirrorKey(
@@ -306,6 +324,8 @@ class EditMirrorBody(BaseModel):
     dependencylevel: Optional[str] = "strict"
     mirrorfilter: Optional[str] = ""
     mirrorfilterwithdeps: Optional[bool] = False
+    rolling: Optional[bool] = False
+    autoupdate: Optional[bool] = False
 
 
 @router.put("/mirror/{name}/{version}")
@@ -366,6 +386,9 @@ async def update_mirror(
     mirror.is_basemirror = mirrortype == "1"
     mirror.mirror_filter = mirrorfilter
     mirror.mirror_filter_with_deps = bool(body.mirrorfilterwithdeps) and bool(mirrorfilter)
+    mirrorversion = get_mirrorversion(db, mirror)
+    mirrorversion.rolling = bool(body.rolling)
+    mirrorversion.autoupdate = bool(body.rolling) and bool(body.autoupdate)
     if mirrortype == "2":
         mirror.dependency_policy = dependency_policy
 
