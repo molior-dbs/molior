@@ -33,6 +33,9 @@ ADD tests/system/ctzpos-cups.tar.xz /srv/ctzpos-cups/
 RUN test -s /srv/ctzpos-cups/dists/stretch/InRelease || \
     (echo "tests/system/ctzpos-cups.tar.xz is not extracted: git lfs pull" >&2; exit 1)
 
+# COPY and ADD keep the file modes of the build context: with umask 027 (files 640) user tester could not read them
+RUN chmod -R a+rX /tests /srv/ctzpos-cups
+
 ENV CHROME_BIN=/usr/bin/chromium \
     CHROMEDRIVER=/usr/bin/chromedriver \
     MOLIOR_URL=http://web:8000
