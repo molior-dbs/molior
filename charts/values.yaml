@@ -55,7 +55,13 @@ aptly:
   swiftPublishEndpoints: {}
   azurePublishEndpoints: {}
 
+# Host path volumes (use hostPath instead of PVCs)
+# Set this map to enable hostPath volumes; leave unset for PVC-based storage.
+# hostPaths:
+#   base: /data
+
 # Size requested by the PVCs. 100Mi is enough for a test cluster, set real sizes per instance.
+# Only used when hostPaths is unset.
 storage:
   molior: 100Mi
   aptly: 100Mi

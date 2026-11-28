@@ -461,12 +461,12 @@ jobs:
 
       - name: Push images
         if: ${{ !startsWith(github.ref_name, 'dependabot/') }}
-        run: make push REGISTRY="$IMAGE_PREFIX"
+        run: make push MOLIOR_REGISTRY="$IMAGE_PREFIX"
 
       # the same images as <image>:latest (only the tag is new, the layers are already pushed)
       - name: Push latest tag
         if: ${{ !startsWith(github.ref_name, 'dependabot/') && env.TARGET != 'dev' }}
-        run: make push REGISTRY="$IMAGE_PREFIX" MOLIOR_VERSION=latest
+        run: make push MOLIOR_REGISTRY="$IMAGE_PREFIX" MOLIOR_VERSION=latest
 
       - name: Summary
         if: always()

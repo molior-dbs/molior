@@ -70,9 +70,15 @@ spec:
               name: aptly
       restartPolicy: Always
       volumes:
+{{- if not (empty .Values.hostPaths) }}
+        - name: aptly
+          hostPath:
+            path: {{ .Values.hostPaths.base }}/aptly
+{{- else }}
         - name: aptly
           persistentVolumeClaim:
             claimName: aptly
+{{- end }}
         - name: aptly-conf
           configMap:
             name: aptly-cm

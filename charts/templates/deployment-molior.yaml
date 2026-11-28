@@ -152,15 +152,24 @@ spec:
       terminationGracePeriodSeconds: {{ .Values.molior.terminationGracePeriodSeconds }}
       restartPolicy: Always
       volumes:
+{{- if not (empty .Values.hostPaths) }}
+        - name: molior
+          hostPath:
+            path: {{ .Values.hostPaths.base }}/molior
+        - name: postgres
+          hostPath:
+            path: {{ .Values.hostPaths.base }}/postgres
+{{- else }}
         - name: molior
           persistentVolumeClaim:
             claimName: molior
-        # unix socket of postgres, shared by molior-server and molior-postgres, only needed while the pod runs
-        - name: pgsock
-          emptyDir: {}
         - name: postgres
           persistentVolumeClaim:
             claimName: postgres
+{{- end }}
+        # unix socket of postgres, shared by molior-server and molior-postgres, only needed while the pod runs
+        - name: pgsock
+          emptyDir: {}
         - configMap:
             name: molior-cm3
           name: molior-cm3

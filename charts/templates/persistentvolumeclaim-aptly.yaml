@@ -1,3 +1,4 @@
+{{- if empty .Values.hostPaths }}
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -16,3 +17,4 @@ spec:
   resources:
     requests:
       storage: {{ .Values.storage.aptly }}
+{{- end }}

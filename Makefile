@@ -133,8 +133,7 @@ redeploy: docker-images deploy  ## Rebuild and push all images, install molior a
 # --cascade foreground: helm waits until the pods are gone (default: background, the old pods still terminate while
 # a new install starts them again, two aptly or postgres on the same volume)
 uninstall:  ## Uninstall molior (the volumes stay)
-	helm uninstall --ignore-not-found --cascade foreground --wait --timeout 300s molior
-	kubectl wait --for=delete pod -l 'app in ($(ALL_APPS))' --timeout=300s
+	helm uninstall --ignore-not-found --cascade foreground --wait molior
 
 delete-cluster:  ## Delete the cluster (the registry and its images stay)
 	k3d cluster delete $(K3D_CLUSTER)
