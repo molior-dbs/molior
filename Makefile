@@ -11,6 +11,7 @@ K3D_VERSION ?= v5.9.0
 K3D_REGISTRY_PORT ?= 5000
 K3D_WEB_PORT ?= 8000
 K3D_APTLY_PORT ?= 8080
+APTLY_TARGET ?= release
 K3D_REGISTRY = k3d-$(K3D_CLUSTER)-registry
 
 ifndef MOLIOR_REGISTRY
@@ -89,21 +90,22 @@ create-cluster:  ## Create the cluster and its registry (web UI http://localhost
 		--k3s-arg "--disable=traefik@server:0" \
 		--k3s-arg "--disable=metrics-server@server:0"
 
-docker-images: docker-images-molior docker-images-aptly  ## Build the images (molior, molior-postgres, aptly, molior-nginx)
-
-BUILD_BASE = $(DOCKERCMD) inspect molior-base:dev >/dev/null 2>&1 || (echo Building base docker image...; \
-	$(DOCKERCMD) build -f docker/molior/molior-base.Dockerfile -t molior-base:dev .)
-
 docker-image-base:
-	@$(BUILD_BASE)
+	@test -z "$$( $(DOCKERCMD) inspect molior-base:dev 2>/dev/null )" || (echo Building base docker image...; \
+		$(DOCKERCMD) build -f docker/molior/molior-base.Dockerfile -t molior-base:dev .)
 
-docker-images-molior: docker-image-base
+docker-images: docker-image-base  ## Build the images (molior, molior-postgres, aptly, molior-nginx)
 	$(DOCKERCMD) build $(IMAGE_LABEL) -f docker/molior/molior-dev.Dockerfile -t molior:dev .
 	$(DOCKERCMD) build $(IMAGE_LABEL) -f docker/molior/postgres.Dockerfile -t molior-postgres:dev .
-
-docker-images-aptly:
-	$(DOCKERCMD) build $(IMAGE_LABEL) -f docker/aptly/aptly.Dockerfile -t aptly:dev .
+	$(DOCKERCMD) build $(IMAGE_LABEL) --build-arg APTLY_TARGET=$(APTLY_TARGET) -f docker/aptly/aptly.Dockerfile -t aptly:dev .
 	$(DOCKERCMD) build $(IMAGE_LABEL) -f docker/aptly/nginx.Dockerfile -t molior-nginx:dev .
+
+docker-images-nocache:  ## Build all images without cache
+	$(DOCKERCMD) build --no-cache $(IMAGE_LABEL) -f docker/molior/molior-base.Dockerfile -t molior-base:dev .
+	$(DOCKERCMD) build --no-cache $(IMAGE_LABEL) -f docker/molior/molior-dev.Dockerfile -t molior:dev .
+	$(DOCKERCMD) build --no-cache $(IMAGE_LABEL) -f docker/molior/postgres.Dockerfile -t molior-postgres:dev .
+	$(DOCKERCMD) build --no-cache $(IMAGE_LABEL) --build-arg APTLY_TARGET=$(APTLY_TARGET) -f docker/aptly/aptly.Dockerfile -t aptly:dev .
+	$(DOCKERCMD) build --no-cache $(IMAGE_LABEL) -f docker/aptly/nginx.Dockerfile -t molior-nginx:dev .
 
 deploy:  ## Push the images to the cluster registry (published on localhost)
 	$(call push-images,localhost:$(K3D_REGISTRY_PORT),$(MOLIOR_VERSION),$(IMAGES))
@@ -134,9 +136,7 @@ install:  ## Install molior with the helm chart (VALUES=<values file>, after dep
 		echo "Using existing molior-passwords secret"; \
 	fi
 
-reload: docker-images-molior deploy-molior  ## Rebuild molior, push it and restart its pod (dev loop)
-	kubectl rollout restart deployment/molior
-	kubectl rollout status deployment/molior --timeout=600s
+reload: docker-images deploy restart  ## Rebuild all images, push and restart pods
 
 redeploy: docker-images deploy  ## Rebuild and push all images, install molior again
 	@$(MAKE) --no-print-directory uninstall-helmchart install-helmchart
@@ -158,7 +158,9 @@ TEST_RUN = $(DOCKERCMD) run --rm --init --network none $(TEST_USER_ARGS) -e HOME
 
 docker-image-ci:
 	@test -n "$(TEST_IMAGE)" || { echo "TEST_IMAGE is empty"; exit 1; }
-	@$(DOCKERCMD) inspect $(TEST_IMAGE) >/dev/null 2>&1 || { $(BUILD_BASE) && \
+	@$(DOCKERCMD) inspect $(TEST_IMAGE) >/dev/null 2>&1 || { \
+		test -z "$$( $(DOCKERCMD) inspect molior-base:dev 2>/dev/null )" || (echo Building base docker image...; \
+			$(DOCKERCMD) build -f docker/molior/molior-base.Dockerfile -t molior-base:dev .); \
 		echo Building test image... && $(DOCKERCMD) build -f docker/ci.Dockerfile -t $(TEST_IMAGE) .; }
 
 lint: docker-image-ci  ## Run flake8 (in TEST_IMAGE)
@@ -335,4 +337,4 @@ release-molior:
 	kubectl -n $(NAMESPACE) exec deploy/molior -c molior-server -- rm -f /var/lib/molior/molior-hold
 
 # Update with: echo .PHONY: `grep ^[a-z-]*: Makefile | cut -d: -f1` >> Makefile
-.PHONY: help install-deps create-cluster docker-images docker-image-base docker-images-molior docker-images-aptly deploy deploy-molior install-helmchart reload redeploy uninstall-helmchart delete-cluster docker-image-ci lint unit-tests system-tests deploy-tests set-version tag-images docker-images-prod push chart rsync install-nginx install-registry passwd-registry uninstall-registry install-docker install-containerd-trust configure-cluster install-local-path-provisioner list watch logs shell psql restart restart-molior restart-aptly set-passwords hold-molior import-db release-molior
+.PHONY: help install-deps create-cluster docker-images docker-images-nocache docker-image-base deploy deploy-molior install-helmchart reload redeploy uninstall-helmchart delete-cluster docker-image-ci lint unit-tests system-tests deploy-tests set-version tag-images docker-images-prod push chart rsync install-nginx install-registry passwd-registry uninstall-registry install-docker install-containerd-trust configure-cluster install-local-path-provisioner list watch logs shell psql restart restart-molior restart-aptly set-passwords hold-molior import-db release-molior
