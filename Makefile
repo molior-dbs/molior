@@ -136,10 +136,15 @@ install:  ## Install molior with the helm chart (VALUES=<values file>, after dep
 		echo "Using existing molior-passwords secret"; \
 	fi
 
+upgrade:  ## Upgrade molior with helm (requires VALUES=<values file>, may restart molior and/or aptly)
+	@test -n "$(VALUES)" || { echo "Usage: make upgrade VALUES=<values file>"; exit 1; }
+	@test -f "$(VALUES)" || { echo "VALUES file $(VALUES) not found"; exit 1; }
+	helm upgrade --namespace=$(NAMESPACE) molior charts/ -f $(VALUES)
+
 reload: docker-images deploy restart  ## Rebuild all images, push and restart pods
 
 redeploy: docker-images deploy  ## Rebuild and push all images, install molior again
-	@$(MAKE) --no-print-directory uninstall-helmchart install-helmchart
+	@$(MAKE) --no-print-directory uninstall install
 
 # --cascade foreground: helm waits until the pods are gone (default: background, the old pods still terminate while
 # a new install starts them again, two aptly or postgres on the same volume)
@@ -337,4 +342,4 @@ release-molior:
 	kubectl -n $(NAMESPACE) exec deploy/molior -c molior-server -- rm -f /var/lib/molior/molior-hold
 
 # Update with: echo .PHONY: `grep ^[a-z-]*: Makefile | cut -d: -f1` >> Makefile
-.PHONY: help install-deps create-cluster docker-images docker-images-nocache docker-image-base deploy deploy-molior install-helmchart reload redeploy uninstall-helmchart delete-cluster docker-image-ci lint unit-tests system-tests deploy-tests set-version tag-images docker-images-prod push chart rsync install-nginx install-registry passwd-registry uninstall-registry install-docker install-containerd-trust configure-cluster install-local-path-provisioner list watch logs shell psql restart restart-molior restart-aptly set-passwords hold-molior import-db release-molior
+.PHONY: help install-deps create-cluster docker-images docker-images-nocache docker-image-base deploy deploy-molior install upgrade reload redeploy uninstall delete-cluster docker-image-ci lint unit-tests system-tests deploy-tests set-version tag-images docker-images-prod push chart rsync install-nginx install-registry passwd-registry uninstall-registry install-docker install-containerd-trust configure-cluster install-local-path-provisioner list watch logs shell psql restart restart-molior restart-aptly set-passwords hold-molior import-db release-molior
