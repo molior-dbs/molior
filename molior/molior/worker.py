@@ -423,6 +423,7 @@ class Worker:
                 build.endstamp = None
                 chroot = session.query(Chroot).filter(Chroot.build_id == build_id).first()
                 if chroot:
+                    await chroot.basemirror.set_mirror_state("updating")
                     args = {"buildenv": [
                             chroot.id,
                             build_id,
@@ -436,6 +437,7 @@ class Worker:
                             ]}
                     await enqueue_task(args)
                     ok = True
+                session.commit()
 
         if not ok:
             logger.warning("rebuilding {} build in state {} not supported".format(build.buildtype, oldstate))
