@@ -1,6 +1,9 @@
 """
 Internal endpoints used by build agents:
 
+  GET  /internal/build-script
+      Returns the current docker-debbuild script for self-update by build containers.
+
   POST /internal/buildupload/{token}
       Multipart file upload (curl -F "file=@foo.deb").
       Moves the received file into buildout/{build_id}/{filename}.
@@ -16,7 +19,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException, UploadFile, File, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, HTTPException, Response, UploadFile, File, WebSocket, WebSocketDisconnect
 
 from ....logger import logger
 from ....model.build import Build
@@ -26,6 +29,9 @@ from ....molior.configuration import Configuration
 from ....molior.queues import buildlog
 
 router = APIRouter(tags=["internal"])
+
+# Path to the docker-debbuild script on the Molior server filesystem
+_BUILD_SCRIPT_PATH = "/usr/lib/molior/docker-debbuild"
 
 
 def _token_hint(token: str) -> str:
@@ -43,6 +49,22 @@ def _build_id_for_token(token: str):
     with Session() as session:
         build = session.query(Build).join(BuildTask).filter(BuildTask.task_id == token).first()
         return build.id if build else None
+
+
+@router.get("/internal/build-script")
+async def get_build_script():
+    """
+    Return the current docker-debbuild script for download by build containers.
+
+    Build containers fetch this at startup to self-update their baked-in copy.
+    This is an internal endpoint — only reachable from the cluster network.
+    """
+    try:
+        with open(_BUILD_SCRIPT_PATH, "rb") as f:
+            content = f.read()
+        return Response(content=content, media_type="application/x-sh")
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="build script not found")
 
 
 @router.post("/internal/buildupload/{token}")
