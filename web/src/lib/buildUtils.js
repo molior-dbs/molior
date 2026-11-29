@@ -60,12 +60,9 @@ export function buildLabel(build) {
     case 'build':                 return { text: build.sourcename, bold: true };
     case 'source':                return { text: build.version, bold: true };
     case 'deb':                   return { text: build.buildvariant?.name, bold: false };
-    case 'mirror': {
-      const creating = build.mirror_state === 'new' || build.mirror_state === 'init_error';
-      const action = creating ? 'Creating mirror' : 'Updating mirror';
-      return { text: `${action} ${build.sourcename}/${build.version}`, bold: true,
-              suffix: build.architectures ? ` (${build.architectures.join(', ')})` : '' };
-    }
+    case 'mirror':
+      return { text: `${build.sourcename} ${build.version}`,
+              bold: true, suffix: build.architectures ? ` (${build.architectures.join(', ')})` : '' };
     case 'chroot':                return { text: build.architecture, bold: true };
     case 'cleanup':
     case 'copy_projectversion':

@@ -966,9 +966,17 @@ class AptlyWorker:
                 logger.error("aptly worker: mirror with id %d not found", mirror_id)
                 return
 
-            # FIXME add timestamp
-            await build.logtitle("Update Mirror")
-            await build.log("I: updating mirror\n")
+            # Determine whether this is a new mirror creation or an update.
+            prior = session.query(Build).filter(
+                Build.buildtype == "mirror",
+                Build.projectversion_id == mirror.id,
+                Build.id != build.id,
+            ).first()
+            if not prior:
+                build.sourcename = "Create {}/{}".format(mirror.project.name, mirror.name)
+            title = "Create Mirror" if not prior else "Update Mirror"
+            await build.logtitle(title)
+            await build.log("I: {} mirror\n".format("creating" if not prior else "updating"))
 
             if not mirror.external_repo:
                 await build.set_building()

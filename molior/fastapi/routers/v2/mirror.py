@@ -307,7 +307,7 @@ async def create_mirror(
         git_ref=None,
         ci_branch=None,
         is_ci=False,
-        sourcename=mirrorname,
+        sourcename="Create {}".format(mirrorname),
         buildstate="new",
         buildtype="mirror",
         sourcerepository=None,
