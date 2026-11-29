@@ -1,5 +1,3 @@
-from datetime import datetime, timezone
-
 from sqlalchemy import Column, ForeignKey, Integer, Boolean, DateTime
 from sqlalchemy.orm import relationship
 
@@ -46,7 +44,8 @@ def get_mirrorversion(session, projectversion):
     """
     The mirrorversion row of a mirror projectversion, created if missing.
     """
-    mirrorversion = session.query(MirrorVersion).filter(MirrorVersion.projectversion_id == projectversion.id).first()
+    mirrorversion = session.query(MirrorVersion).filter(
+        MirrorVersion.projectversion_id == projectversion.id).first()
     if mirrorversion:
         return mirrorversion
     mirror = session.query(Mirror).filter(Mirror.project_id == projectversion.project_id).first()
@@ -65,14 +64,3 @@ def mirror_can_update(projectversion):
     if projectversion.mirror_state in MIRROR_RETRY_STATES:
         return True
     return projectversion.mirror_state == "ready" and not projectversion.is_locked
-
-
-def mirror_update_done(session, projectversion):
-    """
-    Called when a mirror update was successful: sets last_update. The lock is set when the mirror is created or
-    edited (not rolling), the update does not change it.
-    Does not create a missing row (the build environments of a base mirror end in parallel).
-    """
-    mirrorversion = session.query(MirrorVersion).filter(MirrorVersion.projectversion_id == projectversion.id).first()
-    if mirrorversion:
-        mirrorversion.last_update = datetime.now(timezone.utc)

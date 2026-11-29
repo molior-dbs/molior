@@ -1,6 +1,7 @@
 import asyncio
+import aiohttp
 import operator
-from datetime import datetime
+from datetime import datetime, timezone
 
 from os import mkdir
 from shutil import rmtree
@@ -23,7 +24,7 @@ from ..model.build import Build
 from ..model.project import Project
 from ..model.projectversion import ProjectVersion, get_projectversion_byid
 from ..model.chroot import Chroot
-from ..model.mirror import Mirror, MirrorVersion, mirror_update_done
+from ..model.mirror import Mirror, MirrorVersion, get_mirrorversion
 from ..model.mirrorkey import MirrorKey
 from ..model.buildtask import BuildTask
 from ..model.sourepprover import SouRepProVer
@@ -140,6 +141,35 @@ def mirror_resume_state(tasks, names):
         return "updating", sorted(t["ID"] for t in updates.values())
 
     return None, []
+
+
+async def fetch_mirror_release_date(mirror_url, mirror_dist):
+    """Fetch the Date header from the mirror's Release file."""
+    import re
+    url = "{}/dists/{}/Release".format(mirror_url.rstrip("/"), mirror_dist)
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.get(url, timeout=aiohttp.ClientTimeout(total=30)) as r:
+                if r.status == 200:
+                    text = await r.text()
+                    m = re.search(r'^Date:\s*(.+)$', text, re.MULTILINE)
+                    if m:
+                        date_str = m.group(1).strip()
+                        # Parse common aptly Date formats
+                        for fmt in ("%a, %d %b %Y %H:%M:%S %z", "%a, %d %b %Y %H:%M:%S GMT"):
+                            try:
+                                return datetime.strptime(date_str, fmt).replace(tzinfo=timezone.utc)
+                            except ValueError:
+                                continue
+                        # Fallback: replace 'UTC' with '+0000' for %z parsing
+                        alt = date_str.replace(" UTC", " +0000")
+                        try:
+                            return datetime.strptime(alt, "%a, %d %b %Y %H:%M:%S %z").replace(tzinfo=timezone.utc)
+                        except ValueError:
+                            pass
+    except Exception as exc:
+        logger.warning("could not fetch Release date from %s: %s", url, exc)
+    return None
 
 
 def get_mirror_build(session, mirror_id, build_id=None):
@@ -334,6 +364,23 @@ async def update_mirror(build_id, base_mirror, base_mirror_version, mirror, vers
                 await aptly.wait_task(task["ID"])
         except Exception as exc:
             logger.warning("mirror update: could not delete old snapshot %s: %s", name, exc)
+
+    # Fetch Release date and check if mirror is already up to date
+    with Session() as session:
+        pv = session.query(ProjectVersion).join(Project).filter(
+            Project.is_mirror.is_(True),
+            func.lower(Project.name) == mirror.lower(),
+            func.lower(ProjectVersion.name) == version.lower(),
+        ).first()
+        if pv and pv.mirror_url:
+            release_date = await fetch_mirror_release_date(pv.mirror_url, pv.mirror_distribution)
+            if release_date:
+                mv = get_mirrorversion(session, pv)
+                if mv.last_update and mv.last_update == release_date:
+                    logger.info("mirror %s/%s already up to date (last_update=%s)", mirror, version, release_date)
+                    return
+                mv.last_update = release_date
+                session.commit()
 
     # FIXME: do not allow db cleanup while mirroring
     task_ids = await aptly.mirror_update(base_mirror, base_mirror_version, mirror, version, components)
@@ -647,7 +694,6 @@ async def finalize_mirror(build_id, base_mirror, base_mirror_version,
                 await create_chroots(mirror, build, mirror_project, mirror_version, session)
             else:
                 await build.set_successful()
-                mirror_update_done(session, mirror)
                 await mirror.set_mirror_state("ready")
                 session.commit()
 
@@ -964,7 +1010,6 @@ class AptlyWorker:
                 if mirror.project.is_basemirror:
                     await create_chroots(mirror, build, mirror.project.name, mirror.name, session)
                 else:
-                    mirror_update_done(session, mirror)
                     await mirror.set_mirror_state("ready")
                     await build.set_successful()
                     session.commit()
