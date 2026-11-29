@@ -336,6 +336,9 @@ async def update_mirror(build_id, base_mirror, base_mirror_version, mirror, vers
         version (str): The mirror's version.
         base_distribution (str): The mirror's base dist (mirror_distribution).
         components (list): The mirror's components
+
+    Returns:
+        bool: True if the update was started, False if already up to date and skipped.
     """
 
     aptly = get_aptly_connection()
@@ -376,11 +379,21 @@ async def update_mirror(build_id, base_mirror, base_mirror_version, mirror, vers
             release_date = await fetch_mirror_release_date(pv.mirror_url, pv.mirror_distribution)
             if release_date:
                 mv = get_mirrorversion(session, pv)
+                build = session.query(Build).filter(Build.id == build_id).first()
                 if mv.last_update and mv.last_update == release_date:
                     logger.info("mirror %s/%s already up to date (last_update=%s)", mirror, version, release_date)
-                    return
+                    await build.log("I: already up to date ({}), skipping update\n".format(release_date.isoformat()))
+                    logger.info("update_mirror early return: setting build successful + mirror ready")
+                    await build.set_successful()
+                    logger.info("update_mirror: build.set_successful() done")
+                    await pv.set_mirror_state("ready")
+                    logger.info("update_mirror: mirror set to ready")
+                    session.commit()
+                    logger.info("update_mirror: committed in early return path, returning False")
+                    return False
                 mv.last_update = release_date
                 session.commit()
+                await build.log("I: mirror date from Release file: {}\n".format(release_date.isoformat()))
 
     # FIXME: do not allow db cleanup while mirroring
     task_ids = await aptly.mirror_update(base_mirror, base_mirror_version, mirror, version, components)
@@ -389,6 +402,7 @@ async def update_mirror(build_id, base_mirror, base_mirror_version, mirror, vers
     loop = asyncio.get_event_loop()
     loop.create_task(finalize_mirror(build_id, base_mirror, base_mirror_version,
                                      mirror, version, components, architectures, task_ids))
+    return True
 
 
 async def finalize_mirror(build_id, base_mirror, base_mirror_version,
@@ -976,8 +990,9 @@ class AptlyWorker:
                     session.commit()
                     return
 
+                updated = False
                 try:
-                    await update_mirror(
+                    updated = await update_mirror(
                         build.id,
                         mirror.basemirror.project.name if mirror.basemirror else "",
                         mirror.basemirror.name if mirror.basemirror else "",
@@ -1003,8 +1018,23 @@ class AptlyWorker:
                     session.commit()
                     return
 
-                await mirror.set_mirror_state("updating")
-                session.commit()
+                logger.info("update_mirror returned: %s (updated=%s)", updated, type(updated).__name__)
+                if updated:
+                    logger.info("setting mirror state to updating")
+                    await mirror.set_mirror_state("updating")
+                    session.commit()
+                else:
+                    logger.info("mirror already up to date — setting ready + successful")
+                    await mirror.set_mirror_state("ready")
+                    logger.info("mirror state set to ready")
+                    await build.set_successful()
+                    logger.info("build set to successful")
+                    session.commit()
+                    logger.info("session committed with ready/successful")
+                    await build.log("\n")
+                    await build.logtitle("Done", no_footer_newline=True)
+                    await build.logdone()
+                    logger.info("logdone called — build should be complete")
 
             else:  # external repo
                 if mirror.project.is_basemirror:
@@ -1330,7 +1360,6 @@ class AptlyWorker:
                     architecture=build.architecture,
                     createdstamp=build.createdstamp,
                     startstamp=build.startstamp,
-                    buildendstamp=build.buildendstamp,
                     endstamp=build.endstamp,
                     snapshotbuild_id=build.id,
                     debianpackages=build.debianpackages
