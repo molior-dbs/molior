@@ -1,5 +1,6 @@
 import asyncio
 import os
+from datetime import datetime
 
 from shutil import rmtree
 from pathlib import Path
@@ -14,6 +15,7 @@ from ..molior.queues import enqueue_task, dequeue_task, enqueue_aptly
 
 from ..model.database import Session
 from ..model.build import Build
+from ..tools import get_local_tz
 from ..model.chroot import Chroot
 from ..model.sourcerepository import SourceRepository
 from ..model.sourepprover import SouRepProVer
@@ -416,6 +418,9 @@ class Worker:
                     except Exception as exc:
                         logger.exception(exc)
                 ok = True
+                now = get_local_tz().localize(datetime.now(), is_dst=None)
+                build.startstamp = now
+                build.endstamp = None
                 chroot = session.query(Chroot).filter(Chroot.build_id == build_id).first()
                 if chroot:
                     args = {"buildenv": [
