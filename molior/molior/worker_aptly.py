@@ -380,8 +380,10 @@ async def update_mirror(build_id, base_mirror, base_mirror_version, mirror, vers
             if release_date:
                 mv = get_mirrorversion(session, pv)
                 build = session.query(Build).filter(Build.id == build_id).first()
-                if mv.last_update and mv.last_update == release_date:
-                    logger.info("mirror %s/%s already up to date (last_update=%s)", mirror, version, release_date)
+                if (mv.last_update and mv.last_update == release_date
+                        and pv.mirror_state == "ready"):
+                    logger.info("mirror %s/%s already up to date (last_update=%s), skipping update",
+                                mirror, version, release_date)
                     await build.log("I: already up to date ({}), skipping update\n".format(release_date.isoformat()))
                     logger.info("update_mirror early return: setting build successful + mirror ready")
                     await build.set_successful()
@@ -973,9 +975,11 @@ class AptlyWorker:
                 Build.id != build.id,
             ).first()
             if not prior:
-                build.sourcename = "Create {}/{}".format(mirror.project.name, mirror.name)
-            title = "Create Mirror" if not prior else "Update Mirror"
-            await build.logtitle(title)
+                # _init_mirror already wrote the "Create Mirror" title
+                pass
+            else:
+                build.sourcename = "Update Mirror {}/{}".format(mirror.project.name, mirror.name)
+                await build.logtitle("Update Mirror")
             await build.log("I: {} mirror\n".format("creating" if not prior else "updating"))
 
             if not mirror.external_repo:

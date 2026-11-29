@@ -61,7 +61,7 @@ export function buildLabel(build) {
     case 'source':                return { text: build.version, bold: true };
     case 'deb':                   return { text: build.buildvariant?.name, bold: false };
     case 'mirror':
-      return { text: `${build.sourcename} ${build.version}`,
+      return { text: build.sourcename,
               bold: true, suffix: build.architectures ? ` (${build.architectures.join(', ')})` : '' };
     case 'chroot':                return { text: build.architecture, bold: true };
     case 'cleanup':

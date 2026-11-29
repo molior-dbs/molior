@@ -36,7 +36,7 @@ async def start_mirror_update(db, mirror, build=None, init_states=("new", "init_
             git_ref=None,
             ci_branch=None,
             is_ci=False,
-            sourcename=mirror.project.name,
+            sourcename="Update Mirror {}/{}".format(mirror.project.name, mirror.name),
             buildstate="new",
             buildtype="mirror",
             sourcerepository=None,
