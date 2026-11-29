@@ -440,12 +440,14 @@ async def finalize_mirror(build_id, base_mirror, base_mirror_version,
                                 (total_progress["TotalNumberOfPackages"] - total_progress["RemainingNumberOfPackages"])
                                 / total_progress["TotalNumberOfPackages"] * 100.0)
                         else:
-                            total_progress["PercentPackages"] = 0.0
+                            total_progress["PercentPackages"] = 100.0
 
                         if "TotalDownloadSize" in total_progress and total_progress["TotalDownloadSize"] > 0:
                             total_progress["PercentSize"] = (
                                 (total_progress["TotalDownloadSize"] - total_progress["RemainingDownloadSize"])
                                 / total_progress["TotalDownloadSize"] * 100.0)
+                        elif "TotalDownloadSize" in total_progress:
+                            total_progress["PercentSize"] = 100.0
                         else:
                             total_progress["PercentSize"] = 0.0
 
@@ -601,28 +603,31 @@ async def finalize_mirror(build_id, base_mirror, base_mirror_version,
                         # keep the snapshots: they may be published already (aptly refuses to drop those)
                         return
 
-                    if upd_progress["TotalNumberOfPackages"] > 0:
+                    # Sanitize PercentPackages
+                    total_pkgs = upd_progress["TotalNumberOfPackages"]
+                    remaining_pkgs = upd_progress["RemainingNumberOfPackages"]
+                    if total_pkgs > 0:
                         upd_progress["PercentPackages"] = (
-                            (upd_progress["TotalNumberOfPackages"] - upd_progress["RemainingNumberOfPackages"])
-                            / upd_progress["TotalNumberOfPackages"] * 100.0)
+                            (total_pkgs - remaining_pkgs) / total_pkgs * 100.0)
                     else:
-                        upd_progress["PercentPackages"] = 0.0
+                        upd_progress["PercentPackages"] = 100.0
 
+                    # Sanitize PercentSize
                     if "TotalDownloadSize" in upd_progress and upd_progress["TotalDownloadSize"] > 0:
                         upd_progress["PercentSize"] = (
                             (upd_progress["TotalDownloadSize"] - upd_progress["RemainingDownloadSize"])
                             / upd_progress["TotalDownloadSize"] * 100.0)
+                    elif "TotalDownloadSize" in upd_progress:
+                        upd_progress["PercentSize"] = 100.0
                     else:
                         upd_progress["PercentSize"] = 0.0
 
-                    logger.info("published %d/%d packages (%.02f%%)",
-                                upd_progress["TotalNumberOfPackages"] - upd_progress["RemainingNumberOfPackages"],
-                                upd_progress["TotalNumberOfPackages"], upd_progress["PercentPackages"])
-
+                    pct = upd_progress["PercentPackages"]
+                    logger.info("published %d/%d packages (%.02f%%)", total_pkgs - remaining_pkgs, total_pkgs, pct)
                     await notify(Subject.build.value, Event.changed.value,
-                                 {"id": build_id, "progress": upd_progress["PercentPackages"]})
+                                 {"id": build_id, "progress": pct})
                     await notify(Subject.mirror.value, Event.changed.value,
-                                 {"id": mirror_id, "progress": upd_progress["PercentPackages"]})
+                                 {"id": mirror_id, "progress": pct})
                     await asyncio.sleep(5)
 
             # after a switch: the old snapshots are free now, the new ones get the mirror names
@@ -902,6 +907,7 @@ class AptlyWorker:
                 return
 
             # FIXME add timestamp
+            await build.logtitle("Update Mirror")
             await build.log("I: updating mirror\n")
 
             if not mirror.external_repo:
