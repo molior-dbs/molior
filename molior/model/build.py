@@ -246,7 +246,8 @@ class Build(Base):
             pv = self.projectversion
             if pv.project.is_mirror:
                 if self.buildtype == "mirror":
-                    data.update({"architectures": db2array(pv.mirror_architectures)})
+                    data.update({"architectures": db2array(pv.mirror_architectures),
+                                 "mirror_state": pv.mirror_state})
             elif self.buildtype == "deb" or self.buildtype == "chroot":
                 data.update({"architecture": self.architecture})
                 data.update({
