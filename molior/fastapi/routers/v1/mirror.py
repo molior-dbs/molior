@@ -39,6 +39,21 @@ def _mirror_data(mirror, db):
         base_mirror_url = mirror.basemirror.get_apt_repo(url_only=True)
         base_mirror_name = f"{mirror.basemirror.project.name}/{mirror.basemirror.name}"
 
+    # Find locked dependents (for unlock gating in the edit form)
+    locked_dependents = []
+    dependents = list(mirror.dependents)
+    if mirror.project.is_basemirror:
+        dependents.extend(db.query(ProjectVersion).filter(
+            ProjectVersion.basemirror_id == mirror.id
+        ).all())
+    for dep in dependents:
+        if dep.is_locked:
+            locked_dependents.append({
+                "id": dep.id,
+                "project_name": dep.project.name,
+                "name": dep.name,
+            })
+
     return {
         "id": mirror.id,
         "name": mirror.project.name,
@@ -66,6 +81,7 @@ def _mirror_data(mirror, db):
         "mirrorfilterwithdeps": bool(mirror.mirror_filter_with_deps),
         "autoupdate": bool(mirrorversion and mirrorversion.autoupdate),
         "last_update": mirrorversion.last_update.isoformat() if mirrorversion and mirrorversion.last_update else None,
+        "locked_dependents": locked_dependents,
     }
 
 

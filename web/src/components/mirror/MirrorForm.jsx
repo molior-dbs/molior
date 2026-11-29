@@ -50,7 +50,7 @@ function mirrorToForm(m, isCopy = false) {
   };
 }
 
-const TABS = ['Mirror Info', 'Mirror Source', 'Mirror Keys', 'Advanced Options', 'Rolling'];
+const TABS = ['Mirror Info', 'Mirror Source', 'Mirror Keys', 'Filtering', 'Rolling'];
 
 export default function MirrorForm({ mirror, copyFrom, onClose }) {
   const isEdit = !!mirror && !copyFrom;
@@ -366,12 +366,25 @@ export default function MirrorForm({ mirror, copyFrom, onClose }) {
                 <div className="form-check">
                   <input className="form-check-input" type="checkbox" id="rolling"
                     checked={form.rolling}
+                    disabled={mirror.is_locked && mirror.locked_dependents?.length > 0}
                     onChange={e => setForm(f => ({ ...f, rolling: e.target.checked, autoupdate: e.target.checked && f.autoupdate }))} />
                   <label className="form-check-label fw-semibold" htmlFor="rolling">Rolling mirror</label>
                 </div>
                 <small className="text-muted d-block ms-4 mb-3">
                   The mirror is not locked and can be updated again. Without it the mirror is locked.
                 </small>
+                {mirror.is_locked && mirror.locked_dependents?.length > 0 && (
+                  <div className="alert alert-warning mb-3">
+                    <strong>Mirror is locked.</strong> The following dependent project(s) are also locked and must be unlocked first:
+                    <ul className="mb-0 mt-1">
+                      {mirror.locked_dependents.map(d => (
+                        <li key={d.id}>
+                          {d.project_name}/{d.name}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
                 <div className="form-check">
                   <input className="form-check-input" type="checkbox" id="autoupdate"
                     checked={form.autoupdate} disabled={!form.rolling}

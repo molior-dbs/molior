@@ -66,6 +66,17 @@ def get_mirror(name: str, version: str, current_user: CurrentUser = Depends(auth
             mirror.basemirror.project.name + "/" + mirror.basemirror.name
         )
 
+    # Find locked dependents (for unlock gating)
+    locked_dependents = []
+    dependents = _get_dependents(db, mirror)
+    for dep in dependents:
+        if dep.is_locked:
+            locked_dependents.append({
+                "id": dep.id,
+                "project_name": dep.project.name,
+                "name": dep.name,
+            })
+
     return {
         "id": mirror.id,
         "name": mirror.project.name,
@@ -93,6 +104,7 @@ def get_mirror(name: str, version: str, current_user: CurrentUser = Depends(auth
         "mirrorfilterwithdeps": bool(mirror.mirror_filter_with_deps),
         "autoupdate": bool(mirrorversion and mirrorversion.autoupdate),
         "last_update": mirrorversion.last_update.isoformat() if mirrorversion and mirrorversion.last_update else None,
+        "locked_dependents": locked_dependents,
     }
 
 
@@ -330,6 +342,16 @@ class EditMirrorBody(BaseModel):
     autoupdate: Optional[bool] = False
 
 
+def _get_dependents(db, mirror):
+    """Return all project versions that depend on this mirror (directly or as basemirror)."""
+    dependents = list(mirror.dependents)
+    if mirror.project.is_basemirror:
+        dependents.extend(db.query(ProjectVersion).filter(
+            ProjectVersion.basemirror_id == mirror.id
+        ).all())
+    return dependents
+
+
 @router.put("/mirror/{name}/{version}")
 async def update_mirror(
     name: str,
@@ -353,8 +375,26 @@ async def update_mirror(
     # a new or failed mirror, or a ready rolling (not locked) one
     if not mirror_can_update(mirror):
         if mirror.mirror_state == "ready":
-            raise HTTPException(status_code=400, detail="Mirror is locked")
-        raise HTTPException(status_code=400, detail=f"Mirror cannot be edited in state {mirror.mirror_state}")
+            if body.rolling:
+                # Allow unlocking: check if any dependents are locked
+                dependents = _get_dependents(db, mirror)
+                locked_deps = [d for d in dependents if d.is_locked]
+                dep_list = [(d.project.name, d.name) for d in locked_deps]
+                logger.info("unlock attempt: mirror=%s/%s rolling=%s locked_deps=%s",
+                            name, version, body.rolling, dep_list)
+                if locked_deps:
+                    dep_names = ", ".join(f"{d.project.name}/{d.name}" for d in locked_deps)
+                    raise HTTPException(
+                        status_code=400,
+                        detail=(
+                            f"Cannot unlock: the following dependent project(s) are also locked "
+                            f"and must be unlocked first: {dep_names}"
+                        ),
+                    )
+            else:
+                raise HTTPException(status_code=400, detail="Mirror is locked")
+        elif mirror.mirror_state != "ready":
+            raise HTTPException(status_code=400, detail=f"Mirror cannot be edited in state {mirror.mirror_state}")
 
     mirrortype = body.mirrortype.strip()
     basemirror = body.basemirror.strip()
@@ -393,6 +433,13 @@ async def update_mirror(
     mirror.mirror_filter_with_deps = bool(body.mirrorfilterwithdeps) and bool(mirrorfilter)
     mirror.is_locked = not body.rolling
     get_mirrorversion(db, mirror).autoupdate = bool(body.rolling) and bool(body.autoupdate)
+
+    # Unlock dependent project versions when unlocking a previously locked mirror
+    if body.rolling and mirror.is_locked is False:
+        dependents = _get_dependents(db, mirror)
+        for dep in dependents:
+            if dep.is_locked:
+                dep.is_locked = False
     if mirrortype == "2":
         mirror.dependency_policy = dependency_policy
 
@@ -410,10 +457,13 @@ async def update_mirror(
     mirrorkey.keyurl = mirrorkeyurl
     mirrorkey.keyids = array2db(mirrorkeyids_list)
     mirrorkey.keyserver = mirrorkeyserver
+    # Only trigger a mirror update when the mirror is not in ready state
+    needs_update = mirror.mirror_state != "ready"
     db.commit()
 
-    await start_mirror_update(db, mirror, init_states=("init_error",))
-    return "Mirror update started"
+    if needs_update:
+        await start_mirror_update(db, mirror, init_states=("init_error",))
+        return "Mirror update started"
 
 
 @router.delete("/mirror/{name}/{version}")
