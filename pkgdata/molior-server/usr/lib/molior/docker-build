@@ -99,6 +99,13 @@ if [ "$?" -ne 0 ]; then
   exit 2
 fi
 
+log "Running apt-get full-upgrade ..."
+apt-get full-upgrade -y
+if [ "$?" -ne 0 ]; then
+  echo "E: Error upgrading packages" >&2
+  exit 2
+fi
+
 mkdir -p build
 cd build
 log "Downloading source info and packages:"
