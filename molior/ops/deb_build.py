@@ -815,6 +815,49 @@ def find_buildorder_repo(session, builddep, projectversion_ids):
     return None
 
 
+async def abort_waiting_builds(build, session):
+    """
+    Aborts the builds waiting on a failed (or aborted) deb or source build: deb builds in needs_build or scheduled
+    with a build order dependency (build_after in debian/molior.yml) on its repository, in its projectversions or in
+    projectversions depending on them. The abort task of the aptly worker aborts them, their failure aborts the builds
+    waiting on them. A waiting build is not aborted when the repository has a successful build for it.
+    """
+    repo = build.sourcerepository
+    if not repo:
+        return
+    if build.buildtype == "deb":
+        failed_pvs = {build.projectversion_id}
+    else:
+        failed_pvs = {deb.projectversion_id for deb in build.children} or {int(p) for p in db2array(build.projectversions)}
+    topbuild = build.parent.parent if build.buildtype == "deb" else build.parent
+    msg = "E: aborting build: build order dependency {} failed (build {})\n".format(repo.name, build.id)
+
+    aborted = set()
+    waiting = session.query(Build).filter(Build.buildtype == "deb",
+                                          Build.buildstate.in_(["needs_build", "scheduled"])).all()
+    for deb in waiting:
+        top = deb.parent.parent if deb.parent else None
+        if not top or top in aborted or top is topbuild or not deb.parent.builddeps:
+            continue
+        buildorder_projectversions = [deb.projectversion_id]
+        get_dependencies_recursive(deb.projectversion.dependencies, buildorder_projectversions)
+        if not failed_pvs & set(buildorder_projectversions):
+            continue
+        for builddep in deb.parent.builddeps:
+            dep_repo = find_buildorder_repo(session, builddep, buildorder_projectversions)
+            if not dep_repo or dep_repo.id != repo.id:
+                continue
+            successful = session.query(Build).filter(Build.buildtype == "deb",
+                                                     Build.buildstate == "successful",
+                                                     Build.sourcerepository_id == repo.id,
+                                                     Build.projectversion_id.in_(buildorder_projectversions)).first()
+            if not successful:
+                logger.info("build %d failed, aborting build %d waiting on it", build.id, top.id)
+                aborted.add(top)
+                await enqueue_aptly({"abort": [top.id, msg]})
+            break
+
+
 async def chroot_ready(build, session):
     """
     Checks if the needed chroot

@@ -4,6 +4,8 @@ Build order dependencies (build_after in debian/molior.yml) in the scheduler (Sc
 A dependency is the name of a source repository (the last part of its URL) or the source package name of a deb build
 in the projectversion or its dependencies. Without such a repository the deb build fails; with one it waits for the
 dependency to be built. The scheduler runs often: a message is written to the build log only once.
+When a build fails (by itself or aborted), the builds waiting on it are aborted (abort task of the aptly worker),
+unless the repository has a successful build for them.
 
 Runs on an in-memory SQLite database, the build log calls are recorded.
 """
@@ -82,10 +84,10 @@ def make_projectversion(db):
     return pv, dep
 
 
-def make_deb_build(db, pv, builddeps, sourcename="pkg"):
+def make_deb_build(db, pv, builddeps, sourcename="pkg", state="needs_build"):
     top = Build(createdstamp=NOW, buildtype="build", buildstate="building", sourcename=sourcename)
     src = Build(createdstamp=NOW, buildtype="source", buildstate="successful", sourcename=sourcename, parent=top)
-    deb = Build(createdstamp=NOW, buildtype="deb", buildstate="needs_build", sourcename=sourcename, architecture="amd64",
+    deb = Build(createdstamp=NOW, buildtype="deb", buildstate=state, sourcename=sourcename, architecture="amd64",
                 projectversion=pv, parent=src)
     db.add(deb)
     db.commit()
@@ -183,6 +185,94 @@ def test_waiting_message_is_written_once(db, logs):
     deb = make_deb_build(db, pv, ["test-track"])
     run_scheduler(db, times=3)
     assert len(texts(logs[deb.id])) == 1
+
+
+def make_dependency(db, pv, name="test-track", deb_state="building", src_state="successful"):
+    """a repository and a build of it (top, source and deb build)"""
+    repo = SourceRepository(name=name, url="https://git.example.com/test/%s.git" % name, projectversions=[pv])
+    top = Build(createdstamp=NOW, buildtype="build", buildstate="building", sourcename=name, sourcerepository=repo)
+    src = Build(createdstamp=NOW, buildtype="source", buildstate=src_state, sourcename=name, parent=top,
+                sourcerepository=repo)
+    deb = Build(createdstamp=NOW, buildtype="deb", buildstate=deb_state, sourcename=name, architecture="amd64",
+                projectversion=pv, parent=src, sourcerepository=repo)
+    db.add(deb)
+    db.commit()
+    return deb
+
+
+def fail(build, method="set_failed"):
+    """fails the build, returns the queued aptly tasks"""
+    enqueue = AsyncMock()
+    with patch.object(deb_build, "enqueue_aptly", enqueue):
+        asyncio.run(getattr(build, method)())
+    return [c.args[0] for c in enqueue.await_args_list]
+
+
+def abort_task(waiting, dep):
+    return {"abort": [waiting.parent.parent.id, "E: aborting build: build order dependency test-track failed (build %d)\n"
+                      % dep.id]}
+
+
+@pytest.mark.parametrize("method", ["set_failed", "set_publish_failed"])
+@pytest.mark.parametrize("state", ["needs_build", "scheduled"])
+def test_failed_deb_build_aborts_the_waiting_builds(db, logs, method, state):
+    pv, _ = make_projectversion(db)
+    dep = make_dependency(db, pv)
+    waiting = make_deb_build(db, pv, ["test-track"], state=state)
+    assert fail(dep, method) == [abort_task(waiting, dep)]
+
+
+@pytest.mark.parametrize("method", ["set_failed", "set_publish_failed"])
+def test_failed_source_build_aborts_the_waiting_builds(db, logs, method):
+    """the deb builds of a failed source build stay new, they are never built"""
+    pv, _ = make_projectversion(db)
+    dep = make_dependency(db, pv, deb_state="new", src_state="building")
+    waiting = make_deb_build(db, pv, ["test-track"])
+    assert fail(dep.parent, method) == [abort_task(waiting, dep.parent)]
+
+
+def test_waiting_build_of_a_projectversion_depending_on_it_is_aborted(db, logs):
+    """the build waits in a projectversion which depends on the projectversion of the failed build"""
+    pv, dep_pv = make_projectversion(db)
+    dep = make_dependency(db, dep_pv)
+    waiting = make_deb_build(db, pv, ["test-track"])
+    assert fail(dep) == [abort_task(waiting, dep)]
+
+
+def test_successful_build_of_the_dependency_keeps_the_waiting_build(db, logs):
+    """a successful build of the repository is there, the waiting build is built with it (as before)"""
+    pv, _ = make_projectversion(db)
+    dep = make_dependency(db, pv)
+    db.add(Build(createdstamp=NOW, buildtype="deb", buildstate="successful", sourcename="test-track",
+                 architecture="amd64", projectversion=pv, sourcerepository=dep.sourcerepository))
+    db.commit()
+    make_deb_build(db, pv, ["test-track"])
+    assert fail(dep) == []
+
+
+@pytest.mark.parametrize("state", ["new", "building", "needs_publish", "successful", "build_failed"])
+def test_builds_which_do_not_wait_are_not_aborted(db, logs, state):
+    pv, _ = make_projectversion(db)
+    dep = make_dependency(db, pv)
+    make_deb_build(db, pv, ["test-track"], state=state)
+    assert fail(dep) == []
+
+
+def test_builds_of_other_repositories_and_projectversions_are_not_aborted(db, logs):
+    pv, _ = make_projectversion(db)
+    other_pv = ProjectVersion(name="2", project=Project(name="other"), basemirror=pv.basemirror)
+    dep = make_dependency(db, pv)
+    make_dependency(db, pv, name="other-repo")
+    make_deb_build(db, pv, ["other-repo"])
+    make_deb_build(db, other_pv, ["test-track"])
+    assert fail(dep) == []
+
+
+def test_build_without_a_session_does_not_look_for_waiting_builds():
+    build = Build(id=1, buildtype="deb", buildstate="building")
+    with patch("molior.model.build.notify", AsyncMock()), patch("molior.model.build.buildlog", AsyncMock()):
+        assert fail(build) == []
+    assert build.buildstate == "build_failed"
 
 
 def test_chroot_not_ready_is_written_once(logs):

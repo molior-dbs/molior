@@ -124,6 +124,7 @@ class Build(Base):
         now = get_local_tz().localize(datetime.now(), is_dst=None)
         self.endstamp = now
         await self.build_changed()
+        await self.abort_waiting_builds()
 
         if self.buildtype == "deb":
             if self.parent and self.parent.parent and not self.parent.parent.buildstate == "build_failed":
@@ -132,6 +133,19 @@ class Build(Base):
                 await self.parent.parent.logdone()
         elif self.buildtype == "source":
             await self.parent.set_failed()
+
+    async def abort_waiting_builds(self):
+        """Aborts the builds waiting on this failed deb or source build (build order dependency)"""
+        if self.buildtype not in ("deb", "source"):
+            return
+        session = object_session(self)
+        if not session:
+            return
+        from ..ops import deb_build  # the ops import the models
+        try:
+            await deb_build.abort_waiting_builds(self, session)
+        except Exception as exc:
+            logger.exception(exc)
 
     async def set_needs_publish(self):
         self.log_state("needs publish")
@@ -151,6 +165,7 @@ class Build(Base):
         now = get_local_tz().localize(datetime.now(), is_dst=None)
         self.endstamp = now
         await self.build_changed()
+        await self.abort_waiting_builds()
 
         if self.buildtype == "deb":
             if self.parent.parent and not self.parent.parent.buildstate == "build_failed":

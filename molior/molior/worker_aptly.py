@@ -1990,8 +1990,13 @@ class AptlyWorker:
         logger.info("aptly worker: Debian packages for build %d deleted" % build_id)
 
     async def _abort(self, args):
+        """
+        Aborts a top build: [build id] on user request, or [build id, reason] for a build waiting on a failed build
+        order dependency (abort_waiting_builds).
+        """
         logger.debug("worker: got abort build task")
         build_id = args[0]
+        reason = args[1] if len(args) > 1 else "E: aborting build on user request\n"
 
         with Session() as session:
             topbuild = session.query(Build).filter(Build.id == build_id).first()
@@ -2003,10 +2008,14 @@ class AptlyWorker:
                 logger.error("aptly worker: no source build found for %d" % build_id)
                 return
 
-            await buildlog(build_id, "E: aborting build on user request\n")
+            srcbuild = topbuild.children[0]
+            if len(args) > 1 and not any(deb.buildstate in ["needs_build", "scheduled"] for deb in srcbuild.children):
+                logger.info("aptly worker: build %d does not wait any more, not aborted", build_id)
+                return
+
+            await buildlog(build_id, reason)
 
             # a source package waiting for its publish is not published
-            srcbuild = topbuild.children[0]
             if srcbuild.buildstate == "needs_publish":
                 await srcbuild.set_publish_failed()
 
