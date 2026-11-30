@@ -162,7 +162,7 @@ def mount_static_files(app: FastAPI) -> None:
 
     # Serve the React SPA from /usr/lib/molior/web (installed by the Debian package).
     # Strategy:
-    #   - /assets/* → StaticFiles (webpack bundle: main.js, main.css, fonts, images)
+    #   - /assets/* → StaticFiles (webpack bundle: main.<hash>.js, main.<hash>.css, fonts, images)
     #   - / and everything else → index.html so react-router handles client-side routing
     # The API routes (registered by create_app before this) always win because FastAPI matches them first.
     web_dir = os.environ.get("MOLIOR_WEB_DIR", "/usr/lib/molior/web")
