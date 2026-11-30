@@ -27,6 +27,7 @@ import {
   BUILD_STATE_GROUPS, expandBuildStateGroup,
 } from '../../lib/buildUtils';
 import ConfirmModal from './ConfirmModal';
+import TriggerBuildModal from '../repo/TriggerBuildModal';
 
 const PRIMARY = '#571845';
 const TH = { backgroundColor: PRIMARY, color: 'white' };
@@ -214,12 +215,7 @@ export default function BuildTable({ projectversion, repository }) {
         />
       )}
       {modal?.type === 'trigger' && (
-        <ConfirmModal
-          title="Trigger Build"
-          body={<span>Trigger a new build for <strong>{modal.build.sourcename}</strong>?</span>}
-          onConfirm={() => buildLatest(modal.build.sourcerepository_id)}
-          onClose={closeModal}
-        />
+        <TriggerBuildModal repo={{ id: modal.build.sourcerepository_id }} onClose={closeModal} />
       )}
 
       {/* ── Context menu (right-click on row) ── */}

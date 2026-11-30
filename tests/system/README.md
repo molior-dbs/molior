@@ -6,7 +6,7 @@ against `http://web:8000`, collects the results, and removes the cluster, the re
 The current kubectl context and `~/.kube/config` are not touched. The same script is meant for CI.
 
 ```
-make system-tests                       # all suites (smoke and valid-1.4), as in CI
+make system-tests                       # all suites (smoke, valid-1.4 and 1.5), as in CI
 make system-tests TEST=valid-1.4/validation_tests.py::test_build_order
 tests/system/system-tests.sh            # smoke tests
 tests/system/system-tests.sh smoke/test_api.py -k token
@@ -26,5 +26,9 @@ Results (junit xml, screenshots of failed UI tests, server logs, server coverage
 | `test-web.Dockerfile` | test runner image: pytest, requests, selenium with headless chromium |
 | `ctzpos-cups.tar.xz` | repository for `test_mirror` of valid-1.4 (one package, signed), served by the test runner pod (git lfs) |
 | `conftest.py` | fixtures: API client (`public`, `admin`), unique names, screenshots on failure |
+| `moliortest.py` | API client and test settings |
+| `webtest.py` | web UI helpers: headless chromium, login, wait, screenshot on failure |
 | `pytest_output.py` | result lines (start time, number, location, result, time) and the start line with the eta of a run of all tests (`RUN_MINUTES` in `conftest.py`, 25); also used by `tests/deploy` |
 | `smoke/` | smoke tests: API and web UI, no mirror and no build |
+| `valid-1.4/` | the validation tests of molior 1.4, ported to the current API (not changed for new tests) |
+| `1.5/` | tests of molior 1.5 features and fixes: API and web UI, no real mirror and no build |

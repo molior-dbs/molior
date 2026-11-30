@@ -22,7 +22,7 @@ endif
 # true: plain-HTTP session cookies (no TLS in the local cluster)
 MOLIOR_DEV ?= true
 # system-tests: pytest args, relative to tests/system (default: all suites)
-TEST ?= smoke valid-1.4/validation_tests.py
+TEST ?= smoke valid-1.4/validation_tests.py 1.5
 # deploy-tests: pytest args, relative to tests/deploy
 DEPLOY_TEST ?= test_deploy.py
 # IMAGE_SOURCE=<repo url>: label org.opencontainers.image.source (CI: ghcr links a new package to the repo)
