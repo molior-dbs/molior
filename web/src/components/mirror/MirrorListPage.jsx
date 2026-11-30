@@ -4,12 +4,14 @@
  * Columns: type (base mirror flag) · state · name/version · components ·
  *          architectures · basemirror · url · actions
  *
- * Actions: Details · Edit · Copy · Update · Delete
+ * Actions: Details · Edit · Copy · Update · Rebuild Build Images · Delete (MirrorMenuItems, as on the mirror page)
  * Header:  + Create button
  */
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { fetchMirrors, deleteMirror, updateMirror, canUpdateMirror } from '../../api/mirrors';
+import { fetchMirrors, deleteMirror, updateMirror, rebuildBuildImages } from '../../api/mirrors';
+import { useAuth } from '../../context/AuthContext';
+import MirrorMenuItems from './MirrorMenuItems';
 import MirrorForm from './MirrorForm';
 import ConfirmModal from '../build/ConfirmModal';
 import ContextMenu from '../common/ContextMenu';
@@ -43,9 +45,13 @@ export default function MirrorListPage() {
   const [filterName, setFilterName]       = useState('');
   const [filterBase, setFilterBase]       = useState('');
 
-  // modals: { type: 'create'|'edit'|'copy'|'delete', mirror? }
+  const { currentUser } = useAuth();
+  const isAdmin = !!currentUser?.is_admin;
+
+  // modals: { type: 'create'|'edit'|'copy'|'rebuildimages'|'delete', mirror? }
   const [modal, setModal] = useState(null);
   const [ctxMenu, setCtxMenu] = useState(null);
+  const [actionError, setActionError] = useState('');
 
   const load = useCallback(async (pg = page) => {
     setError('');
@@ -69,6 +75,20 @@ export default function MirrorListPage() {
 
   function closeModal(reload) { setModal(null); if (reload) load(page); }
 
+  function onAction(type, mirror) {
+    setCtxMenu(null);
+    if (type === 'details') {
+      navigate(`/mirror/${mirror.name}/${mirror.version}`);
+    } else if (type === 'update') {
+      setActionError('');
+      updateMirror(mirror.id)
+        .then(() => load(page))
+        .catch(e => setActionError(`Update of ${mirror.name}/${mirror.version} failed: ${e.message}`));
+    } else {
+      setModal({ type, mirror });
+    }
+  }
+
   const totalPages = total > 0 ? Math.ceil(total / PAGE_SIZE) : 1;
 
   return (
@@ -86,18 +106,22 @@ export default function MirrorListPage() {
           onClose={closeModal}
         />
       )}
+      {modal?.type === 'rebuildimages' && (
+        <ConfirmModal
+          title="Rebuild Build Images"
+          body={`The build images (chroot builds) of ${modal.mirror.name}/${modal.mirror.version} will be rebuilt for all architectures.`}
+          onConfirm={() => rebuildBuildImages(modal.mirror.id)}
+          onClose={closeModal}
+        />
+      )}
 
       {ctxMenu && (
         <ContextMenu x={ctxMenu.x} y={ctxMenu.y} onClose={() => setCtxMenu(null)}>
-          <li><button className="dropdown-item" onClick={() => { navigate(`/mirror/${ctxMenu.m.name}/${ctxMenu.m.version}`); setCtxMenu(null); }}><i className="bi bi-list me-2" />Details</button></li>
-          <li><button className="dropdown-item" onClick={() => { setModal({ type: 'edit', mirror: ctxMenu.m }); setCtxMenu(null); }}><i className="bi bi-pencil me-2" />Edit</button></li>
-          <li><button className="dropdown-item" onClick={() => { setModal({ type: 'copy', mirror: ctxMenu.m }); setCtxMenu(null); }}><i className="bi bi-copy me-2" />Copy</button></li>
-          {canUpdateMirror(ctxMenu.m) && (
-            <li><button className="dropdown-item" onClick={() => { updateMirror(ctxMenu.m.id).catch(() => {}); setCtxMenu(null); }}><i className="bi bi-arrow-clockwise me-2" />Update</button></li>
-          )}
-          <li><button className="dropdown-item text-danger" onClick={() => { setModal({ type: 'delete', mirror: ctxMenu.m }); setCtxMenu(null); }}><i className="bi bi-trash me-2" />Delete</button></li>
+          <MirrorMenuItems mirror={ctxMenu.m} isAdmin={isAdmin} details onAction={type => onAction(type, ctxMenu.m)} />
         </ContextMenu>
       )}
+
+      {actionError && <div className="alert alert-danger py-2">{actionError}</div>}
 
       <h1 className="mb-3 d-flex align-items-center gap-2" style={{ fontSize: 24, fontWeight: 500 }}>
         <i className="bi bi-folder-symlink" />Mirrors
@@ -210,33 +234,7 @@ export default function MirrorListPage() {
                     <button className="btn btn-sm btn-link p-0 text-secondary"
                       data-bs-toggle="dropdown" onClick={e => e.stopPropagation()}><i className="bi bi-three-dots-vertical" /></button>
                     <ul className="dropdown-menu dropdown-menu-end">
-                      <li>
-                        <button className="dropdown-item" onClick={() => navigate(`/mirror/${m.name}/${m.version}`)}>
-                          <i className="bi bi-list me-2" />Details
-                        </button>
-                      </li>
-                      <li>
-                        <button className="dropdown-item" onClick={() => setModal({ type: 'edit', mirror: m })}>
-                          <i className="bi bi-pencil me-2" />Edit
-                        </button>
-                      </li>
-                      <li>
-                        <button className="dropdown-item" onClick={() => setModal({ type: 'copy', mirror: m })}>
-                          <i className="bi bi-copy me-2" />Copy
-                        </button>
-                      </li>
-                      {canUpdateMirror(m) && (
-                        <li>
-                          <button className="dropdown-item" onClick={() => updateMirror(m.id).catch(() => {})}>
-                            <i className="bi bi-arrow-clockwise me-2" />Update
-                          </button>
-                        </li>
-                      )}
-                      <li>
-                        <button className="dropdown-item text-danger" onClick={() => setModal({ type: 'delete', mirror: m })}>
-                          <i className="bi bi-trash me-2" />Delete
-                        </button>
-                      </li>
+                      <MirrorMenuItems mirror={m} isAdmin={isAdmin} details onAction={type => onAction(type, m)} />
                     </ul>
                   </div>
                 </td>

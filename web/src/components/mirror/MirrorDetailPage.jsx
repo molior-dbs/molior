@@ -7,7 +7,8 @@
  */
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams, useNavigate, NavLink, Routes, Route, Navigate } from 'react-router-dom';
-import { fetchMirror, fetchMirrorDependents, fetchMirrorAptSources, deleteMirror, updateMirror, canUpdateMirror, rebuildBuildImages } from '../../api/mirrors';
+import { fetchMirror, fetchMirrorDependents, fetchMirrorAptSources, deleteMirror, updateMirror, rebuildBuildImages } from '../../api/mirrors';
+import MirrorMenuItems from './MirrorMenuItems';
 import { useAuth } from '../../context/AuthContext';
 import MirrorForm from './MirrorForm';
 import ConfirmModal from '../build/ConfirmModal';
@@ -66,35 +67,7 @@ function MirrorHeader({ mirror, name, version, onAction, isAdmin }) {
             <i className="bi bi-three-dots-vertical" />
           </button>
           <ul className="dropdown-menu dropdown-menu-end">
-            <li>
-              <button className="dropdown-item" onClick={() => onAction('edit')}>
-                <i className="bi bi-pencil me-2" />Edit
-              </button>
-            </li>
-            <li>
-              <button className="dropdown-item" onClick={() => onAction('copy')}>
-                <i className="bi bi-copy me-2" />Copy
-              </button>
-            </li>
-            {canUpdateMirror(mirror) && (
-              <li>
-                <button className="dropdown-item" onClick={() => onAction('update')}>
-                  <i className="bi bi-arrow-clockwise me-2" />Update
-                </button>
-              </li>
-            )}
-            {isAdmin && mirror.is_basemirror && (
-              <li>
-                <button className="dropdown-item" onClick={() => onAction('rebuildimages')}>
-                  <i className="bi bi-hammer me-2" />Rebuild Build Images
-                </button>
-              </li>
-            )}
-            <li>
-              <button className="dropdown-item text-danger" onClick={() => onAction('delete')}>
-                <i className="bi bi-trash me-2" />Delete
-              </button>
-            </li>
+            <MirrorMenuItems mirror={mirror} isAdmin={isAdmin} onAction={onAction} />
           </ul>
         </div>
       </div>
