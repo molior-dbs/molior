@@ -12,10 +12,12 @@ molior:
   # Set to true on dev clusters: allows plain-HTTP session cookies and
   # treats a missing admin_password as a warning rather than a hard error.
   dev: false
-  # Base path when molior is served
-  # Must end with a slash. Leave as "/" for root deployments.
+  # Base path when molior is served (trailing slash added automatically)
   basePath: "/"
+  # External URL for public/ingress access
   serverUrl: "http://molior:9999"
+  # Internal URL used by build pods inside the cluster (no basePath needed)
+  internalServerUrl: "http://molior:9999"
   hostname: "127.0.0.1"
   debsignEmail: "debsign@molior"
   versionPrefix: "v"

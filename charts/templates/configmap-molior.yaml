@@ -23,6 +23,7 @@ data:
 
     server:
         url: '{{ .Values.molior.serverUrl }}'
+        internal_url: '{{ .Values.molior.internalServerUrl }}'
 
     hostname: '{{ .Values.molior.hostname }}'
     working_dir: '/var/lib/molior'

@@ -369,7 +369,7 @@ class KubernetesBackend:
         if build_id in self.aborted:
             return False, "build aborted"
 
-        server_url = Configuration().server.get("url")
+        server_url = Configuration().server.get("internal_url") or Configuration().server.get("url")
         cfg = Configuration("/etc/molior/backend-kubernetes.yml")
         if not cfg:
             return False, "config file not found: /etc/molior/backend-kubernetes.yml"

@@ -174,7 +174,9 @@ def mount_static_files(app: FastAPI) -> None:
 
         # Pre-render index.html once: replace `./` with an absolute base path so
         # assets resolve correctly at any URL depth (e.g. /project/foo/1.0/repos).
-        base_path = os.environ.get("MOLIOR_BASE_PATH", "/")
+        base_path = os.environ.get("MOLIOR_BASE_PATH", "/").rstrip("/") or "/"
+        if base_path != "/":
+            base_path += "/"
         _index_html = ""
         if os.path.isfile(index_path):
             with open(index_path, encoding="utf-8") as fh:
