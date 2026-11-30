@@ -469,6 +469,19 @@ async def copy_projectversion(
         ))
         db.commit()
 
+    # the copy build first, then the builds of the latest versions
+    copy_build = Build(
+        version=body.name, git_ref=None, ci_branch=None, is_ci=False,
+        sourcename=f"copy {pv.project.name}/{pv.name}",
+        buildstate="new", buildtype="copy_projectversion", title="Copy Projectversion",
+        sourcerepository=None, maintainer=None,
+    )
+    db.add(copy_build)
+    db.commit()
+    await copy_build.build_added()
+    await copy_build.set_building()
+    db.commit()
+
     trigger_builds = []
     if body.buildlatest:
         for latest_build in _latest_project_builds(db, pv.id):
@@ -487,18 +500,6 @@ async def copy_projectversion(
             db.commit()
             await build.build_added()
             trigger_builds.append(build.id)
-
-    copy_build = Build(
-        version=body.name, git_ref=None, ci_branch=None, is_ci=False,
-        sourcename=f"copy {pv.project.name}/{pv.name}",
-        buildstate="new", buildtype="copy_projectversion", title="Copy Projectversion",
-        sourcerepository=None, maintainer=None,
-    )
-    db.add(copy_build)
-    db.commit()
-    await copy_build.build_added()
-    await copy_build.set_building()
-    db.commit()
 
     await enqueue_aptly({"init_repository": [
         bm.project.name, bm.name, pv.project.name, body.name,
