@@ -257,7 +257,7 @@ install-docker:
 
 # containerd trusts the registry certificate of MOLIOR_REGISTRY=<name> [TRUST_PORT=443], restarts containerd once
 install-containerd-trust:
-	sudo env MOLIOR_REGISTRY="$(MOLIOR_REGISTRY)" MOLIOR_REGISTRY="$(TRUST_PORT)" sh scripts/install-containerd-trust
+	sudo env MOLIOR_REGISTRY="$(MOLIOR_REGISTRY)" REGISTRY_PORT="$(TRUST_PORT)" sh scripts/install-containerd-trust
 
 ##@ Molior Maintenance (current kubectl context)
 
