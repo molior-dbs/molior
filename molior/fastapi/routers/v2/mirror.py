@@ -24,6 +24,7 @@ from ....model.projectversion import ProjectVersion
 from ....molior.configuration import Configuration
 from ....molior.mirror_update import start_mirror_update
 from ....molior.queues import enqueue_aptly
+from ....molior.worker_aptly import create_chroots
 from ....tools import array2db, db2array, escape_for_like
 
 router = APIRouter(prefix="/api2", tags=["mirrors"])
@@ -465,6 +466,68 @@ async def update_mirror(
     if needs_update:
         await start_mirror_update(db, mirror, init_states=("init_error",))
         return "Mirror update started"
+
+
+@router.post("/mirror/{name}/{version}/buildenv")
+async def rebuild_buildenv(
+    name: str,
+    version: str,
+    current_user: CurrentUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """
+    Rebuild Build Environments of a base mirror (also a locked one): a new mirror build with a new chroot build per
+    architecture. The mirror is updating and the builds of the base mirror wait until the build environments are
+    built. The old builds are kept.
+    """
+    mirror = db.query(ProjectVersion).join(Project).filter(
+        ProjectVersion.project_id == Project.id,
+        func.lower(ProjectVersion.name) == version.lower(),
+        func.lower(Project.name) == name.lower(),
+        Project.is_mirror.is_(True),
+    ).first()
+    if not mirror:
+        raise HTTPException(status_code=404, detail=f"Mirror not found {name}/{version}")
+    if not mirror.project.is_basemirror:
+        raise HTTPException(status_code=400, detail="Only a base mirror has build environments")
+    if mirror.mirror_state not in ("ready", "error"):
+        raise HTTPException(status_code=400,
+                            detail=f"Build environments cannot be rebuilt in mirror state {mirror.mirror_state}")
+    running = db.query(Build).filter(
+        Build.projectversion_id == mirror.id,
+        Build.buildtype == "chroot",
+        Build.buildstate.notin_(("successful", "build_failed", "publish_failed")),
+    ).first()
+    if running:
+        raise HTTPException(status_code=400, detail="The build environments are being built")
+
+    build = Build(
+        version=mirror.name,
+        git_ref=None,
+        ci_branch=None,
+        is_ci=False,
+        sourcename=f"Rebuild Build Environments {mirror.project.name}/{mirror.name}",
+        buildstate="new",
+        buildtype="mirror",
+        title="Rebuild Build Environments",
+        sourcerepository=None,
+        maintainer=None,
+        projectversion_id=mirror.id,
+    )
+    db.add(build)
+    db.commit()
+    build.log_state("created")
+    await build.build_added()
+    await build.set_building()
+    await mirror.set_mirror_state("updating")
+    db.commit()
+
+    logger.info("rebuilding the build environments of mirror %s/%s", mirror.project.name, mirror.name)
+    await create_chroots(mirror, build, mirror.project.name, mirror.name, db)
+    await build.log("\n")
+    await build.logtitle("Done", no_footer_newline=True)
+    await build.logdone()
+    return {"build_id": build.id}
 
 
 @router.delete("/mirror/{name}/{version}")

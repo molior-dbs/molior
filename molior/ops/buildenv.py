@@ -114,7 +114,9 @@ async def CreateBuildEnv(chroot_id, build_id, dist,
 
         chroot = session.query(Chroot).filter(Chroot.id == chroot_id).first()
         chroot.ready = True
-        chroot.basemirror.mirror_state = "ready"
+        # the mirror is ready when all its build environments are (a failed one has set it to error)
+        if done and successful:
+            await chroot.basemirror.set_mirror_state("ready")
 
         session.commit()
 

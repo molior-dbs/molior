@@ -420,6 +420,8 @@ class Worker:
                 build.endstamp = None
                 chroot = session.query(Chroot).filter(Chroot.build_id == build_id).first()
                 if chroot:
+                    # the builds of the base mirror wait until the build environment is built again
+                    chroot.ready = False
                     await chroot.basemirror.set_mirror_state("updating")
                     args = {"buildenv": [
                             chroot.id,

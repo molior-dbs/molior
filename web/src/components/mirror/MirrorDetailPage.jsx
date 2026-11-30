@@ -7,7 +7,7 @@
  */
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams, useNavigate, NavLink, Routes, Route, Navigate } from 'react-router-dom';
-import { fetchMirror, fetchMirrorDependents, fetchMirrorAptSources, deleteMirror, updateMirror, rebuildBuildImages } from '../../api/mirrors';
+import { fetchMirror, fetchMirrorDependents, fetchMirrorAptSources, deleteMirror, updateMirror, rebuildBuildEnvironments } from '../../api/mirrors';
 import MirrorMenuItems from './MirrorMenuItems';
 import { useAuth } from '../../context/AuthContext';
 import MirrorForm from './MirrorForm';
@@ -403,11 +403,11 @@ export default function MirrorDetailPage() {
           if (didChange) navigate('/mirrors');
         }} />
       )}
-      {modal?.type === 'rebuildimages' && mirror && (
+      {modal?.type === 'rebuildbuildenv' && mirror && (
         <ConfirmModal
-          title="Rebuild Build Images"
-          body={`The build images (chroot builds) of ${mirror.name}/${mirror.version} will be rebuilt for all architectures.`}
-          onConfirm={() => rebuildBuildImages(mirror.id)}
+          title="Rebuild Build Environments"
+          body={`The build environments of ${mirror.name}/${mirror.version} will be rebuilt for all architectures, in a new build. The builds of the mirror wait until they are built.`}
+          onConfirm={() => rebuildBuildEnvironments(mirror.name, mirror.version)}
           onClose={closeModal}
         />
       )}

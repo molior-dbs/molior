@@ -178,12 +178,15 @@ def test_mirror_build_waits_for_build_environments_that_have_not_ended(state):
     assert build.buildstate == "successful"
     assert mirror_build.buildstate == "publishing"
     assert chroot.ready is True
+    # the mirror is ready when all its build environments are
+    assert mirror.mirror_state == "publishing"
 
 
 def test_mirror_build_successful_when_all_build_environments_are():
     ret, build, mirror_build, mirror, chroot, queued = run_buildenv(0, 0, ["successful", "successful"])
     assert ret is True
     assert mirror_build.buildstate == "successful"
+    assert mirror.mirror_state == "ready"
 
 
 @pytest.mark.parametrize("state", ["build_failed", "publish_failed"])
@@ -192,6 +195,8 @@ def test_mirror_build_fails_when_an_ended_build_environment_failed(state):
     assert ret is True
     assert build.buildstate == "successful"
     assert mirror_build.buildstate == "build_failed"
+    # a failed build environment set the mirror to error, a successful one does not make it ready
+    assert mirror.mirror_state == "publishing"
 
 
 def test_build_failure_fails_mirror():

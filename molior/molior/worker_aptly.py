@@ -705,7 +705,8 @@ async def finalize_mirror(build_id, base_mirror, base_mirror_version,
                     # the publish is done, the next update takes the published snapshot from aptly
                     logger.warning("mirror %s: cleanup of snapshot %s failed: %s", mirrorname, old, exc)
 
-            # a rolling base mirror keeps its build environments on an update, "Rebuild Build Images" renews them
+            # a rolling base mirror keeps its build environments on an update, "Rebuild Build Environments" renews
+            # them
             if mirror.project.is_basemirror and not switch:
                 await create_chroots(mirror, build, mirror_project, mirror_version, session)
             else:
@@ -723,6 +724,11 @@ async def finalize_mirror(build_id, base_mirror, base_mirror_version,
 
 
 async def create_chroots(mirror, build, mirror_project, mirror_version, session):
+    """
+    Creates a chroot build (build environment) per architecture of a base mirror below the given mirror build.
+    A base mirror has one chroot entry per architecture: an existing one is used for the new chroot build (further
+    entries are removed), it is not ready until the build environment is built, the builds of the base mirror wait.
+    """
     for arch_name in db2array(mirror.mirror_architectures):
         await build.log("I: starting chroot environments build\n")
 
@@ -753,8 +759,17 @@ async def create_chroots(mirror, build, mirror_project, mirror_version, session)
         await chroot_build.set_scheduled()
         session.commit()
 
-        chroot = Chroot(basemirror_id=mirror.id, architecture=arch_name, build_id=chroot_build.id, ready=False)
-        session.add(chroot)
+        chroots = session.query(Chroot).filter(Chroot.basemirror_id == mirror.id,
+                                               Chroot.architecture == arch_name).order_by(Chroot.id).all()
+        if chroots:
+            chroot = chroots[0]
+            for duplicate in chroots[1:]:
+                session.delete(duplicate)
+            chroot.build_id = chroot_build.id
+            chroot.ready = False
+        else:
+            chroot = Chroot(basemirror_id=mirror.id, architecture=arch_name, build_id=chroot_build.id, ready=False)
+            session.add(chroot)
         session.commit()
 
         # create chroot build envs

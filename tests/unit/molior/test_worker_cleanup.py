@@ -9,6 +9,8 @@ import asyncio
 import importlib
 import sys
 
+import pytest
+
 from unittest.mock import MagicMock, patch
 
 
@@ -319,9 +321,24 @@ class FakeLogBuild(FakeBuild):
         pass
 
 
-def run_rebuild(build, oldstate):
-    """Runs Worker()._rebuild([id, oldstate]) for one build. Returns the queued tasks and the started source builds."""
-    session = FakeSession([build])
+class StubChroot:
+    build_id = Col("build_id")
+
+
+class ChrootSession(FakeSession):
+    """A session that returns the given chroot entry for a query that is not for builds."""
+    def __init__(self, builds, chroot):
+        super().__init__(builds)
+        self.chroot = chroot
+
+    def query(self, model):
+        return FakeQuery(self.builds) if model is StubBuild else FakeQuery([self.chroot])
+
+
+def run_rebuild(build, oldstate, chroot=None):
+    """Runs Worker()._rebuild([id, oldstate]) for one build. Returns the queued tasks and the started source builds.
+    chroot: the chroot entry of a chroot build."""
+    session = ChrootSession([build], chroot) if chroot else FakeSession([build])
     queued = []
     started = []
 
@@ -344,7 +361,7 @@ def run_rebuild(build, oldstate):
         "molior.molior.queues": MagicMock(enqueue_aptly=enqueue_aptly, enqueue_task=enqueue_task),
         "molior.model.database": MagicMock(Session=lambda: session),
         "molior.model.build": MagicMock(Build=StubBuild),
-        "molior.model.chroot": MagicMock(),
+        "molior.model.chroot": MagicMock(Chroot=StubChroot),
         "molior.model.sourcerepository": MagicMock(),
         "molior.model.sourepprover": MagicMock(),
     }
@@ -404,6 +421,46 @@ def test_retry_of_publish_failed_source_only_publishes():
     assert started == []
     assert queued == [("aptly", {"src_publish": [1]})]
     assert src.buildstate == "needs_publish"
+
+
+class FakeBaseMirror:
+    def __init__(self):
+        self.mirror_state = "ready"
+        self.mirror_distribution = "trixie"
+        self.mirror_components = "main"
+        self.name = "13"
+        self.project = MagicMock()
+
+    async def set_mirror_state(self, state):
+        self.mirror_state = state
+
+
+class FakeChroot:
+    def __init__(self):
+        self.id = 5
+        self.build_id = 1
+        self.architecture = "amd64"
+        self.basemirror = FakeBaseMirror()
+        self.ready = True
+
+    def get_mirror_url(self):
+        return "http://aptly/trixie/13"
+
+    def get_mirror_keys(self):
+        return "http://aptly/molior.asc"
+
+
+@pytest.mark.parametrize("oldstate", ["successful", "build_failed", "publish_failed"])
+def test_retry_of_a_chroot_build_makes_the_build_environment_not_ready(oldstate):
+    """While a build environment builds, the builds of its base mirror wait (the scheduler skips them)."""
+    build = FakeLogBuild(1, "needs_build", "chroot")
+    chroot = FakeChroot()
+    queued, _ = run_rebuild(build, oldstate, chroot)
+    assert chroot.ready is False
+    assert chroot.basemirror.mirror_state == "updating"
+    args = [5, 1, "trixie", chroot.basemirror.project.name, "13", "amd64", "main", "http://aptly/trixie/13",
+            "http://aptly/molior.asc"]
+    assert [task for _, task in queued] == [{"buildenv": args}]
 
 
 # ---------------------------------------------------------------- source build slots (max_parallel_source_builds)
