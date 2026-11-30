@@ -1,5 +1,4 @@
 import asyncio
-import os
 from datetime import datetime
 
 from shutil import rmtree
@@ -10,6 +9,7 @@ from ..giturl import parse_git_url, GitUrlError
 from ..logger import logger
 from ..ops import GitClone, GitChangeUrl, get_latest_tag
 from ..ops import PrepareBuilds, BuildPreparationState, CreateBuilds, BuildSourcePackage, ScheduleBuilds, CreateBuildEnv
+from ..ops import scheduler_messages
 from ..molior.configuration import Configuration
 from ..molior.queues import enqueue_task, dequeue_task, enqueue_aptly
 
@@ -323,8 +323,6 @@ class Worker:
         repo.set_busy()
         session.commit()
 
-        await build.logtitle("Checking Repository")
-
         await build.log("I: fetching git tags\n")
         try:
             # this does a git fetch
@@ -378,6 +376,8 @@ class Worker:
                         rmtree(buildout)
                     except Exception as exc:
                         logger.exception(exc)
+                await build.reset_log()
+                scheduler_messages.pop(build.id, None)  # the scheduler messages go into the new log again
 
                 await build.set_needs_build()
                 session.commit()
@@ -394,6 +394,7 @@ class Worker:
                 await enqueue_aptly({"src_publish": [build.id]})
             elif oldstate == "build_failed":
                 if build.sourcerepository.state == "error":
+                    await build.reset_log()
                     await build.log("E: git repo is in error state\n")
                     await build.set_failed()
                     await build.logdone()
@@ -406,17 +407,13 @@ class Worker:
                     return
                 # start it here: the src_build task (_srcbuild) only accepts new and build_failed,
                 # but the retry API has already set needs_build, so the task would be dropped
+                await build.reset_log()
                 asyncio.ensure_future(run_source_build(build.id))
                 ok = True
 
         if build.buildtype == "chroot":
             if oldstate in ("build_failed", "publish_failed", "successful"):
-                buildout = "/var/lib/molior/buildout/%d" % build_id
-                if Path(f"{buildout}/build.log").exists():
-                    try:
-                        os.remove(f"{buildout}/build.log")
-                    except Exception as exc:
-                        logger.exception(exc)
+                await build.reset_log()
                 ok = True
                 now = get_local_tz().localize(datetime.now(), is_dst=None)
                 build.startstamp = now

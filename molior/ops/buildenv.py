@@ -38,8 +38,6 @@ async def CreateBuildEnv(chroot_id, build_id, dist,
             logger.error("aptly worker: mirror build with id %d not found", build_id)
             return False
 
-        await build.logtitle("Chroot Environment")
-
         await build.set_building()
         await build.parent.set_building()
         session.commit()

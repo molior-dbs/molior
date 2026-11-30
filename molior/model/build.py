@@ -1,12 +1,12 @@
 from sqlalchemy import Column, String, Integer, ForeignKey, DateTime, Enum, Boolean
-from sqlalchemy.orm import relationship, backref
+from sqlalchemy.orm import relationship, backref, object_session
 from datetime import datetime
 
 from ..logger import logger
 from ..tools import get_local_tz, db2array
 # from .tools import check_user_role
 from ..molior.notifier import Subject, Event, notify
-from ..molior.queues import buildlog, buildlogtitle, buildlogdone
+from ..molior.queues import buildlog, buildlogtitle, buildlogdone, buildlog_header
 
 from .database import Base
 from .sourcerepository import SourceRepository
@@ -43,6 +43,7 @@ class Build(Base):
     endstamp = Column(DateTime(timezone=True), nullable=True)
     buildstate = Column("buildstate", Enum(*BUILD_STATES, name="buildstate_enum"), default="new")
     buildtype = Column("buildtype", Enum(*BUILD_TYPES, name="buildtype_enum"), default="deb")
+    title = Column(String)  # first title of the build log, set where the build is created (upgrade-71)
     version = Column(String)
     git_ref = Column(String)
     ci_branch = Column(String)
@@ -73,6 +74,20 @@ class Build(Base):
 
     async def logdone(self):
         await buildlogdone(self.id)
+
+    def log_header(self):
+        """Returns the first title of the build log"""
+        return self.title or "Build"
+
+    async def reset_log(self):
+        """
+        Starts a new build log with the header title. Called when the build is created and when a retry
+        removes the old log, so that every message is below a title.
+        """
+        if self.id is None:
+            # added to the session, not yet written: the log needs the id
+            object_session(self).flush()
+        buildlog_header(self.id, self.log_header())
 
     def log_state(self, statemsg):
         build_logstate(self.id, self.buildtype, self.sourcename, self.version, statemsg)
@@ -272,11 +287,12 @@ class Build(Base):
 
     async def build_added(self):
         """
-        Sends a `build_added` notification to the web clients
+        Writes the header of the build log and sends a `build_added` notification to the web clients
 
         Args:
             build (molior.model.build.Build): The build model.
         """
+        await self.reset_log()
         data = self.data()
         await notify(Subject.build.value, Event.added.value, data)
 

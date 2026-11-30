@@ -37,6 +37,9 @@ class FakeBuild:
     def log_state(self, state):
         pass
 
+    async def reset_log(self):
+        pass
+
     async def build_changed(self):
         pass
 
@@ -53,10 +56,8 @@ def retry(build, is_admin=True):
     db = MagicMock()
     enqueue_task = AsyncMock()
     enqueue_aptly = AsyncMock()
-    configuration = MagicMock(return_value=SimpleNamespace(working_dir="/nonexistent"))
     with patch.object(build_router, "enqueue_task", enqueue_task), \
-            patch.object(mirror_update, "enqueue_aptly", enqueue_aptly), \
-            patch.object(mirror_update, "Configuration", configuration):
+            patch.object(mirror_update, "enqueue_aptly", enqueue_aptly):
         result = asyncio.run(build_router._retry_mirror_build(build, user, db))
     return result, enqueue_task, enqueue_aptly, db
 

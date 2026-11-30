@@ -7,7 +7,6 @@ from contextlib import suppress
 from ...logger import logger
 from ...molior.configuration import Configuration
 from ...molior.queues import enqueue_buildtask, dequeue_buildtask, buildlog, enqueue_backend
-from ...tools import write_log_title
 
 
 class DockerBackend:
@@ -86,7 +85,6 @@ class DockerBackend:
                 arch = task['architecture']
                 await enqueue_backend({"started": build_id})
 
-                await write_log_title(build_id, "Docker Build")
                 await buildlog(build_id, "\x1b[36m\x1b[1mPulling build container ...\x1b[0m\n")
 
                 server_url = Configuration().server.get("url")

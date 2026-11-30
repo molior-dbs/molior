@@ -309,6 +309,9 @@ class FakeLogBuild(FakeBuild):
         self.sourcerepository = FakeRepo(repo_state)
         self.logs = []
 
+    async def reset_log(self):
+        self.logs = ["header"]
+
     async def log(self, text):
         self.logs.append(text)
 
@@ -370,6 +373,7 @@ def test_retry_of_failed_source_starts_the_source_build():
     queued, started = run_rebuild(src, "build_failed")
     assert started == [1]
     assert queued == []           # no src_build task any more
+    assert src.logs == ["header"]  # a new build log
 
 
 def test_retry_of_source_with_repo_in_error_fails():
@@ -378,6 +382,7 @@ def test_retry_of_source_with_repo_in_error_fails():
     queued, started = run_rebuild(src, "build_failed")
     assert started == []
     src.set_failed.assert_called_once()
+    assert src.logs == ["header", "E: git repo is in error state\n"]
 
 
 def test_retry_of_source_with_busy_repo_is_requeued():
@@ -385,6 +390,7 @@ def test_retry_of_source_with_busy_repo_is_requeued():
     queued, started = run_rebuild(src, "build_failed")
     assert started == []
     assert queued == [("task", {"rebuild": [1, "build_failed"]})]
+    assert src.logs == []         # the log is started again when the retry runs
 
 
 def test_retry_of_publish_failed_source_only_publishes():

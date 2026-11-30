@@ -8,7 +8,9 @@ import uuid
 import pytest
 from selenium.webdriver import ActionChains
 from selenium.webdriver.common.by import By
+from selenium.common.exceptions import StaleElementReferenceException
 from selenium.webdriver.support import expected_conditions as EC
+from selenium.webdriver.support.ui import WebDriverWait
 
 from moliortest import Api, MOLIOR_URL, ADMIN_PASSWORD
 from webtest import start_browser, stop_browser, wait, login
@@ -44,6 +46,10 @@ def mirror_row(driver, name):
     driver.get(MOLIOR_URL + "/mirrors")
     search = "input[placeholder='Name / Version / Distribution']"
     wait(driver, EC.visibility_of_element_located((By.CSS_SELECTOR, search))).send_keys(name)
+    # wait for the filtered list: a row of the unfiltered list is replaced when the filter applies (a menu opened on
+    # it is gone)
+    WebDriverWait(driver, 20, ignored_exceptions=[StaleElementReferenceException]).until(
+        lambda d: (rows := d.find_elements(By.XPATH, "//tbody/tr")) and all(name in row.text for row in rows))
     return wait(driver, EC.visibility_of_element_located((By.XPATH, f"//tbody/tr[contains(., '{name}')]")))
 
 

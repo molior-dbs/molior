@@ -8,8 +8,10 @@ import uuid
 
 import pytest
 from selenium.webdriver import ActionChains
+from selenium.common.exceptions import StaleElementReferenceException
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support import expected_conditions as EC
+from selenium.webdriver.support.ui import WebDriverWait
 
 from moliortest import Api, MOLIOR_URL, ADMIN_PASSWORD
 from webtest import start_browser, stop_browser, wait, login
@@ -72,6 +74,10 @@ def context_menu(driver, row_xpath):
 def open_from_repo_list(driver, s):
     driver.get(MOLIOR_URL + "/repos")
     wait(driver, EC.visibility_of_element_located((By.CSS_SELECTOR, "input[placeholder='Name']"))).send_keys(s["repo"])
+    # wait for the filtered list: a row of the unfiltered list is replaced when the filter applies (a menu opened on
+    # it is gone)
+    WebDriverWait(driver, 20, ignored_exceptions=[StaleElementReferenceException]).until(
+        lambda d: (rows := d.find_elements(By.XPATH, "//tbody/tr")) and all(s["url"] in row.text for row in rows))
     context_menu(driver, f"//tbody/tr[contains(., '{s['url']}')]")
 
 

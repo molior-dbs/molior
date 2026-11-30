@@ -310,6 +310,7 @@ async def create_mirror(
         sourcename="Create Mirror {}/{}".format(mirrorname, mirrorversion),
         buildstate="new",
         buildtype="mirror",
+        title="Create Mirror",
         sourcerepository=None,
         maintainer=None,
         projectversion_id=mirror.id,

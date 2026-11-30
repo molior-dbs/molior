@@ -21,9 +21,13 @@ class FakeBuild:
         self.id = None
         self.__dict__.update(kwargs)
         self.states = []
+        self.log_reset = False
 
     def log_state(self, state):
         self.states.append(state)
+
+    async def reset_log(self):
+        self.log_reset = True
 
     async def build_added(self):
         pass
@@ -48,7 +52,7 @@ class FakeQuery:
         return self.result
 
 
-def start(mirror_state, build=None, reusable=None, working_dir="/nonexistent", **kwargs):
+def start(mirror_state, build=None, reusable=None, **kwargs):
     mirror = SimpleNamespace(id=7, name="1", mirror_state=mirror_state, project=SimpleNamespace(name="docker"))
     db = MagicMock()
     db.query.return_value = FakeQuery(reusable)
@@ -58,10 +62,8 @@ def start(mirror_state, build=None, reusable=None, working_dir="/nonexistent", *
             call.args[0].id = 200
     db.commit.side_effect = commit
     enqueue_aptly = AsyncMock()
-    configuration = MagicMock(return_value=SimpleNamespace(working_dir=working_dir))
     with patch.object(mirror_update, "Build", FakeBuild), \
-            patch.object(mirror_update, "enqueue_aptly", enqueue_aptly), \
-            patch.object(mirror_update, "Configuration", configuration):
+            patch.object(mirror_update, "enqueue_aptly", enqueue_aptly):
         build_id = asyncio.run(mirror_update.start_mirror_update(db, mirror, build, **kwargs))
     return build_id, db, enqueue_aptly
 
@@ -71,8 +73,8 @@ def test_update_of_a_ready_mirror_creates_a_build():
     assert build_id == 200
     db.query.assert_not_called()
     new = db.add.call_args.args[0]
-    assert (new.buildtype, new.sourcename, new.version, new.projectversion_id, new.buildstate) == (
-        "mirror", "Update Mirror docker/1", "1", 7, "new")
+    assert (new.buildtype, new.title, new.sourcename, new.version, new.projectversion_id, new.buildstate) == (
+        "mirror", "Update Mirror", "Update Mirror docker/1", "1", 7, "new")
     assert new.states == ["created"]
     enqueue_aptly.assert_called_once_with({"update_mirror": [7, 200]})
 
@@ -86,21 +88,29 @@ def test_failed_mirror_reuses_its_build(state, task):
     db.add.assert_not_called()
     assert (old.startstamp, old.endstamp, old.states) == (None, None, ["resumed"])
     enqueue_aptly.assert_called_once_with({task: [7, 100]})
+    # the new log has the title of the task
+    assert old.title == ("Create Mirror" if task == "init_mirror" else "Update Mirror")
 
 
 def test_failed_mirror_without_a_build_gets_one():
     build_id, db, enqueue_aptly = start("error")
     assert build_id == 200
     db.add.assert_called_once()
+    assert db.add.call_args.args[0].title == "Update Mirror"
     enqueue_aptly.assert_called_once_with({"update_mirror": [7, 200]})
 
 
-def test_reuse_removes_the_old_build_log(tmp_path):
-    log = tmp_path / "buildout" / "100" / "build.log"
-    log.parent.mkdir(parents=True)
-    log.write_text("old log")
-    start("error", reusable=FakeBuild(id=100), working_dir=str(tmp_path))
-    assert not log.exists()
+def test_new_build_of_a_mirror_init_is_titled_create_mirror():
+    _, db, enqueue_aptly = start("init_error")
+    assert db.add.call_args.args[0].title == "Create Mirror"
+    enqueue_aptly.assert_called_once_with({"init_mirror": [7, 200]})
+
+
+def test_reuse_starts_a_new_build_log():
+    """the old log is replaced by a new one with the header (Build.reset_log)"""
+    old = FakeBuild(id=100)
+    start("error", reusable=old)
+    assert old.log_reset
 
 
 def test_given_build():

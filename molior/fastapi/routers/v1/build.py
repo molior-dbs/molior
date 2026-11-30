@@ -203,7 +203,7 @@ async def trigger_build(
 
     build = Build(
         version=None, git_ref=body.git_ref, ci_branch=body.git_branch,
-        is_ci=False, sourcename=repo.name, buildstate="new", buildtype="build",
+        is_ci=False, sourcename=repo.name, buildstate="new", buildtype="build", title="Molior Build",
         sourcerepository=repo, maintainer=None,
     )
     db.add(build)

@@ -1,0 +1,29 @@
+#!/bin/sh
+
+# build.title: first title of the build log, set where the build is created (a build type has several titles, e.g.
+# the mirror builds Create Mirror and Update Mirror). The existing builds get the title of their type.
+
+psql -v ON_ERROR_STOP=1 molior <<EOSQL
+
+BEGIN;
+
+ALTER TABLE build ADD COLUMN title character varying;
+
+UPDATE build SET title = CASE
+    WHEN buildtype = 'build' AND sourcename = 'external build upload' THEN 'External Build Upload'
+    WHEN buildtype = 'source' AND sourcename = 'external build upload' THEN 'External Source Upload'
+    WHEN buildtype = 'deb' AND sourcename = 'external build upload' THEN 'External Debian Package Upload'
+    WHEN buildtype = 'build' THEN 'Molior Build'
+    WHEN buildtype = 'source' THEN 'Source Build'
+    WHEN buildtype = 'deb' THEN concat_ws(' ', 'Debian Build', architecture)
+    WHEN buildtype = 'chroot' THEN concat_ws(' ', 'Build Environment', architecture)
+    WHEN buildtype = 'mirror' AND sourcename LIKE 'Update Mirror %' THEN 'Update Mirror'
+    WHEN buildtype = 'mirror' THEN 'Create Mirror'
+    WHEN buildtype = 'copy_projectversion' THEN 'Copy Projectversion'
+    WHEN buildtype = 'delete_projectversion' THEN 'Delete Projectversion'
+    WHEN buildtype = 'cleanup' THEN 'Cleanup'
+END;
+
+COMMIT;
+
+EOSQL

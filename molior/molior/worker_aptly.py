@@ -734,6 +734,7 @@ async def create_chroots(mirror, build, mirror_project, mirror_version, session)
             sourcename=mirror_project,
             buildstate="new",
             buildtype="chroot",
+            title="Build Environment " + arch_name,
             projectversion_id=build.projectversion_id,
             parent_id=build.id,
             sourcerepository=None,
@@ -876,7 +877,6 @@ class AptlyWorker:
             build_id = build.id
 
             await build.set_building()
-            await build.logtitle("Create Mirror")
 
             mirrorkey = session.query(MirrorKey).filter(MirrorKey.projectversion_id == mirror.id).first()
             if mirrorkey:
@@ -974,12 +974,9 @@ class AptlyWorker:
                 Build.projectversion_id == mirror.id,
                 Build.id != build.id,
             ).first()
-            if not prior:
-                # _init_mirror already wrote the "Create Mirror" title
-                pass
-            else:
+            if prior:
+                # the title "Update Mirror" is set by start_mirror_update
                 build.sourcename = "Update Mirror {}/{}".format(mirror.project.name, mirror.name)
-                await build.logtitle("Update Mirror")
             await build.log("I: {} mirror\n".format("creating" if not prior else "updating"))
 
             if not mirror.external_repo:
@@ -1366,6 +1363,7 @@ class AptlyWorker:
                     sourcename=build.sourcename,
                     buildstate=build.buildstate,
                     buildtype=build.buildtype,
+                    title=build.title,
                     parent_id=parent_build_id,
                     sourcerepository_id=build.sourcerepository_id,
                     maintainer_id=build.maintainer_id,
@@ -1551,12 +1549,12 @@ class AptlyWorker:
                 sourcename="Cleanup",
                 buildstate="scheduled",
                 buildtype="cleanup",
+                title="Cleanup",
                 sourcerepository=None,
                 maintainer=None,
             )
 
             session.add(cleanup_build)
-            await cleanup_build.logtitle("Cleanup")
             await cleanup_build.build_added()
 
             await cleanup_build.set_building()
