@@ -113,15 +113,16 @@ deploy:  ## Push the images to the cluster registry (published on localhost)
 deploy-molior:
 	$(call push-images,localhost:$(K3D_REGISTRY_PORT),$(MOLIOR_VERSION),molior molior-postgres)
 
-# VALUES=<file> adds a values file; registry and molior.dev come from K3D_CLUSTER and MOLIOR_DEV (the later --set wins)
+# The registry comes from MOLIOR_REGISTRY (default: the k3d registry of K3D_CLUSTER, the later --set wins).
+# Without VALUES: molior.dev (MOLIOR_DEV) and aptly.publicUrl (K3D_APTLY_PORT) for k3d. VALUES=<file>: the file sets them.
 install:  ## Install molior with the helm chart (VALUES=<values file>, after deploy)
 	@test -z "$(VALUES)" || test -f "$(VALUES)" || { echo "VALUES file $(VALUES) not found"; exit 1; }
 	kubectl create namespace $(NAMESPACE) --dry-run=client -o yaml \
 		| kubectl apply -f -
 	@if ! kubectl -n $(NAMESPACE) get secret molior-passwords >/dev/null 2>&1; then touch .new-secrets; fi
 	helm install --namespace=$(NAMESPACE) molior charts/ $(if $(VALUES),-f $(VALUES)) \
-		--set registry.host=$(MOLIOR_REGISTRY) $(if $(MOLIOR_REGISTRY_PORT),--set registry.port=$(MOLIOR_REGISTRY_PORT)) --set molior.dev=$(MOLIOR_DEV) \
-		--set aptly.publicUrl=http://localhost:$(K3D_APTLY_PORT)
+		--set registry.host=$(MOLIOR_REGISTRY) $(if $(MOLIOR_REGISTRY_PORT),--set registry.port=$(MOLIOR_REGISTRY_PORT)) \
+		$(if $(VALUES),,--set molior.dev=$(MOLIOR_DEV) --set aptly.publicUrl=http://localhost:$(K3D_APTLY_PORT))
 	@if test -f .new-secrets; then \
 		rm .new-secrets; \
 		MOLIOR_PWD=$$(kubectl -n $(NAMESPACE) get secret molior-passwords -o jsonpath='{.data.molior-password}' 2>/dev/null | base64 -d 2>/dev/null); \

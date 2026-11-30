@@ -107,7 +107,9 @@ make install
 ```
 
 Installs molior with the `charts/` Helm chart on the cluster of the current kubectl context. `VALUES=<file>` adds a
-values file, for example `make install K3D_CLUSTER=local VALUES=values-local.yaml`.
+values file, for example `make install K3D_CLUSTER=local VALUES=values-local.yaml`. Without a values file,
+`make install` sets `molior.dev` (plain HTTP cookies) and `aptly.publicUrl` (`http://localhost:8080`) for k3d; with
+`VALUES` the file sets them (chart defaults: `molior.dev: false`, `aptly.publicUrl: http://localhost:8080`).
 
 The passwords are not chart values: they are read from the Secret `molior-passwords` (keys `molior-password`,
 `aptly-password`, `registry-password`). `make install` creates it with random passwords if it does not exist and
