@@ -232,7 +232,7 @@ TRUST_PORT ?= 443
 # make rsync IP=<host> [RSYNC_OPTS=--delete]: copy this tree to ~/molior on the host
 rsync:
 	@test -n "$(IP)" || (echo "Usage: make rsync IP=<host>"; exit 1)
-	rsync -a $(RSYNC_OPTS) --exclude .git --exclude node_modules --exclude __pycache__ --exclude '*.pyc' --exclude .env \
+	rsync -av $(RSYNC_OPTS) --exclude node_modules --exclude __pycache__ --exclude '*.pyc' --exclude '.env*' \
 		--exclude '*.dump.gz' -e "ssh $(SSH_OPTS)" $(CURDIR)/ $(SSH_USER)@$(IP):molior/
 
 # nginx and a self-signed certificate (CERT_CN, CERT_SAN, MOLIOR_REGISTRY=<name> adds its name, FORCE=1 replaces it)
@@ -305,8 +305,11 @@ watch:  ## Watch the pods
 logs:  ## Follow the logs (APP=molior or APP=aptly, default both)
 	kubectl -n $(NAMESPACE) logs -f --all-containers --max-log-requests 10 -l "app in ($(or $(APP),$(ALL_APPS)))"
 
-shell:  ## Open a shell in a pod (APP=molior or APP=aptly, default molior)
-	kubectl -n $(NAMESPACE) exec -it deploy/$(or $(APP),molior) -c $(or $(APP),molior)-server -- bash
+shell-molior:  ## Open a shell in molior pod
+	kubectl -n $(NAMESPACE) exec -it deploy/molior -c molior-server -- bash
+
+shell-aptly:  ## Open a shell in aptly pod
+	kubectl -n $(NAMESPACE) exec -it deploy/aptly -c aptly-server -- bash
 
 psql:  ## Open psql on the molior database
 	kubectl -n $(NAMESPACE) exec -it deploy/molior -c molior-server -- su molior -c 'psql molior'
@@ -342,4 +345,4 @@ release-molior:
 	kubectl -n $(NAMESPACE) exec deploy/molior -c molior-server -- rm -f /var/lib/molior/molior-hold
 
 # Update with: echo .PHONY: `grep ^[a-z-]*: Makefile | cut -d: -f1` >> Makefile
-.PHONY: help install-deps create-cluster docker-images docker-images-nocache docker-image-base deploy deploy-molior install upgrade reload redeploy uninstall delete-cluster docker-image-ci lint unit-tests system-tests deploy-tests set-version tag-images docker-images-prod push chart rsync install-nginx install-registry passwd-registry uninstall-registry install-docker install-containerd-trust configure-cluster install-local-path-provisioner list watch logs shell psql restart restart-molior restart-aptly set-passwords hold-molior import-db release-molior
+.PHONY: help install-deps create-cluster docker-image-base docker-images docker-images-nocache deploy deploy-molior install upgrade reload redeploy uninstall delete-cluster docker-image-ci lint unit-tests system-tests deploy-tests set-version tag-images docker-images-prod push chart rsync install-nginx install-registry passwd-registry uninstall-registry install-docker install-containerd-trust configure-cluster install-local-path-provisioner list watch logs shell-molior shell-aptly psql restart restart-molior restart-aptly set-passwords hold-molior import-db release-molior
