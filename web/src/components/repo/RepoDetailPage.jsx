@@ -18,20 +18,12 @@ import Pagination from '../common/Pagination';
 import { rules, fieldClass, fieldError } from '../../lib/validate';
 import { apiUrl } from '../../lib/base';
 import { gitWebUrl } from '../../lib/gitUrl';
+import { repoIcon } from '../../lib/stateIcons';
 
 const PRIMARY  = '#571845';
 const TH       = { backgroundColor: PRIMARY, color: 'white' };
 const PAGE_SIZE = 20;
 
-// ── State icon ────────────────────────────────────────────────────────────
-function stateIcon(state) {
-  switch (state) {
-    case 'ready': return 'bi-check-lg text-success';
-    case 'busy':  return 'bi-gear-wide-connected rotating text-primary';
-    case 'error': return 'bi-x-lg text-danger';
-    default:      return 'bi-three-dots text-muted';
-  }
-}
 
 // ── Edit URL modal ────────────────────────────────────────────────────────
 function EditUrlModal({ repo, onClose }) {
@@ -326,7 +318,7 @@ export default function RepoDetailPage() {
           <span>{repo ? repo.name : `#${id}`}</span>
           {repo && (
             <i
-              className={`bi ${stateIcon(repo.state)} ms-1`}
+              className={`bi ${repoIcon(repo.state)} ms-1`}
               title={repo.state}
               style={{ fontSize: 18 }}
             />
@@ -390,7 +382,7 @@ export default function RepoDetailPage() {
               <tr>
                 <td className="pe-4 py-1"><strong>State</strong></td>
                 <td className="py-1">
-                  <i className={`bi ${stateIcon(repo.state)} me-1`} />
+                  <i className={`bi ${repoIcon(repo.state)} me-1`} />
                   {repo.state}
                 </td>
               </tr>

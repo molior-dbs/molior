@@ -14,23 +14,11 @@ import MirrorForm from './MirrorForm';
 import ConfirmModal from '../build/ConfirmModal';
 import Pagination from '../common/Pagination';
 import debianLogo from '../../assets/debian.svg';
+import { mirrorIcon } from '../../lib/stateIcons';
 
 const PRIMARY  = '#571845';
 const TH       = { backgroundColor: PRIMARY, color: 'white' };
 const PAGE_SIZE = 20;
-
-// ── State icon (reused from MirrorListPage) ────────────────────────────────
-function mirrorStateIcon(state) {
-  switch (state) {
-    case 'ready':      return 'bi-check-lg text-success';
-    case 'updating':   return 'bi-gear-wide-connected rotating text-primary';
-    case 'publishing': return 'bi-upload text-primary';
-    case 'created':    return 'bi-clock text-muted';
-    case 'init_error':
-    case 'error':      return 'bi-exclamation-triangle text-danger';
-    default:           return 'bi-three-dots text-muted';
-  }
-}
 
 // ── Shared header (info card + actions menu) ───────────────────────────────
 function MirrorHeader({ mirror, name, version, onAction, isAdmin }) {
@@ -106,7 +94,7 @@ function MirrorHeader({ mirror, name, version, onAction, isAdmin }) {
             <tr>
               <td className="pe-4 py-1"><strong>State</strong></td>
               <td className="pe-5 py-1">
-                <i className={`bi ${mirrorStateIcon(mirror.state)} me-1`} />
+                <i className={`bi ${mirrorIcon(mirror.state)} me-1`} />
                 {mirror.state}
                 {mirror.progress != null &&
                  (mirror.state === 'updating' || mirror.state === 'publishing') && (

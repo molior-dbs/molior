@@ -17,22 +17,11 @@ import ConfirmModal from '../build/ConfirmModal';
 import ContextMenu from '../common/ContextMenu';
 import debianLogo from '../../assets/debian.svg';
 import Pagination from '../common/Pagination';
+import { mirrorIcon } from '../../lib/stateIcons';
 
 const PRIMARY = '#571845';
 const TH = { backgroundColor: PRIMARY, color: 'white' };
 const PAGE_SIZE = 20;
-
-function mirrorIcon(state) {
-  switch (state) {
-    case 'ready':      return 'bi-check-lg text-success';
-    case 'updating':   return 'build-spinner text-primary';
-    case 'publishing': return 'bi-upload text-primary';
-    case 'created':    return 'bi-clock text-muted';
-    case 'init_error':
-    case 'error':      return 'bi-exclamation-triangle text-danger';
-    default:           return 'bi-three-dots text-muted';
-  }
-}
 
 export default function MirrorListPage() {
   const navigate = useNavigate();

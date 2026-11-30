@@ -18,20 +18,12 @@ import Pagination from '../common/Pagination';
 import { rules, fieldClass, fieldError } from '../../lib/validate';
 import { apiUrl } from '../../lib/base';
 import { gitWebUrl } from '../../lib/gitUrl';
+import { repoIcon } from '../../lib/stateIcons';
 
 const PRIMARY  = '#571845';
 const TH       = { backgroundColor: PRIMARY, color: 'white' };
 const PAGE_SIZE = 20;
 
-// ── State icon ────────────────────────────────────────────────────────────
-function stateIcon(state) {
-  switch (state) {
-    case 'ready': return 'bi-check-lg text-success';
-    case 'busy':  return 'bi-arrow-repeat rotating text-primary';
-    case 'error': return 'bi-x-lg text-danger';
-    default:      return 'bi-three-dots text-muted';
-  }
-}
 
 // ── Edit URL modal ────────────────────────────────────────────────────────
 function EditUrlModal({ repo, onClose }) {
@@ -273,7 +265,7 @@ export default function RepoListPage() {
                 onContextMenu={e => { e.preventDefault(); setCtxMenu({ x: e.clientX, y: e.clientY, repo }); }}>
 
                 <td className="text-center">
-                  <i className={`bi ${stateIcon(repo.state)}`} title={repo.state} style={{ fontSize: 16 }} />
+                  <i className={`bi ${repoIcon(repo.state)}`} title={repo.state} style={{ fontSize: 16 }} />
                 </td>
 
                 <td><strong>{repo.name}</strong></td>

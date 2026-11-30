@@ -17,6 +17,7 @@ import ProjectVersionForm from '../project/ProjectVersionForm';
 import CopyProjectVersionForm from '../project/CopyProjectVersionForm';
 import { rules, fieldClass, fieldError } from '../../lib/validate';
 import { wsUrl, apiUrl } from '../../lib/base';
+import { buildIcon } from '../../lib/buildUtils';
 import {
   fetchProjectVersion,
   deleteProjectVersion,
@@ -816,19 +817,6 @@ function ReposTab({ pv }) {
     return () => ws.close();
   }, []);
 
-  const BUILD_STATE_ICON = {
-    successful: 'bi-check-circle-fill text-success',
-    build_failed: 'bi-x-circle-fill text-danger',
-    publish_failed: 'bi-exclamation-circle-fill text-warning',
-    building: 'bi-gear-wide-connected rotating text-primary',
-    publishing: 'bi-gear-wide-connected rotating text-primary',
-    new: 'bi-circle text-muted',
-  };
-
-  function buildStateIcon(state) {
-    return BUILD_STATE_ICON[state] ?? 'bi-circle text-muted';
-  }
-
   const addBtn = pv && !pv.is_locked ? (
     <button className="btn btn-sm border-0 p-0" style={{ color: 'white', fontSize: 20, lineHeight: 1 }}
       title="Add repository" onClick={() => setModal({ type: 'add' })}>⊕</button>
@@ -842,12 +830,12 @@ function ReposTab({ pv }) {
       <td>
         {repo.last_build && (
           <span className="d-flex align-items-center gap-2">
-            <i className={`bi ${buildStateIcon(repo.last_build.buildstate)}`}
+            <i className={`bi ${buildIcon(repo.last_build.buildstate)}`}
                title={repo.last_build.buildstate} />
             {repo.last_build.version}
             {repo.last_successful_build && (
               <span className="ms-3 d-flex align-items-center gap-1">
-                <i className={`bi ${buildStateIcon(repo.last_successful_build.buildstate)}`}
+                <i className={`bi ${buildIcon(repo.last_successful_build.buildstate)}`}
                    title={repo.last_successful_build.buildstate} />
                 {repo.last_successful_build.version}
               </span>
