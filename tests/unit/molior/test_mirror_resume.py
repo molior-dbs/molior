@@ -8,6 +8,8 @@ snapshots and the publish, and must not delete the mirror.
 """
 import asyncio
 
+from datetime import datetime, timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -555,7 +557,8 @@ def make_trixie_mirror(mirror_state):
     return build, mirror
 
 
-def run_worker(method, aptly, build, mirror, mirrorkey=None):
+def run_worker(method, aptly, build, mirror, mirrorkey=None, release_date=None, mirrorversion=None):
+    """release_date: the Date of the upstream Release (None: not available, no network in the tests)"""
     session = FakeSession(build, mirror)
     orig_query = session.query
 
@@ -569,7 +572,10 @@ def run_worker(method, aptly, build, mirror, mirrorkey=None):
     with patch.object(worker_aptly, "Session", session), \
             patch.object(worker_aptly, "get_aptly_connection", return_value=aptly), \
             patch.object(worker_aptly, "enqueue_aptly", enqueued), \
-            patch.object(worker_aptly, "finalize_mirror", AsyncMock()):
+            patch.object(worker_aptly, "finalize_mirror", AsyncMock()), \
+            patch.object(worker_aptly, "fetch_mirror_release_date", AsyncMock(return_value=release_date)), \
+            patch.object(worker_aptly, "get_mirrorversion",
+                         MagicMock(return_value=mirrorversion or SimpleNamespace(last_update=None))):
         asyncio.run(getattr(worker, method)([1]))
     return enqueued
 
@@ -621,6 +627,112 @@ def test_update_flat_mirror_has_no_components():
         run_worker("_update_mirror", aptly, build, mirror)
     assert update_mirror.call_args.args[5] == []
     build.set_failed.assert_not_called()
+
+
+RELEASE_DATE = datetime(2026, 11, 8, 10, 42, 55, tzinfo=timezone.utc)
+
+
+def test_update_skipped_when_the_release_date_is_unchanged():
+    """a ready mirror whose upstream Release has the date of the last update is not updated again"""
+    aptly = RecreateAptly(NAMES)
+    build, mirror = make_trixie_mirror("ready")
+    mirrorversion = SimpleNamespace(last_update=RELEASE_DATE)
+    run_worker("_update_mirror", aptly, build, mirror, release_date=RELEASE_DATE, mirrorversion=mirrorversion)
+    assert aptly.updated == []
+    assert mirror.mirror_state == "ready"
+    build.set_successful.assert_called()
+    build.set_failed.assert_not_called()
+    build.logdone.assert_called_once()
+    assert "already up to date" in build_log(build)
+
+
+def test_update_runs_when_the_release_date_changed():
+    aptly = RecreateAptly(NAMES)
+    build, mirror = make_trixie_mirror("ready")
+    mirrorversion = SimpleNamespace(last_update=datetime(2026, 11, 1, tzinfo=timezone.utc))
+    run_worker("_update_mirror", aptly, build, mirror, release_date=RELEASE_DATE, mirrorversion=mirrorversion)
+    assert aptly.updated == NAMES
+    assert mirror.mirror_state == "updating"
+    assert mirrorversion.last_update == RELEASE_DATE
+    build.set_successful.assert_not_called()
+    assert "I: mirror date from Release file: " + RELEASE_DATE.isoformat() + "\n" in build_log(build)
+
+
+def test_update_of_a_failed_mirror_runs_with_an_unchanged_release_date():
+    """the date is stored before the update, a failed update must not be skipped on the retry"""
+    aptly = RecreateAptly(NAMES)
+    build, mirror = make_trixie_mirror("error")
+    mirrorversion = SimpleNamespace(last_update=RELEASE_DATE)
+    run_worker("_update_mirror", aptly, build, mirror, release_date=RELEASE_DATE, mirrorversion=mirrorversion)
+    assert aptly.updated == NAMES
+    assert mirror.mirror_state == "updating"
+
+
+def test_update_runs_without_a_release_date():
+    aptly = RecreateAptly(NAMES)
+    build, mirror = make_trixie_mirror("ready")
+    mirrorversion = SimpleNamespace(last_update=RELEASE_DATE)
+    run_worker("_update_mirror", aptly, build, mirror, release_date=None, mirrorversion=mirrorversion)
+    assert aptly.updated == NAMES
+    assert mirrorversion.last_update == RELEASE_DATE
+
+
+class FakeResponse:
+    def __init__(self, status, text):
+        self.status = status
+        self._text = text
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        return False
+
+    async def text(self):
+        return self._text
+
+
+class FakeClientSession:
+    """aiohttp.ClientSession with one answer; records the requested URLs"""
+    urls = []
+
+    def __init__(self, status, text):
+        self.status = status
+        self.text = text
+
+    def __call__(self, *args, **kwargs):
+        return self
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        return False
+
+    def get(self, url, **kwargs):
+        self.urls.append(url)
+        return FakeResponse(self.status, self.text)
+
+
+def fetch_date(status, text, url="https://deb.example.com/debian/", dist="trixie"):
+    client = FakeClientSession(status, text)
+    client.urls = []
+    with patch.object(worker_aptly.aiohttp, "ClientSession", client):
+        date = asyncio.run(worker_aptly.fetch_mirror_release_date(url, dist))
+    return date, client.urls
+
+
+@pytest.mark.parametrize("value", ["Sun, 08 Nov 2026 10:42:55 UTC", "Sun, 08 Nov 2026 10:42:55 GMT",
+                                   "Sun, 08 Nov 2026 10:42:55 +0000"])
+def test_fetch_release_date(value):
+    date, urls = fetch_date(200, "Origin: Debian\nSuite: stable\nDate: " + value + "\nArchitectures: amd64\n")
+    assert date == RELEASE_DATE
+    assert urls == ["https://deb.example.com/debian/dists/trixie/Release"]
+
+
+@pytest.mark.parametrize("status,text", [(404, "not found"), (200, "Origin: Debian\n"), (200, "Date: yesterday\n")])
+def test_fetch_release_date_not_available(status, text):
+    assert fetch_date(status, text)[0] is None
 
 
 @pytest.mark.parametrize("components,expected", [("", []), (None, []), ("main", ["main"]),

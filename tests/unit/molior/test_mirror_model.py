@@ -1,5 +1,5 @@
 """
-Mirror rows (molior/model/mirror.py): get_mirrorversion, mirror_update_done and mirror_can_update (a mirror that
+Mirror rows (molior/model/mirror.py): get_mirrorversion and mirror_can_update (a mirror that
 is not locked is rolling).
 
 Runs on an in-memory SQLite database.
@@ -19,7 +19,7 @@ from molior.model.database import Base
 for _module in pkgutil.iter_modules(molior.model.__path__):
     importlib.import_module("molior.model." + _module.name)
 from molior.model.mirror import (  # noqa: E402
-    Mirror, MirrorVersion, get_mirrorversion, mirror_can_update, mirror_update_done)
+    Mirror, MirrorVersion, get_mirrorversion, mirror_can_update)
 from molior.model.project import Project  # noqa: E402
 from molior.model.projectversion import ProjectVersion  # noqa: E402
 
@@ -41,23 +41,6 @@ def make_mirror(db, locked=False, with_row=False):
         db.add(MirrorVersion(mirror=Mirror(project=pv.project), projectversion=pv))
     db.commit()
     return pv
-
-
-@pytest.mark.parametrize("locked", [False, True])
-def test_update_done_keeps_the_lock(db, locked):
-    pv = make_mirror(db, locked, with_row=True)
-    mirror_update_done(db, pv)
-    db.commit()
-    assert pv.is_locked is locked
-    assert db.query(MirrorVersion).one().last_update is not None
-
-
-def test_update_done_without_row(db):
-    pv = make_mirror(db)
-    mirror_update_done(db, pv)
-    db.commit()
-    assert pv.is_locked is False
-    assert db.query(MirrorVersion).count() == 0
 
 
 @pytest.mark.parametrize("state,locked,allowed", [

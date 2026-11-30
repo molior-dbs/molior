@@ -100,7 +100,7 @@ if [ "$?" -ne 0 ]; then
 fi
 
 log "Running apt-get full-upgrade ..."
-apt-get full-upgrade -y
+DEBIAN_FRONTEND=noninteractive apt-get full-upgrade -y
 if [ "$?" -ne 0 ]; then
   echo "E: Error upgrading packages" >&2
   exit 2

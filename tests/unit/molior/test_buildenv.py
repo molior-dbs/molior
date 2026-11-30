@@ -56,7 +56,7 @@ class FakeBuild:
 class FakeMirror:
     def __init__(self):
         self.mirror_state = "publishing"
-        self.update_done = False
+        self.is_locked = False
 
     async def set_mirror_state(self, state):
         self.mirror_state = state
@@ -137,9 +137,6 @@ def run_buildenv(build_rc, publish_rc, sibling_states=()):
     async def buildlog(*args):
         pass
 
-    def mirror_update_done(session, projectversion):
-        projectversion.update_done = True
-
     stubs = {
         "launchy": MagicMock(Launchy=FakeLaunchy),
         "molior.ops": MagicMock(),
@@ -147,7 +144,6 @@ def run_buildenv(build_rc, publish_rc, sibling_states=()):
         "molior.model.database": MagicMock(Session=lambda: session),
         "molior.model.build": MagicMock(Build=StubBuild),
         "molior.model.chroot": MagicMock(Chroot=StubChroot),
-        "molior.model.mirror": MagicMock(mirror_update_done=mirror_update_done),
         "molior.molior.queues": MagicMock(enqueue_task=enqueue_task, buildlog=buildlog),
     }
     with patch.dict(sys.modules, stubs):
@@ -169,7 +165,6 @@ def test_success_makes_mirror_ready():
     assert build.buildstate == "successful"
     assert mirror_build.buildstate == "successful"
     assert mirror.mirror_state == "ready"
-    assert mirror.update_done is True
     assert chroot.ready is True
     assert queued == [{"schedule": []}]
 
