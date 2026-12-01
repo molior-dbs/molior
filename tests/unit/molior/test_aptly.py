@@ -107,12 +107,17 @@ def _mirror_api():
         calls.append(("DELETE", path, data))
         return {"ID": 2}
 
+    async def put(path, data=None):
+        calls.append(("PUT", path, data))
+        return {"ID": 3}
+
     async def wait_task(task_id):
         return True
 
     api = AptlyApi("http://aptly:3143", "gpg@key", username="user", password="pass")
     api.POST = post
     api.DELETE = delete
+    api.PUT = put
     api.wait_task = wait_task
     return api, calls
 
@@ -142,6 +147,44 @@ def test_mirror_publish_flat_without_components():
     asyncio.run(api.mirror_publish("bookworm", "12.8", "kube", "1", "./", [], ["amd64"]))
     assert calls[0][2]["Distribution"] == "./"
     assert calls[0][2]["Sources"] == [{"Name": "bookworm-12.8-kube-1"}]
+
+
+def test_mirror_update_flat_without_components():
+    """
+    Test mirror_update of a flat mirror (no components, as mirror_components() returns them) updates the aptly mirror
+    with the mirror name; without an update task the mirror is never downloaded and has no snapshot to publish
+    """
+    import asyncio
+
+    api, calls = _mirror_api()
+    tasks = asyncio.run(api.mirror_update("trixie", "13.6", "kubernetes", "1.37", []))
+    assert [c[:2] for c in calls] == [("PUT", "/mirrors/trixie-13.6-kubernetes-1.37")]
+    assert calls[0][2]["Name"] == "trixie-13.6-kubernetes-1.37"
+    assert tasks == [3]
+
+
+def test_mirror_update_components():
+    """
+    Test mirror_update updates one aptly mirror per component
+    """
+    import asyncio
+
+    api, calls = _mirror_api()
+    tasks = asyncio.run(api.mirror_update("", "", "trixie", "13.8", ["main", "contrib"]))
+    assert [c[1] for c in calls] == ["/mirrors/trixie-13.8-main", "/mirrors/trixie-13.8-contrib"]
+    assert tasks == [3, 3]
+
+
+def test_mirror_snapshot_flat_without_components():
+    """
+    Test mirror_snapshot of a flat mirror (no components) snapshots the aptly mirror under the mirror name
+    """
+    import asyncio
+
+    api, calls = _mirror_api()
+    tasks = asyncio.run(api.mirror_snapshot("trixie", "13.6", "kubernetes", "1.37", []))
+    assert calls == [("POST", "/mirrors/trixie-13.6-kubernetes-1.37/snapshots", {"Name": "trixie-13.6-kubernetes-1.37"})]
+    assert tasks == [1]
 
 
 def test_mirror_delete_publish_url():

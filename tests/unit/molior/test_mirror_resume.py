@@ -248,14 +248,14 @@ def make_build_and_mirror(mirror_state):
     return build, mirror
 
 
-def run_finalize(aptly, mirror_state, task_ids):
+def run_finalize(aptly, mirror_state, task_ids, components=COMPONENTS):
     build, mirror = make_build_and_mirror(mirror_state)
     aptly.session = FakeSession(build, mirror)
     with patch.object(worker_aptly, "Session", aptly.session), \
             patch.object(worker_aptly, "get_aptly_connection", return_value=aptly), \
             patch.object(worker_aptly, "notify", AsyncMock()), \
             patch.object(worker_aptly.asyncio, "sleep", AsyncMock()):
-        asyncio.run(finalize_mirror(1, "", "", "trixie", "13.8", COMPONENTS, ["amd64"], task_ids))
+        asyncio.run(finalize_mirror(1, "", "", "trixie", "13.8", components, ["amd64"], task_ids))
     return build, mirror
 
 
@@ -309,6 +309,19 @@ def test_finalize_creates_only_missing_snapshots():
     build, mirror = run_finalize(aptly, "updating", [1, 2, 3, 4])
 
     assert aptly.snapshot_calls == [["main", "non-free", "non-free-firmware"]]
+    build.set_successful.assert_awaited_once()
+
+
+def test_finalize_flat_mirror_creates_its_snapshot():
+    """A flat mirror (no components) has one aptly mirror: its snapshot is created before the publish."""
+    aptly = FakeAptly(polls=1)
+    aptly.tasks = [{"ID": 1, "State": 1, "Name": "Update mirror trixie-13.8"},
+                   {"ID": 3, "State": 2, "Name": "Update mirror other-1"}]
+    build, mirror = run_finalize(aptly, "updating", [1], components=[])
+
+    assert aptly.snapshot_calls == [[None]]
+    assert "trixie-13.8" in aptly.snapshots
+    build.set_publish_failed.assert_not_called()
     build.set_successful.assert_awaited_once()
 
 
