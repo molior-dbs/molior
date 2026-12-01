@@ -263,7 +263,7 @@ export default function BuildTable({ projectversion, repository }) {
                           <input
                             className="form-check-input" type="checkbox" id={`bs-${g.value}`}
                             checked={selectedStates.includes(g.value)}
-                            onChange={() => toggleState(g.value)}
+                            onChange={() => { toggleState(g.value); setStateMenuOpen(false); }}
                           />
                           <label className="form-check-label d-flex align-items-center gap-1" htmlFor={`bs-${g.value}`}>
                             <i className={`bi ${g.icon.replace(' rotating', '')}`} />
@@ -272,7 +272,7 @@ export default function BuildTable({ projectversion, repository }) {
                         </div>
                       ))}
                       {selectedStates.length > 0 && (
-                        <button className="btn btn-sm btn-link p-0 mt-1" onClick={() => setSelectedStates([])}>
+                        <button className="btn btn-sm btn-link p-0 mt-1" onClick={() => { setSelectedStates([]); setStateMenuOpen(false); }}>
                           Clear
                         </button>
                       )}
