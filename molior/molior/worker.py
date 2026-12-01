@@ -10,6 +10,7 @@ from ..logger import logger
 from ..ops import GitClone, GitChangeUrl, get_latest_tag
 from ..ops import PrepareBuilds, BuildPreparationState, CreateBuilds, BuildSourcePackage, ScheduleBuilds, CreateBuildEnv
 from ..ops import scheduler_messages
+from ..molior.backend import Backend
 from ..molior.configuration import Configuration
 from ..molior.queues import enqueue_task, dequeue_task, enqueue_aptly
 
@@ -21,19 +22,29 @@ from ..model.sourcerepository import SourceRepository
 from ..model.sourepprover import SouRepProVer
 
 
-def has_pending_work(topbuild):
+def has_pending_work(topbuild, resumed=()):
     """
     Returns True if a top level build has work which is continued after a start:
-    a source build waiting for its build (new, retry) or its publish, or a deb build which is waiting to be built or published.
+    a source build waiting for its build (new, retry) or its publish, a deb build which is waiting to be built or
+    published, or a deb build whose build Job is followed again (resumed: their ids).
     """
     for source in topbuild.children:
         # new: created, not started yet (e.g. waiting for a source build slot)
         if source.buildstate in ["new", "needs_build", "needs_publish"]:
             return True
         for deb in source.children:
-            if deb.buildstate in ["needs_build", "scheduled", "needs_publish"]:
+            if deb.buildstate in ["needs_build", "scheduled", "needs_publish"] or deb.id in resumed:
                 return True
     return False
+
+
+def build_jobs():
+    """The build Jobs of the backend which are still there after a start: {build_id: Job name}, {} on errors."""
+    try:
+        return Backend().get_backend().build_jobs()
+    except Exception as exc:
+        logger.error("cleanup: cannot list the build Jobs, running builds are not continued: %s", exc)
+        return {}
 
 
 _source_build_slots = None
@@ -85,19 +96,33 @@ async def run_source_build(build_id):
 
 async def cleanup_builds():
     """
-    Cleanup existing builds on startup
+    Cleanup existing builds on startup.
+    A deb build which was scheduled or building and whose build Job still exists keeps its state and its buildtask
+    (the upload token of the build pod): the backend follows the Job again. Without a Job, a building deb fails and a
+    scheduled one is built again. The Jobs of all other builds are deleted (a retry would get the same Job name).
     """
 
+    jobs = build_jobs()
+    resume = []  # (build_id, architecture, Job name, building)
     cleaned_up = False
     with Session() as session:
-        # FIXME: set schedules to needs build and delete buildtask
+        debs = session.query(Build).filter(Build.buildstate.in_(["scheduled", "building"]),
+                                           Build.buildtype == "deb").all()
+        for build in debs:
+            if build.id in jobs and build.buildtask:
+                resume.append((build.id, build.architecture, jobs[build.id], build.buildstate == "building"))
+        resumed = {build_id for build_id, *_ in resume}
+
         builds = session.query(Build).filter(Build.buildstate == "building").all()
         for build in builds:
             if build.buildtype == "mirror":
                 # the aptly worker continues it if its tasks still run on aptly, or fails it (startup_mirror)
                 continue
-            if build.buildtype == "build" and has_pending_work(build):
-                # its needs_build and needs_publish builds are queued by queue_pending_builds()
+            if build.id in resumed:
+                continue
+            if build.buildtype == "build" and has_pending_work(build, resumed):
+                # its needs_build and needs_publish builds are queued by queue_pending_builds(),
+                # its debs with a build Job are followed again
                 continue
             await build.set_failed()
             if build.buildtask:
@@ -119,6 +144,8 @@ async def cleanup_builds():
 
         builds = session.query(Build).filter(Build.buildstate == "scheduled", Build.buildtype == "deb").all()
         for build in builds:
+            if build.id in resumed:
+                continue
             await build.set_needs_build()
             cleaned_up = True
 
@@ -129,6 +156,18 @@ async def cleanup_builds():
 
         if cleaned_up:
             session.commit()
+
+    backend = Backend().get_backend()
+    orphans = [job_name for build_id, job_name in jobs.items() if build_id not in resumed]
+    if orphans:
+        try:
+            backend.delete_jobs(orphans)
+        except Exception as exc:
+            logger.error("cleanup: cannot delete the build Jobs %s: %s", orphans, exc)
+    for build_id, arch, job_name, building in resume:
+        logger.info("cleanup: build %d was %s, following its Job %s again", build_id,
+                    "building" if building else "scheduled", job_name)
+        await backend.resume(build_id, arch, job_name, building)
 
 
 async def queue_pending_builds():
