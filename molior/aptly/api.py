@@ -316,7 +316,7 @@ class AptlyApi:
         name, _ = self.get_aptly_names(base_mirror, base_mirror_version, mirror, version, is_mirror=True)
 
         tasks = []
-        for component in components:
+        for component in components or [None]:  # a flat mirror has no components: one aptly mirror
             mirrorname = f"{name}-{component}" if component else name
             data = {
                 "Name": mirrorname,
@@ -474,7 +474,7 @@ class AptlyApi:
 
         name, _ = self.get_aptly_names(base_mirror, base_mirror_version, mirror, version, is_mirror=True)
         tasks = []
-        for component in components:
+        for component in components or [None]:  # a flat mirror has no components: one aptly mirror
             mirrorname = f"{name}-{component}" if component else name
             data = {"Name": mirrorname}
             task = await self.POST(f"/mirrors/{mirrorname}/snapshots", data=data)

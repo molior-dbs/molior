@@ -557,7 +557,8 @@ async def finalize_mirror(build_id, base_mirror, base_mirror_version,
                             task_ids.append(await aptly.mirror_snapshot_as(aptly_mirror, new))
                     else:
                         # a snapshot made after the download (e.g. queued before a restart) is used as is
-                        missing = [component for component, name in zip(components, names)
+                        # a flat mirror has no components and one aptly mirror (component None)
+                        missing = [component for component, name in zip(components or [None], names)
                                    if not await aptly.snapshot_exists(name)]
                         if missing:
                             task_ids = await aptly.mirror_snapshot(base_mirror, base_mirror_version,
@@ -992,7 +993,8 @@ class AptlyWorker:
             if prior:
                 # the title "Update Mirror" is set by start_mirror_update
                 build.sourcename = "Update Mirror {}/{}".format(mirror.project.name, mirror.name)
-            await build.log("I: {} mirror\n".format("creating" if not prior else "updating"))
+            # a new mirror: _init_mirror() logged "creating mirror" on this build already
+            await build.log("I: {} mirror\n".format("downloading" if not prior else "updating"))
 
             if not mirror.external_repo:
                 await build.set_building()
