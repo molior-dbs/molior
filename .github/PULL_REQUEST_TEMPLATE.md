@@ -15,4 +15,4 @@ implementing code and tests.
 - [ ] allow Maintainers to edit PR (rebase, run coverage, help with tests, ...)
 - [ ] unit test added (if change is algorithm)
 - [ ] system test added/updated (if change is functional)
-- [ ] documentation updated (doc/, userdoc/)
+- [ ] documentation updated
