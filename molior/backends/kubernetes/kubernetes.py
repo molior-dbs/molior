@@ -46,6 +46,16 @@ def get_namespace():
         return "molior"
 
 
+def build_namespace(cfg):
+    """The namespace of the build Jobs: namespace of backend-kubernetes.yml, else the namespace of the molior pod."""
+    return cfg.namespace or get_namespace()
+
+
+# capabilities of the build container (all others are dropped): apt-get, dpkg and the maintainer scripts run as root
+# (chown, file modes, the _apt sandbox user), su starts the package build as user build
+BUILD_CAPABILITIES = ["CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "KILL", "SETGID", "SETUID", "AUDIT_WRITE"]
+
+
 def node_usable(node):
     """True if build pods can be scheduled on the node: Ready, not cordoned, no NoSchedule or NoExecute taint."""
     if node.spec.unschedulable:
@@ -120,10 +130,11 @@ class KubernetesBackend:
         self.aborted = set()   # build_ids to abort
         self.deleting = set()  # build_ids whose Job molior deletes (the end of their log stream is expected)
         self.node_check = True
-        self.namespace = get_namespace()
 
         self.scheduler = {}
         cfg = Configuration("/etc/molior/backend-kubernetes.yml")
+        self.namespace = build_namespace(cfg)
+        self.pod = cfg.pod or {}  # build pod settings: capabilities, resources, activeDeadlineSeconds
         if not cfg:
             logger.error("kubernetes-backend: config file not found: /etc/molior/backend-kubernetes.yml")
         else:
@@ -190,22 +201,35 @@ class KubernetesBackend:
                     await sched
 
     def create_kubernetes_job(self, namespace, job_name, image, envvars, node_label):
+        """
+        The build pod runs as root (apt-get build-dep) with few capabilities, no privilege escalation (setuid) and the
+        default seccomp profile of the runtime. It gets no service account token and no service environment variables.
+        """
+        resources = self.pod.get("resources")
         container = client.V1Container(
             name=job_name,
             image=image,
             env=[client.V1EnvVar(name=en, value=str(ev)) for en, ev in envvars],
-            args=["/app/docker-build"]
+            args=["/app/docker-build"],
+            security_context=client.V1SecurityContext(
+                allow_privilege_escalation=False,
+                capabilities=client.V1Capabilities(drop=["ALL"], add=self.pod.get("capabilities", BUILD_CAPABILITIES)),
+                seccomp_profile=client.V1SeccompProfile(type="RuntimeDefault")),
+            resources=client.V1ResourceRequirements(limits=resources.get("limits"), requests=resources.get("requests"))
+            if resources else None
         )
 
         template = client.V1PodTemplateSpec(
             metadata=client.V1ObjectMeta(labels={"job-name": job_name}),
             spec=client.V1PodSpec(restart_policy="Never", containers=[container],
-                                  node_selector=dict([node_label.split("=", 1)]))
+                                  node_selector=dict([node_label.split("=", 1)]),
+                                  automount_service_account_token=False, enable_service_links=False)
         )
 
         # no retries: molior treats the first failed pod as a failed build (a Job left behind by a molior restart
         # would otherwise build up to 6 times); finished Jobs and their pods are removed by Kubernetes after 1 hour
-        job_spec = client.V1JobSpec(template=template, backoff_limit=0, ttl_seconds_after_finished=3600)
+        job_spec = client.V1JobSpec(template=template, backoff_limit=0, ttl_seconds_after_finished=3600,
+                                    active_deadline_seconds=self.pod.get("activeDeadlineSeconds"))
 
         job = client.V1Job(
             api_version="batch/v1",

@@ -2,9 +2,11 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: molior-job-manager-binding
+  namespace: {{ .Release.Namespace }}-builds
 subjects:
   - kind: ServiceAccount
     name: molior-serviceaccount
+    namespace: {{ .Release.Namespace }}
 roleRef:
   kind: Role
   name: molior-job-manager

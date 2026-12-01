@@ -61,7 +61,7 @@ spec:
                   key: APTLY_USER
                   name: env
             - name: APTLY_URL
-              value: http://localhost:3142
+              value: http://127.0.0.1:3142  # aptly listens on 127.0.0.1 only; localhost also resolves to ::1 (connect refused)
           ports:
             - containerPort: 8080
               protocol: TCP

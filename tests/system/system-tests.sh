@@ -197,6 +197,35 @@ roleRef:
   kind: Role
   name: test-runner
 EOF
+# test_build_pod_security starts probe pods in the namespace of the build pods (created by the chart)
+if kubectl get namespace molior-builds >/dev/null 2>&1; then
+    kubectl -n molior-builds apply -f - >/dev/null <<EOF
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: test-runner
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch", "create", "delete"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: test-runner
+subjects:
+  - kind: ServiceAccount
+    name: test-runner
+    namespace: molior
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: test-runner
+EOF
+fi
 kubectl -n molior apply -f - >/dev/null <<EOF
 apiVersion: v1
 kind: Pod
@@ -221,6 +250,8 @@ spec:
           value: /tmp/results
         - name: COLUMNS        # width of the pytest result lines (number, location, result, time, progress)
           value: "140"
+        - name: PROBE_IMAGE    # image of the probe pods of test_build_pod_security (curl)
+          value: $REGISTRY:5000/molior-test-web:dev
         - name: MOLIOR_ADMIN_PASSWORD
           valueFrom:
             secretKeyRef:

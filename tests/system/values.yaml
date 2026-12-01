@@ -16,6 +16,10 @@ builder:
     # the test cluster has no arm node: arm64 and armhf build pods run on the amd64 node, the arm binaries in them run
     # through qemu (the host needs qemu binfmt handlers with the F flag, see test_arm_build)
     nodeLabel: kubernetes.io/arch=amd64
+  # k3s (kube-router) matches pods and nodes with the egress cidrs: take the cluster out (pod network 10.42.0.0/16,
+  # service network 10.43.0.0/16, the node in the docker network 172.x)
+  egress:
+    except: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
 
 aptly:
   # the APT URL shown to users (About page, sources lists): reachable from the test runner pod

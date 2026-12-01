@@ -6,6 +6,12 @@ metadata:
     app: molior
 data:
   backend-kubernetes.yml: |
+    namespace: "{{ .Release.Namespace }}-builds"
+{{- with .Values.builder.pod }}
+    pod:
+{{- toYaml . | nindent 8 }}
+{{- end }}
+
     registry:
         server: "{{ .Values.registry.host }}{{ with .Values.registry.port }}:{{ . }}{{ end }}"
         user: "{{ .Values.registry.user }}"

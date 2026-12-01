@@ -26,7 +26,8 @@ class FakeApiException(Exception):
 @pytest.fixture
 def backend():
     client = MagicMock()
-    for name in ["V1Container", "V1EnvVar", "V1PodTemplateSpec", "V1ObjectMeta", "V1PodSpec", "V1JobSpec", "V1Job"]:
+    for name in ["V1Container", "V1EnvVar", "V1PodTemplateSpec", "V1ObjectMeta", "V1PodSpec", "V1JobSpec", "V1Job",
+                 "V1SecurityContext", "V1Capabilities", "V1SeccompProfile", "V1ResourceRequirements"]:
         setattr(client, name, Spec)
     package = types.ModuleType("molior.backends.kubernetes")
     package.__path__ = ["molior/backends/kubernetes"]
@@ -55,6 +56,7 @@ def backend():
         backend.deleting = set()
         backend.node_check = True
         backend.namespace = "molior"
+        backend.pod = {}
         backend.poll_interval = 0
         yield backend, client
         sys.modules.pop("molior.backends.kubernetes.kubernetes", None)
@@ -67,6 +69,55 @@ def test_job_has_no_retries_and_a_ttl(backend):
     assert job.spec.backoff_limit == 0
     assert job.spec.ttl_seconds_after_finished == 3600
     assert job.spec.template.spec.restart_policy == "Never"
+
+
+def created_pod(kube, client):
+    kube.create_kubernetes_job("molior-builds", "build-1-x", "image", [("A", 1)], "kubernetes.io/arch=amd64")
+    kwargs = client.BatchV1Api().create_namespaced_job.call_args.kwargs
+    assert kwargs["namespace"] == "molior-builds"
+    return kwargs["body"].spec
+
+
+def test_build_pod_is_hardened(backend):
+    kube, client = backend
+    spec = created_pod(kube, client)
+    pod = spec.template.spec
+    assert pod.automount_service_account_token is False
+    assert pod.enable_service_links is False
+    ctx = pod.containers[0].security_context
+    assert ctx.allow_privilege_escalation is False
+    assert ctx.seccomp_profile.type == "RuntimeDefault"
+    assert ctx.capabilities.drop == ["ALL"]
+    assert set(ctx.capabilities.add) == {"CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "KILL", "SETGID", "SETUID",
+                                         "AUDIT_WRITE"}
+    assert pod.containers[0].resources is None
+    assert spec.active_deadline_seconds is None
+
+
+def test_build_pod_settings_from_the_config(backend):
+    kube, client = backend
+    kube.pod = {"capabilities": ["CHOWN", "SETUID"], "activeDeadlineSeconds": 7200,
+                "resources": {"limits": {"memory": "8Gi"}, "requests": {"cpu": "1"}}}
+    spec = created_pod(kube, client)
+    container = spec.template.spec.containers[0]
+    assert container.security_context.capabilities.add == ["CHOWN", "SETUID"]
+    assert container.resources.limits == {"memory": "8Gi"}
+    assert container.resources.requests == {"cpu": "1"}
+    assert spec.active_deadline_seconds == 7200
+
+
+def test_no_capabilities_from_the_config(backend):
+    kube, client = backend
+    kube.pod = {"capabilities": []}
+    assert created_pod(kube, client).template.spec.containers[0].security_context.capabilities.add == []
+
+
+def test_build_namespace(backend):
+    kube, _ = backend
+    cfg = types.SimpleNamespace(namespace="molior-builds")
+    assert kube.module.build_namespace(cfg) == "molior-builds"
+    with patch.object(kube.module, "get_namespace", return_value="molior"):
+        assert kube.module.build_namespace(types.SimpleNamespace(namespace={})) == "molior"
 
 
 @pytest.mark.parametrize("version, expected", [
