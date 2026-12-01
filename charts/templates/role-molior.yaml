@@ -2,8 +2,9 @@
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  # namespace: molior
+  # the build Jobs run in the namespace of the builds (namespace-builds.yaml)
   name: molior-job-manager
+  namespace: {{ .Release.Namespace }}-builds
 rules:
   - apiGroups: ["batch"]
     resources: ["jobs"]

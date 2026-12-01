@@ -1,0 +1,29 @@
+---
+# The build Jobs run in their own namespace: Pod Security "baseline" is enforced there (no privileged pods, host
+# namespaces or host paths), the NetworkPolicy of networkpolicy-builds.yaml applies to all its pods.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ .Release.Namespace }}-builds
+  labels:
+    pod-security.kubernetes.io/enforce: baseline
+---
+# The build pods use the same URLs as molior (molior.internalServerUrl, aptly.internalUrl): the short names resolve
+# to the services of the molior namespace.
+apiVersion: v1
+kind: Service
+metadata:
+  name: molior
+  namespace: {{ .Release.Namespace }}-builds
+spec:
+  type: ExternalName
+  externalName: molior.{{ .Release.Namespace }}.svc.{{ .Values.clusterDomain }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: aptly
+  namespace: {{ .Release.Namespace }}-builds
+spec:
+  type: ExternalName
+  externalName: aptly.{{ .Release.Namespace }}.svc.{{ .Values.clusterDomain }}

@@ -1,0 +1,59 @@
+---
+# Build pods: no incoming connections (molior reads the build log through the Kubernetes API). Outgoing: DNS, molior
+# (build script, APT sources, upload) and the APT repository of aptly (not its API), and builder.egress.cidrs (external
+# mirrors and keys, downloads of the package build).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: builds
+  namespace: {{ .Release.Namespace }}-builds
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress", "Egress"]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Release.Namespace }}
+          podSelector:
+            matchLabels:
+              app: molior
+      ports:
+        - {protocol: TCP, port: 9999}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Release.Namespace }}
+          podSelector:
+            matchLabels:
+              app: aptly
+      ports:
+        - {protocol: TCP, port: 8000}
+{{- with .Values.builder.egress.cidrs }}
+    - to:
+{{- range $cidr := . }}
+        - ipBlock:
+            cidr: {{ $cidr }}
+{{- /* an except range must be in the cidr: IPv4 ranges go to IPv4 cidrs, IPv6 ones to IPv6 cidrs */}}
+{{- $excepts := list }}
+{{- range $.Values.builder.egress.except }}
+{{- if eq (contains ":" .) (contains ":" $cidr) }}
+{{- $excepts = append $excepts . }}
+{{- end }}
+{{- end }}
+{{- with $excepts }}
+            except:
+{{- toYaml . | nindent 14 }}
+{{- end }}
+{{- end }}
+{{- end }}

@@ -69,6 +69,10 @@ storage:
   aptly: 100Mi
   postgres: 100Mi
 
+# DNS domain of the cluster: the build pods reach the molior and aptly services as <name>.<namespace>.svc.<clusterDomain>
+clusterDomain: cluster.local
+
+# The build pods run in the namespace <release namespace>-builds (Pod Security baseline, NetworkPolicy builds).
 # nodeLabel: the one node label (key=value) a build pod needs, so it only runs on matching nodes.
 # The standard architecture label is the default. Nodes without it must be labeled, for example:
 #   kubectl label node <node> molior/builder=arm64
@@ -80,3 +84,19 @@ builder:
   arm64:
     parallel: 1
     nodeLabel: kubernetes.io/arch=arm64
+  # Outgoing connections of the build pods besides DNS, molior and the APT repository: external mirrors and their keys
+  # (on any port), downloads of the package build. cidrs: [] blocks them.
+  # except: ranges taken out of the cidrs, e.g. the pod and service networks and the node addresses (Kubernetes API,
+  # kubelet, NodePorts). Cilium does not match pods and nodes with cidrs; other network plugins (kube-router of k3s,
+  # Calico, ...) do, they need the cluster ranges here. Hosts outside the cluster in these ranges are blocked as well.
+  egress:
+    cidrs: ["0.0.0.0/0"]
+    except: []
+  # Build container: capabilities (all others are dropped; unset: CHOWN DAC_OVERRIDE FOWNER FSETID KILL SETGID SETUID
+  # AUDIT_WRITE), resources (limits and requests, unset: none), activeDeadlineSeconds (unset: no time limit)
+  pod: {}
+  #   capabilities: [CHOWN, DAC_OVERRIDE, FOWNER, FSETID, KILL, SETGID, SETUID, AUDIT_WRITE]
+  #   resources:
+  #     limits: {memory: 16Gi, ephemeral-storage: 100Gi}
+  #     requests: {cpu: "2", memory: 4Gi}
+  #   activeDeadlineSeconds: 21600

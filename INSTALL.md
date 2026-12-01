@@ -116,6 +116,22 @@ The passwords are not chart values: they are read from the Secret `molior-passwo
 prints them. `make set-passwords` changes them on the cluster of the current kubectl context: it asks for the
 passwords (an empty answer keeps the current one).
 
+### Build pods
+
+The build Jobs run in the namespace `<release namespace>-builds` (e.g. `molior-builds`), which the chart creates:
+
+- Pod Security `baseline` is enforced there.
+- The NetworkPolicy `builds` allows the build pods DNS, molior (`9999`) and the APT repository (`aptly:8000`), and
+  `builder.egress.cidrs` (default `0.0.0.0/0`: external mirrors, their keys and downloads of the package build).
+  The aptly API (`3143`), other pods and the nodes are not in that list only if the network plugin keeps them out
+  of the cidrs: Cilium does, other plugins (kube-router of k3s, Calico) need the pod and service networks and the
+  node addresses in `builder.egress.except` (see `tests/system/values.yaml`).
+- The build container gets no service account token, no privilege escalation, the `RuntimeDefault` seccomp profile
+  and only the capabilities `CHOWN DAC_OVERRIDE FOWNER FSETID KILL SETGID SETUID AUDIT_WRITE`. `builder.pod` sets
+  other capabilities, resource limits and `activeDeadlineSeconds` (see `charts/values.yaml`).
+
+molior reads the namespace at start: restart the molior pod after an upgrade that adds it (`make restart`).
+
 ---
 
 ## 5. Monitor the pods
