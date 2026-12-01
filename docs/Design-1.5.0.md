@@ -436,7 +436,8 @@ The repository server runs independently of the molior server. When molior resta
 - **mirrors** that are downloading continue in the repository server, and molior resumes tracking them;
 - **builds waiting to be published** are published;
 - **queued builds** are queued again;
-- **builds that were running** are marked failed and can be retried.
+- **builds that were running** continue: their build Jobs keep running on the cluster, and molior follows them again, takes their result and continues their build log. A running build is never started a second time;
+- **builds without a build Job** any more are marked failed and can be retried; build Jobs that no build follows any more are deleted.
 
 ---
 
@@ -545,7 +546,7 @@ Network access needed: from the cluster to the upstream mirrors (downloads), to 
 
 ### 11.4 Upgrades and data
 
-- **Code upgrade:** new images are built and pushed to the registry, then the molior pod is restarted. The aptly pod is not restarted, so mirror downloads continue (see [8.4](#84-restarts)). Running builds are lost and can be retried, so upgrades are done when the build queue is idle.
+- **Code upgrade:** new images are built and pushed to the registry, then the molior pod is restarted. The aptly pod is not restarted, so mirror downloads continue (see [8.4](#84-restarts)). Running builds continue after the restart (see [8.4](#84-restarts)). A build that tries to upload its result while molior is down still fails and can be retried.
 - **Configuration change:** the chart is reinstalled. The volumes are kept.
 - **Database upgrade:** applied automatically by the new molior version at start.
 - **Data import or restore:** molior can be held back at start, so that only the database runs; the data is imported, and molior is released.

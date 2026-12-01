@@ -245,7 +245,7 @@ def test_top_build_without_pending_work_is_failed():
 
 def test_building_deb_still_fails_and_its_top_build_with_it():
     """
-    A deb that was building has lost its build (no resume yet): it fails. As in the model (Build.set_failed),
+    A deb that was building has lost its build (no build Job left to follow): it fails. As in the model (Build.set_failed),
     the failure of a deb fails its top build, also if another deb of it waits for its build.
     """
     top, source, debs = tree("successful", ["building", "needs_build"])

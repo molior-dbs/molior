@@ -1,6 +1,7 @@
 import asyncio
 import codecs
 import concurrent.futures
+import os
 import re
 import time
 
@@ -24,6 +25,14 @@ def build_job_name(build_id, repository_name, version, distrelease, distversion,
     name = f"build-{build_id}-{repository_name}-{version}-{distrelease}-{distversion}-{arch}"
     name = re.sub(r"[^a-z0-9-]", "-", name.lower())
     return name[:63].rstrip("-")
+
+
+JOB_BUILD_ID = re.compile(r"^build-(\d+)-")
+
+
+def queue_arch_of(arch):
+    """The build queue (amd64 or arm64) of a build architecture, None for an unknown architecture."""
+    return {"i386": "amd64", "amd64": "amd64", "armhf": "arm64", "arm64": "arm64"}.get(arch)
 
 
 NAMESPACE_FILE = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
@@ -153,11 +162,8 @@ class KubernetesBackend:
     async def build(self, build_id, token, build_version, apt_server, arch, arch_any_only, distrelease_name, distrelease_version,
                     project_dist, sourcename, project_name, project_version, apt_urls, apt_keys, run_lintian):
         task_id = "build_%d" % build_id
-        if arch == "i386" or arch == "amd64":
-            queue_arch = "amd64"
-        elif arch == "armhf" or arch == "arm64":
-            queue_arch = "arm64"
-        else:
+        queue_arch = queue_arch_of(arch)
+        if not queue_arch:
             logger.error("backend: invalid build architecture '%s'", arch)
             return False
         self.builds[build_id] = None
@@ -177,6 +183,36 @@ class KubernetesBackend:
                                              "apt_keys": apt_keys,
                                              "task_id": task_id,
                                              "run_lintian": run_lintian})
+
+    def build_jobs(self):
+        """The build Jobs in the namespace of the builds: {build_id: Job name}."""
+        jobs = client.BatchV1Api().list_namespaced_job(namespace=self.namespace).items
+        found = {}
+        for job in jobs:
+            match = JOB_BUILD_ID.match(job.metadata.name or "")
+            if match:
+                found[int(match.group(1))] = job.metadata.name
+        return found
+
+    def delete_jobs(self, job_names):
+        """Deletes Jobs (with their pods) which no build follows any more, e.g. left behind by a molior restart."""
+        for job_name in job_names:
+            logger.info(f"kubernetes backend: deleting the Job {job_name}, its build is not continued")
+            self.delete_job(job_name, self.namespace)
+
+    async def resume(self, build_id, arch, job_name, building):
+        """
+        Follows the existing Job of a build again after a molior restart (the build keeps its upload token).
+        building: the build pod had started (part of its log is in the build log already).
+        The Job is not created again: a build pod is never started twice.
+        """
+        queue_arch = queue_arch_of(arch)
+        if not queue_arch:
+            logger.error("backend: invalid build architecture '%s'", arch)
+            return False
+        self.builds[build_id] = None
+        await enqueue_buildtask(queue_arch, {"build_id": build_id, "resume": job_name, "building": building})
+        return True
 
     async def abort(self, build_id):
         """
@@ -355,15 +391,19 @@ class KubernetesBackend:
                 last_info = info
             await asyncio.sleep(self.poll_interval)
 
-    def stream_pod_logs(self, loop, build_id, pod_name, namespace):
-        """Copies the log of the build pod to the build log until the pod ends (runs in a thread)."""
+    def stream_pod_logs(self, loop, build_id, pod_name, namespace, since=None):
+        """
+        Copies the log of the build pod to the build log until the pod ends (runs in a thread).
+        since: only the log of the last seconds (a build followed again after a molior restart).
+        """
         def send(text):
             loop.call_soon_threadsafe(enqueue_buildlog_nowait, loop, build_id, text)
 
         decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         try:
+            options = {"since_seconds": since} if since else {}
             logs = client.CoreV1Api().read_namespaced_pod_log(name=pod_name, namespace=namespace, follow=True,
-                                                              pretty=False, _preload_content=False)
+                                                              pretty=False, _preload_content=False, **options)
             for chunk in logs.stream(1024):
                 if chunk:
                     send(decoder.decode(chunk))
@@ -387,6 +427,40 @@ class KubernetesBackend:
             if e.status != 404:
                 logger.info(f"Exception when deleting Job: {e}")
 
+    def log_age(self, build_id):
+        """Seconds since the last write to the build log, None if there is no build log."""
+        try:
+            path = os.path.join(Configuration().working_dir, "buildout", str(build_id), "build.log")
+            return max(0, time.time() - os.path.getmtime(path))
+        except (OSError, TypeError):
+            return None
+
+    async def resume_build(self, task, node_label, call, ctx):
+        """
+        Follows the existing Job of a build after a molior restart, as run_build does after the create.
+        The log of a pod that had started is read from the last write to the build log on (a few lines around the
+        restart may be missing or written twice). A Job that ended while molior was down gives its result at once.
+        """
+        build_id = task["build_id"]
+        job_name = task["resume"]
+        ctx["job_name"] = job_name
+        self.builds[build_id] = job_name
+        since = None
+        if task["building"]:
+            age = self.log_age(build_id)
+            since = int(age) + 1 if age is not None else None
+            await buildlog(build_id, "\nI: molior was restarted, continuing the build\n")
+        logger.info(f"kubernetes backend: build {build_id}: following the Job {job_name} again")
+
+        loop = asyncio.get_running_loop()
+
+        async def on_started(pod_name):
+            if not task["building"]:
+                await enqueue_backend({"started": build_id})
+            ctx["log"] = call(self.stream_pod_logs, loop, build_id, pod_name, self.namespace, since)
+
+        return await self.wait_for_job(build_id, job_name, self.namespace, node_label, call, on_started)
+
     async def run_build(self, queue_arch, task, call, ctx):
         """Runs one build task. Returns (ok, message); the Job name and the log stream are kept in ctx."""
         build_id = task["build_id"]
@@ -401,6 +475,9 @@ class KubernetesBackend:
         registry = cfg.registry.get("server")
         # the one node label build pods of this queue need (key=value), default: the architecture label
         node_label = (cfg.builder.get(queue_arch) or {}).get("nodeLabel") or f"kubernetes.io/arch={queue_arch}"
+
+        if task.get("resume"):
+            return await self.resume_build(task, node_label, call, ctx)
 
         nodes = await call(self.count_nodes, node_label)
         if nodes is not None:

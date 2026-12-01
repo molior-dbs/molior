@@ -13,6 +13,7 @@
 - make running litian configureable
 - fix allow uploading external build for no adm64 architectures
 - support mirriring flat repos
+- running builds continue when molior is restarted (kubernetes)
 - improved dev environment using docker-compose and life reload servers for molior, altpy and web
 - provide Admin page for configuration
 - fix API documentation

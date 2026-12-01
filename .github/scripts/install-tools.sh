@@ -19,10 +19,23 @@ mkdir -p "$BIN"
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 
+# download the URL $1 to the file $2, retried on any error (GitHub release downloads sometimes fail with an odd
+# status, e.g. 618)
+fetch() {
+    curl -fsSL --retry 3 --retry-all-errors --retry-delay 5 -o "$2" "$1" || { echo "E: download failed: $1"; exit 1; }
+}
+
+# check the file $2 against the sha256 $1
+verify() {
+    [ -n "$1" ] || { echo "E: no checksum found for $2"; exit 1; }
+    echo "$1  $2" | sha256sum -c -
+}
+
 install_helm() {
     echo "== helm $HELM_VERSION"
-    curl -fsSL -o "$T/helm.tar.gz" "https://get.helm.sh/helm-$HELM_VERSION-linux-amd64.tar.gz"
-    echo "$(curl -fsSL "https://get.helm.sh/helm-$HELM_VERSION-linux-amd64.tar.gz.sha256sum" | cut -d' ' -f1)  $T/helm.tar.gz" | sha256sum -c -
+    fetch "https://get.helm.sh/helm-$HELM_VERSION-linux-amd64.tar.gz" "$T/helm.tar.gz"
+    fetch "https://get.helm.sh/helm-$HELM_VERSION-linux-amd64.tar.gz.sha256sum" "$T/helm.sha256"
+    verify "$(cut -d' ' -f1 "$T/helm.sha256")" "$T/helm.tar.gz"
     tar -xzf "$T/helm.tar.gz" -C "$T" linux-amd64/helm
     install -m 755 "$T/linux-amd64/helm" "$BIN/helm"
     "$BIN/helm" version --short
@@ -87,16 +100,18 @@ for platform in linux/arm64 linux/arm/v7; do
 done
 
 echo "== k3d $K3D_VERSION"
-curl -fsSL -o "$T/k3d-linux-amd64" "https://github.com/k3d-io/k3d/releases/download/$K3D_VERSION/k3d-linux-amd64"
+fetch "https://github.com/k3d-io/k3d/releases/download/$K3D_VERSION/k3d-linux-amd64" "$T/k3d-linux-amd64"
+fetch "https://github.com/k3d-io/k3d/releases/download/$K3D_VERSION/checksums.txt" "$T/k3d-checksums.txt"
 # checksums.txt names the file _dist/k3d-linux-amd64
-echo "$(curl -fsSL "https://github.com/k3d-io/k3d/releases/download/$K3D_VERSION/checksums.txt" | awk '$2 ~ /(^|\/)k3d-linux-amd64$/ {print $1}')  $T/k3d-linux-amd64" | sha256sum -c -
+verify "$(awk '$2 ~ /(^|\/)k3d-linux-amd64$/ {print $1}' "$T/k3d-checksums.txt")" "$T/k3d-linux-amd64"
 install -m 755 "$T/k3d-linux-amd64" "$BIN/k3d"
 
 install_helm
 
 echo "== kubectl $KUBECTL_VERSION"
-curl -fsSL -o "$T/kubectl" "https://dl.k8s.io/release/$KUBECTL_VERSION/bin/linux/amd64/kubectl"
-echo "$(curl -fsSL "https://dl.k8s.io/release/$KUBECTL_VERSION/bin/linux/amd64/kubectl.sha256")  $T/kubectl" | sha256sum -c -
+fetch "https://dl.k8s.io/release/$KUBECTL_VERSION/bin/linux/amd64/kubectl" "$T/kubectl"
+fetch "https://dl.k8s.io/release/$KUBECTL_VERSION/bin/linux/amd64/kubectl.sha256" "$T/kubectl.sha256"
+verify "$(cat "$T/kubectl.sha256")" "$T/kubectl"
 install -m 755 "$T/kubectl" "$BIN/kubectl"
 
 "$BIN/k3d" version | head -1
