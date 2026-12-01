@@ -299,9 +299,10 @@ install-local-path-provisioner:
 
 list:  ## List the pods
 	kubectl -n $(NAMESPACE) get pods
+	kubectl -n $(NAMESPACE)-builds get pods
 
 watch:  ## Watch the pods
-	watch kubectl -n $(NAMESPACE) get pods
+	watch "kubectl -n $(NAMESPACE) get pods; kubectl -n $(NAMESPACE)-builds get pods"
 
 logs:  ## Follow the logs (APP=molior or APP=aptly, default both)
 	kubectl -n $(NAMESPACE) logs -f --all-containers --max-log-requests 10 -l "app in ($(or $(APP),$(ALL_APPS)))"
