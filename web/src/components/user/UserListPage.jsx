@@ -8,13 +8,15 @@
  * Filters: username text, email text, admin checkbox
  * Actions: Details · Edit · Delete  (Edit/Delete disabled for 'admin' user)
  */
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, NavLink } from 'react-router-dom';
 import { fetchUsers, deleteUser } from '../../api/users';
 import UserForm from './UserForm';
 import ConfirmModal from '../build/ConfirmModal';
 import ContextMenu from '../common/ContextMenu';
 import Pagination from '../common/Pagination';
+import useDebounce from '../../lib/useDebounce';
+import useSerialLoad from '../../lib/useSerialLoad';
 
 const PRIMARY  = '#571845';
 const TH       = { backgroundColor: PRIMARY, color: 'white' };
@@ -30,30 +32,32 @@ export default function UserListPage() {
 
   const [filterName,  setFilterName]  = useState('');
   const [filterEmail, setFilterEmail] = useState('');
+  const qName  = useDebounce(filterName);
+  const qEmail = useDebounce(filterEmail);
   const [filterAdmin, setFilterAdmin] = useState(false);
 
   const [modal, setModal] = useState(null); // { type: 'create'|'edit'|'delete', user? }
   const [ctxMenu, setCtxMenu] = useState(null);
 
-  const load = useCallback(async (pg = page) => {
+  const load = useSerialLoad(async (pg = page) => {
     setError('');
     try {
-      const data = await fetchUsers({ name: filterName, email: filterEmail, admin: filterAdmin, page: pg, page_size: PAGE_SIZE });
+      const data = await fetchUsers({ name: qName, email: qEmail, admin: filterAdmin, page: pg, page_size: PAGE_SIZE });
       setUsers(data.results ?? []);
       setTotal(data.total_result_count ?? 0);
     } catch (e) { setError(e.message); setTotal(-1); }
-  }, [page, filterName, filterEmail, filterAdmin]);
+  });
 
   useEffect(() => { load(page); }, [page]);
 
-  const prevRef = useRef({ filterName, filterEmail, filterAdmin });
+  const prevRef = useRef({ qName, qEmail, filterAdmin });
   useEffect(() => {
     const p = prevRef.current;
-    if (p.filterName !== filterName || p.filterEmail !== filterEmail || p.filterAdmin !== filterAdmin) {
-      prevRef.current = { filterName, filterEmail, filterAdmin };
-      setPage(1); load(1);
+    if (p.qName !== qName || p.qEmail !== qEmail || p.filterAdmin !== filterAdmin) {
+      prevRef.current = { qName, qEmail, filterAdmin };
+      if (page === 1) load(1); else setPage(1);
     }
-  }, [filterName, filterEmail, filterAdmin]);
+  }, [qName, qEmail, filterAdmin]);
 
   function closeModal(reload) { setModal(null); if (reload) load(page); }
 
