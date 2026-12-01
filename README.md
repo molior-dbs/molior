@@ -1,3 +1,6 @@
+[![CI](https://github.com/molior-dbs/molior/actions/workflows/ci.yml/badge.svg)](https://github.com/molior-dbs/aptly/actions)
+[![Codecov](https://codecov.io/gh/molior-dbs/molior/branch/dev/graph/badge.svg)](https://codecov.io/gh/molior-dbs/molior)
+
 <div align="center"><img src="doc/img/moliorlogo_large.png"/><p><strong>Debian Build System</strong></p></div>
 
 # About Molior
