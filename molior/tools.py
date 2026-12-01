@@ -2,11 +2,8 @@ import re
 import pytz
 import json
 
-from datetime import datetime
-from pathlib import Path
 from launchy import Launchy
 from aiohttp.web import json_response
-from aiofile import AIOFile, Writer
 
 from .logger import logger
 from .molior.configuration import Configuration
@@ -148,61 +145,6 @@ def get_local_tz():
     timezone = "Etc/UTC"
     local_tz = pytz.timezone(timezone)
     return local_tz
-
-
-async def write_log(build_id, line):
-    """
-    Writes given line to logfile for given
-    build_id.
-
-    Args:
-        build_id (int): The build's id.
-        line (string): The log line.
-
-    """
-    path = Path(Configuration().working_dir) / "buildout" / str(build_id) / "build.log"
-    if not path.parent.exists():
-        path.parent.mkdir()
-
-    async with AIOFile(path, "a+") as afp:
-        writer = Writer(afp)
-        await writer(line)
-
-
-async def write_log_title(build_id, line, no_footer_newline=False, no_header_newline=True, error=False):
-    """
-    Writes given line as title to logfile for
-    given build_id.
-
-    Args:
-        build_id (int): The build's id.
-        lines (list): The log line.
-    """
-    now = get_local_tz().localize(datetime.now(), is_dst=None)
-    date = datetime.strftime(now, "%a, %d %b %Y %H:%M:%S %z")
-
-    header_newline = "\n"
-    if no_header_newline:
-        header_newline = ""
-
-    footer_newline = "\n"
-    if no_footer_newline:
-        footer_newline = ""
-
-    color = 36
-    if error:
-        color = 31
-
-    BORDER = 80 * "+"
-
-    path = Path(Configuration().working_dir) / "buildout" / str(build_id) / "build.log"
-    if not path.parent.exists():
-        path.parent.mkdir()
-    async with AIOFile(path, "a+") as afp:
-        writer = Writer(afp)
-        await writer("{}\x1b[{}m\x1b[1m{}\x1b[0m\n".format(header_newline, color, BORDER))
-        await writer("\x1b[{}m\x1b[1m| molior: {:36} {} |\x1b[0m\n".format(color, line, date))
-        await writer("\x1b[{}m\x1b[1m{}\x1b[0m\n{}".format(color, BORDER, footer_newline))
 
 
 def array2db(array):

@@ -22,7 +22,8 @@
  */
 const path = require('path');
 const MiniCssExtractPlugin = require('mini-css-extract-plugin');
-const { existsSync } = require('fs');
+const { existsSync, readFileSync } = require('fs');
+const { Compilation, sources } = require('webpack');
 
 const MOLIOR_API = process.env.MOLIOR_API_URL || 'http://localhost:9999';
 
@@ -44,15 +45,43 @@ const debianAliases = {
   'ansi_up$':                                   '/usr/share/javascript/ansi_up/ansi_up.js',
 };
 
+// Writes dist/index.html from index.html with the file names of the bundle. The production bundle has a content hash in
+// its names (main.<hash>.js, main.<hash>.css), so a browser loads the new bundle after an update instead of a cached
+// old one. Runs after the hashes are final (real content hash in the OPTIMIZE_HASH stage).
+class IndexHtmlPlugin {
+  apply(compiler) {
+    compiler.hooks.thisCompilation.tap('IndexHtmlPlugin', (compilation) => {
+      compilation.hooks.processAssets.tap(
+        { name: 'IndexHtmlPlugin', stage: Compilation.PROCESS_ASSETS_STAGE_OPTIMIZE_HASH + 1 },
+        () => {
+          const files = [...compilation.entrypoints.get('main').getFiles()];
+          let html = readFileSync(path.resolve(__dirname, 'index.html'), 'utf8');
+          for (const ext of ['js', 'css']) {
+            const placeholder = `"assets/main.${ext}"`;
+            const file = files.find((f) => f.endsWith(`.${ext}`));
+            if (!file || !html.includes(placeholder)) {
+              throw new Error(`IndexHtmlPlugin: ${placeholder} not found in index.html or in the bundle`);
+            }
+            html = html.replace(placeholder, `"${file}"`);
+          }
+          compilation.emitAsset('index.html', new sources.RawSource(html));
+        },
+      );
+    });
+  }
+}
+
 module.exports = (env, argv) => {
   const isProd = argv.mode === 'production';
+  // No hash for the dev server (hot module replacement does not allow [contenthash]).
+  const hash = isProd ? '.[contenthash]' : '';
 
   return {
     entry: './src/index.jsx',
 
     output: {
       path: path.resolve(__dirname, 'dist'),
-      filename: 'assets/main.js',
+      filename: `assets/[name]${hash}.js`,
       // 'auto' makes webpack derive the public path from the script's own URL
       // at runtime, so the bundle works under any reverse-proxy prefix.
       publicPath: 'auto',
@@ -86,7 +115,7 @@ module.exports = (env, argv) => {
           },
         },
 
-        // CSS — extract to assets/main.css in both dev and prod.
+        // CSS — extracted to assets/main.css (production: main.<hash>.css).
         // css-loader comes from node-css-loader (Debian) via NODE_PATH, or node_modules in dev.
         // src/bootstrap-icons.css is generated (see bootstrap-icons-loader.js).
         {
@@ -110,7 +139,8 @@ module.exports = (env, argv) => {
 
     plugins: [
       // mini-css-extract-plugin comes from node-mini-css-extract-plugin (Debian) via NODE_PATH.
-      new MiniCssExtractPlugin({ filename: 'assets/main.css' }),
+      new MiniCssExtractPlugin({ filename: `assets/[name]${hash}.css` }),
+      new IndexHtmlPlugin(),
     ],
 
     // Suppress size warnings — single-bundle is intentional for this app.

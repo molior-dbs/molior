@@ -7,30 +7,18 @@
  */
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams, useNavigate, NavLink, Routes, Route, Navigate } from 'react-router-dom';
-import { fetchMirror, fetchMirrorDependents, fetchMirrorAptSources, deleteMirror, updateMirror, rebuildBuildImages } from '../../api/mirrors';
+import { fetchMirror, fetchMirrorDependents, fetchMirrorAptSources, deleteMirror, updateMirror, rebuildBuildEnvironments } from '../../api/mirrors';
 import MirrorMenuItems from './MirrorMenuItems';
 import { useAuth } from '../../context/AuthContext';
 import MirrorForm from './MirrorForm';
 import ConfirmModal from '../build/ConfirmModal';
 import Pagination from '../common/Pagination';
 import debianLogo from '../../assets/debian.svg';
+import { mirrorIcon } from '../../lib/stateIcons';
 
 const PRIMARY  = '#571845';
 const TH       = { backgroundColor: PRIMARY, color: 'white' };
 const PAGE_SIZE = 20;
-
-// ── State icon (reused from MirrorListPage) ────────────────────────────────
-function mirrorStateIcon(state) {
-  switch (state) {
-    case 'ready':      return 'bi-check-lg text-success';
-    case 'updating':   return 'bi-gear-wide-connected rotating text-primary';
-    case 'publishing': return 'bi-upload text-primary';
-    case 'created':    return 'bi-clock text-muted';
-    case 'init_error':
-    case 'error':      return 'bi-exclamation-triangle text-danger';
-    default:           return 'bi-three-dots text-muted';
-  }
-}
 
 // ── Shared header (info card + actions menu) ───────────────────────────────
 function MirrorHeader({ mirror, name, version, onAction, isAdmin }) {
@@ -106,7 +94,7 @@ function MirrorHeader({ mirror, name, version, onAction, isAdmin }) {
             <tr>
               <td className="pe-4 py-1"><strong>State</strong></td>
               <td className="pe-5 py-1">
-                <i className={`bi ${mirrorStateIcon(mirror.state)} me-1`} />
+                <i className={`bi ${mirrorIcon(mirror.state)} me-1`} />
                 {mirror.state}
                 {mirror.progress != null &&
                  (mirror.state === 'updating' || mirror.state === 'publishing') && (
@@ -415,11 +403,11 @@ export default function MirrorDetailPage() {
           if (didChange) navigate('/mirrors');
         }} />
       )}
-      {modal?.type === 'rebuildimages' && mirror && (
+      {modal?.type === 'rebuildbuildenv' && mirror && (
         <ConfirmModal
-          title="Rebuild Build Images"
-          body={`The build images (chroot builds) of ${mirror.name}/${mirror.version} will be rebuilt for all architectures.`}
-          onConfirm={() => rebuildBuildImages(mirror.id)}
+          title="Rebuild Build Environments"
+          body={`The build environments of ${mirror.name}/${mirror.version} will be rebuilt for all architectures, in a new build. The builds of the mirror wait until they are built.`}
+          onConfirm={() => rebuildBuildEnvironments(mirror.name, mirror.version)}
           onClose={closeModal}
         />
       )}

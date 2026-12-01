@@ -119,7 +119,7 @@ async def trigger_clone(
 
     build = Build(
         version=None, git_ref=None, ci_branch=None, is_ci=None,
-        sourcename=repo.name, buildstate="new", buildtype="build",
+        sourcename=repo.name, buildstate="new", buildtype="build", title="Molior Build",
         sourcerepository=repo, maintainer=None,
     )
     db.add(build)
@@ -145,7 +145,7 @@ async def trigger_build(
 
     build = Build(
         version=None, git_ref=None, ci_branch=None, is_ci=None,
-        sourcename=repo.name, buildstate="new", buildtype="build",
+        sourcename=repo.name, buildstate="new", buildtype="build", title="Molior Build",
         sourcerepository=repo, maintainer=None,
     )
     db.add(build)

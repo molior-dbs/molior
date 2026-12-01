@@ -4,12 +4,12 @@
  * Columns: type (base mirror flag) · state · name/version · components ·
  *          architectures · basemirror · url · actions
  *
- * Actions: Details · Edit · Copy · Update · Rebuild Build Images · Delete (MirrorMenuItems, as on the mirror page)
+ * Actions: Details · Edit · Copy · Update · Rebuild Build Environments · Delete (MirrorMenuItems, as on the mirror page)
  * Header:  + Create button
  */
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { fetchMirrors, deleteMirror, updateMirror, rebuildBuildImages } from '../../api/mirrors';
+import { fetchMirrors, deleteMirror, updateMirror, rebuildBuildEnvironments } from '../../api/mirrors';
 import { useAuth } from '../../context/AuthContext';
 import MirrorMenuItems from './MirrorMenuItems';
 import MirrorForm from './MirrorForm';
@@ -17,22 +17,11 @@ import ConfirmModal from '../build/ConfirmModal';
 import ContextMenu from '../common/ContextMenu';
 import debianLogo from '../../assets/debian.svg';
 import Pagination from '../common/Pagination';
+import { mirrorIcon } from '../../lib/stateIcons';
 
 const PRIMARY = '#571845';
 const TH = { backgroundColor: PRIMARY, color: 'white' };
 const PAGE_SIZE = 20;
-
-function mirrorIcon(state) {
-  switch (state) {
-    case 'ready':      return 'bi-check-lg text-success';
-    case 'updating':   return 'build-spinner text-primary';
-    case 'publishing': return 'bi-upload text-primary';
-    case 'created':    return 'bi-clock text-muted';
-    case 'init_error':
-    case 'error':      return 'bi-exclamation-triangle text-danger';
-    default:           return 'bi-three-dots text-muted';
-  }
-}
 
 export default function MirrorListPage() {
   const navigate = useNavigate();
@@ -48,7 +37,7 @@ export default function MirrorListPage() {
   const { currentUser } = useAuth();
   const isAdmin = !!currentUser?.is_admin;
 
-  // modals: { type: 'create'|'edit'|'copy'|'rebuildimages'|'delete', mirror? }
+  // modals: { type: 'create'|'edit'|'copy'|'rebuildbuildenv'|'delete', mirror? }
   const [modal, setModal] = useState(null);
   const [ctxMenu, setCtxMenu] = useState(null);
   const [actionError, setActionError] = useState('');
@@ -106,11 +95,11 @@ export default function MirrorListPage() {
           onClose={closeModal}
         />
       )}
-      {modal?.type === 'rebuildimages' && (
+      {modal?.type === 'rebuildbuildenv' && (
         <ConfirmModal
-          title="Rebuild Build Images"
-          body={`The build images (chroot builds) of ${modal.mirror.name}/${modal.mirror.version} will be rebuilt for all architectures.`}
-          onConfirm={() => rebuildBuildImages(modal.mirror.id)}
+          title="Rebuild Build Environments"
+          body={`The build environments of ${modal.mirror.name}/${modal.mirror.version} will be rebuilt for all architectures, in a new build. The builds of the mirror wait until they are built.`}
+          onConfirm={() => rebuildBuildEnvironments(modal.mirror.name, modal.mirror.version)}
           onClose={closeModal}
         />
       )}

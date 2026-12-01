@@ -8,29 +8,22 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  fetchRepos, fetchRepoDependentProjectVersions,
-  editRepoUrl, deleteRepo, buildRepo, recloneRepo, mergeRepo, triggerBuild,
+  fetchRepos,
+  editRepoUrl, deleteRepo, buildRepo, recloneRepo, mergeRepo,
 } from '../../api/repos';
 import ConfirmModal from '../build/ConfirmModal';
+import TriggerBuildModal from './TriggerBuildModal';
 import ContextMenu from '../common/ContextMenu';
 import Pagination from '../common/Pagination';
 import { rules, fieldClass, fieldError } from '../../lib/validate';
 import { apiUrl } from '../../lib/base';
 import { gitWebUrl } from '../../lib/gitUrl';
+import { repoIcon } from '../../lib/stateIcons';
 
 const PRIMARY  = '#571845';
 const TH       = { backgroundColor: PRIMARY, color: 'white' };
 const PAGE_SIZE = 20;
 
-// ── State icon ────────────────────────────────────────────────────────────
-function stateIcon(state) {
-  switch (state) {
-    case 'ready': return 'bi-check-lg text-success';
-    case 'busy':  return 'bi-arrow-repeat rotating text-primary';
-    case 'error': return 'bi-x-lg text-danger';
-    default:      return 'bi-three-dots text-muted';
-  }
-}
 
 // ── Edit URL modal ────────────────────────────────────────────────────────
 function EditUrlModal({ repo, onClose }) {
@@ -145,101 +138,6 @@ function MergeModal({ repo, onClose }) {
   );
 }
 
-// ── Trigger Build modal ───────────────────────────────────────────────────
-function TriggerModal({ repo, onClose }) {
-  const [gitref, setGitref]         = useState('');
-  const [pvs, setPvs]               = useState([]);
-  const [selectedPvs, setSelectedPvs] = useState([]);
-  const [forceCI, setForceCI]       = useState(false);
-  const [error, setError]           = useState('');
-  const [saving, setSaving]         = useState(false);
-
-  useEffect(() => {
-    fetchRepoDependentProjectVersions(repo.id, { unlocked: true })
-      .then(d => {
-        const list = (d.results ?? []).map(r => `${r.project_name}/${r.name}`);
-        setPvs(list);
-      })
-      .catch(() => {});
-  }, [repo.id]);
-
-  function togglePv(pv) {
-    setSelectedPvs(prev => prev.includes(pv) ? prev.filter(p => p !== pv) : [...prev, pv]);
-  }
-
-  async function save() {
-    if (!gitref.trim()) return;
-    setSaving(true); setError('');
-    try {
-      await triggerBuild(repo.url, gitref.trim(), selectedPvs, forceCI);
-      onClose(true);
-    } catch (e) { setError(e.message); setSaving(false); }
-  }
-
-  return (
-    <div className="modal d-block" style={{ backgroundColor: 'rgba(0,0,0,.4)' }}>
-      <div className="modal-dialog modal-lg">
-        <div className="modal-content">
-          <div className="modal-header">
-            <h5 className="modal-title"><i className="bi bi-git me-2" />Trigger Build</h5>
-            <button className="btn-close" onClick={() => onClose(false)} />
-          </div>
-          <div className="modal-body">
-            {error && <div className="alert alert-danger py-1">{error}</div>}
-            <p>Trigger a build for <code>{repo.url}</code></p>
-
-            <div className="mb-3">
-              <label className="form-label fw-bold">Git Reference</label>
-              <p className="text-muted small mb-1">Specify git tag, branch or commit hash to build:</p>
-              <input
-                className="form-control"
-                placeholder="e.g. main, v1.2.3, abc1234"
-                value={gitref}
-                onChange={e => setGitref(e.target.value)}
-                autoFocus
-              />
-            </div>
-
-            {pvs.length > 0 && (
-              <div className="mb-3">
-                <label className="form-label fw-bold">Project Versions</label>
-                <p className="text-muted small mb-1">Select project versions to build for (leave empty to use debian/molior.yml):</p>
-                <div style={{ maxHeight: 160, overflowY: 'auto', border: '1px solid #dee2e6', borderRadius: 4, padding: '4px 8px' }}>
-                  {pvs.map(pv => (
-                    <div key={pv} className="form-check">
-                      <input
-                        className="form-check-input" type="checkbox" id={`pv-${pv}`}
-                        checked={selectedPvs.includes(pv)}
-                        onChange={() => togglePv(pv)}
-                      />
-                      <label className="form-check-label" htmlFor={`pv-${pv}`}>{pv}</label>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            <div className="form-check">
-              <input
-                className="form-check-input" type="checkbox" id="force-ci"
-                checked={forceCI}
-                onChange={e => setForceCI(e.target.checked)}
-              />
-              <label className="form-check-label" htmlFor="force-ci">
-                Force CI build even on version tags
-              </label>
-            </div>
-          </div>
-          <div className="modal-footer">
-            <button className="btn btn-secondary" onClick={() => onClose(false)} disabled={saving}>Cancel</button>
-            <button className="btn btn-primary" onClick={save} disabled={saving || !gitref.trim()}>Trigger</button>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 // ── Main list page ────────────────────────────────────────────────────────
 export default function RepoListPage() {
   const navigate = useNavigate();
@@ -286,7 +184,7 @@ export default function RepoListPage() {
       {/* ── Modals ── */}
       {modal?.type === 'edit'    && <EditUrlModal repo={modal.repo} onClose={closeModal} />}
       {modal?.type === 'merge'   && <MergeModal   repo={modal.repo} onClose={closeModal} />}
-      {modal?.type === 'trigger' && <TriggerModal  repo={modal.repo} onClose={closeModal} />}
+      {modal?.type === 'trigger' && <TriggerBuildModal repo={modal.repo} onClose={closeModal} />}
       {modal?.type === 'delete'  && (
         <ConfirmModal
           title="Delete Repository"
@@ -367,7 +265,7 @@ export default function RepoListPage() {
                 onContextMenu={e => { e.preventDefault(); setCtxMenu({ x: e.clientX, y: e.clientY, repo }); }}>
 
                 <td className="text-center">
-                  <i className={`bi ${stateIcon(repo.state)}`} title={repo.state} style={{ fontSize: 16 }} />
+                  <i className={`bi ${repoIcon(repo.state)}`} title={repo.state} style={{ fontSize: 16 }} />
                 </td>
 
                 <td><strong>{repo.name}</strong></td>

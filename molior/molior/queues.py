@@ -127,7 +127,7 @@ async def buildlog(build_id, msg):
     await enqueue_buildlog(build_id, msg)
 
 
-async def buildlogtitle(build_id, title, no_footer_newline=False, no_header_newline=True, error=False):
+def format_logtitle(title, no_footer_newline=False, no_header_newline=True, error=False):
     now = get_local_tz().localize(datetime.now(), is_dst=None)
     date = datetime.strftime(now, "%a, %d %b %Y %H:%M:%S %z")
 
@@ -145,11 +145,26 @@ async def buildlogtitle(build_id, title, no_footer_newline=False, no_header_newl
 
     BORDER = 80 * "+"
 
-    msg = "{}\x1b[{}m\x1b[1m{}\x1b[0m\n".format(header_newline, color, BORDER) + \
-          "\x1b[{}m\x1b[1m| molior: {:36} {} |\x1b[0m\n".format(color, title, date) + \
-          "\x1b[{}m\x1b[1m{}\x1b[0m\n{}".format(color, BORDER, footer_newline)
+    return "{}\x1b[{}m\x1b[1m{}\x1b[0m\n".format(header_newline, color, BORDER) + \
+           "\x1b[{}m\x1b[1m| molior: {:36} {} |\x1b[0m\n".format(color, title, date) + \
+           "\x1b[{}m\x1b[1m{}\x1b[0m\n{}".format(color, BORDER, footer_newline)
 
-    await buildlog(build_id, msg)
+
+async def buildlogtitle(build_id, title, no_footer_newline=False, no_header_newline=True, error=False):
+    await buildlog(build_id, format_logtitle(title, no_footer_newline, no_header_newline, error))
+
+
+def buildlog_header(build_id, title):
+    """
+    Starts a new build log with the given title (an existing log is replaced). Written directly, not by the
+    build log queue: called when a build is created or a retry starts a new log, before anything else is logged.
+    """
+    filename = get_log_file_path(build_id)
+    if not filename:
+        logger.error("buildlog_header: cannot get path for build %s", str(build_id))
+        return
+    with open(filename, "w") as f:
+        f.write(format_logtitle(title))
 
 
 async def enqueue_buildtask(arch, task):

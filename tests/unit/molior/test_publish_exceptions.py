@@ -430,6 +430,32 @@ def test_abort_top_build_source_waiting_for_publish(env):
     assert src.children[0].buildstate == "build_failed"
 
 
+@pytest.mark.parametrize("state", ["needs_build", "scheduled"])
+def test_abort_of_a_waiting_build_logs_the_reason(env, state):
+    """abort task of a build waiting on a failed build order dependency"""
+    top, src = srcbuild_with_debs([state])
+    session = FakeSession({40: top})
+    session.delete = lambda obj: None
+    env.module.Session = lambda: session
+    asyncio.run(env.worker._abort([40, "E: aborting build: build order dependency dep failed (build 9)\n"]))
+    assert src.children[0].buildstate == "build_failed"
+    assert top.buildstate == "build_failed"
+    assert ("buildlog", 40, "E: aborting build: build order dependency dep failed (build 9)\n") in env.calls
+    assert not any(c[0] == "buildlog" and "user request" in c[2] for c in env.calls)
+
+
+def test_abort_of_a_build_which_does_not_wait_any_more_is_skipped(env):
+    """the build was aborted already (another failed build of the dependency) or does not wait any more"""
+    top, src = srcbuild_with_debs(["build_failed", "building"])
+    session = FakeSession({40: top})
+    session.delete = lambda obj: None
+    env.module.Session = lambda: session
+    asyncio.run(env.worker._abort([40, "E: aborting build: build order dependency dep failed (build 9)\n"]))
+    assert [d.buildstate for d in src.children] == ["build_failed", "building"]
+    assert top.buildstate == "building"
+    assert env.calls == []
+
+
 def test_abort_top_build_leaves_finished_states_alone(env):
     top, src = srcbuild_with_debs(["successful", "publish_failed", "build_failed"])
     abort_single(env, top)

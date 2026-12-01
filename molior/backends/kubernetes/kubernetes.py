@@ -12,7 +12,6 @@ from kubernetes.client.rest import ApiException
 from ...logger import logger
 from ...molior.configuration import Configuration
 from ...molior.queues import enqueue_buildtask, dequeue_buildtask, buildlog, enqueue_backend, enqueue_buildlog_nowait
-from ...tools import write_log_title
 
 
 def build_job_name(build_id, repository_name, version, distrelease, distversion, arch):
@@ -370,9 +369,7 @@ class KubernetesBackend:
         if build_id in self.aborted:
             return False, "build aborted"
 
-        await write_log_title(build_id, "Kubernetes Build")
-
-        server_url = Configuration().server.get("url")
+        server_url = Configuration().server.get("internal_url") or Configuration().server.get("url")
         cfg = Configuration("/etc/molior/backend-kubernetes.yml")
         if not cfg:
             return False, "config file not found: /etc/molior/backend-kubernetes.yml"

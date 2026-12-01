@@ -258,8 +258,6 @@ class BuildPreparationState(Enum):
 
 
 async def PrepareBuilds(session, parent, repo, git_ref, ci_branch, custom_targets, force_ci=False):
-    await buildlogtitle(parent.id, "Molior Build")
-
     info = None
     source_exists = False
     existing_src_build = None
@@ -534,6 +532,7 @@ async def CreateBuilds(session, parent, repo, info, git_ref, ci_branch, custom_t
         sourcename=info.sourcename,
         buildstate="new",
         buildtype="source",
+        title="Source Build",
         parent=parent,
         sourcerepository=repo,
         maintainer=maintainer,
@@ -635,6 +634,7 @@ async def CreateBuilds(session, parent, repo, info, git_ref, ci_branch, custom_t
                 sourcename=info.sourcename,
                 buildstate="new",
                 buildtype="deb",
+                title="Debian Build " + architecture,
                 parent_id=build.id,
                 sourcerepository=repo,
                 maintainer=maintainer,
@@ -740,7 +740,6 @@ async def BuildSourcePackage(build_id):
             await build.parent.log("I: downloading source package\n")
         else:
             await build.parent.log("I: building source package\n")
-            await build.logtitle("Source Build")
 
     try:
         if not source_exists:
@@ -777,6 +776,88 @@ async def BuildSourcePackage(build_id):
     await enqueue_aptly({"src_publish": [build_id]})
 
 
+# messages of the scheduler per waiting build: the scheduler runs often, a message is logged once while the build waits
+scheduler_messages = {}
+
+
+async def log_once(build, msg):
+    messages = scheduler_messages.setdefault(build.id, set())
+    if msg in messages:
+        return
+    messages.add(msg)
+    await build.log(msg)
+
+
+def find_buildorder_repo(session, builddep, projectversion_ids):
+    """
+    Returns the source repository of a build order dependency (build_after in debian/molior.yml), or None.
+
+    The dependency is the name of a repository in one of the projectversions (the URL, or its last part with or
+    without .git), or the source package name of a deb build of a repository there.
+    The projectversions are searched in the given order.
+    """
+    for projectversion_id in projectversion_ids:
+        repo = session.query(SourceRepository).filter(SourceRepository.projectversions.any(
+                                id=projectversion_id)).filter(or_(
+                                    SourceRepository.url == builddep,
+                                    SourceRepository.url.like("%/{}".format(builddep)),
+                                    SourceRepository.url.like("%/{}.git".format(builddep)))).first()
+        if repo:
+            return repo
+        repo = session.query(SourceRepository).filter(SourceRepository.projectversions.any(
+                                id=projectversion_id)).filter(SourceRepository.id.in_(
+                                    session.query(Build.sourcerepository_id).filter(
+                                        Build.buildtype == "deb",
+                                        Build.sourcename == builddep,
+                                        Build.projectversion_id == projectversion_id))).first()
+        if repo:
+            return repo
+    return None
+
+
+async def abort_waiting_builds(build, session):
+    """
+    Aborts the builds waiting on a failed (or aborted) deb or source build: deb builds in needs_build or scheduled
+    with a build order dependency (build_after in debian/molior.yml) on its repository, in its projectversions or in
+    projectversions depending on them. The abort task of the aptly worker aborts them, their failure aborts the builds
+    waiting on them. A waiting build is not aborted when the repository has a successful build for it.
+    """
+    repo = build.sourcerepository
+    if not repo:
+        return
+    if build.buildtype == "deb":
+        failed_pvs = {build.projectversion_id}
+    else:
+        failed_pvs = {deb.projectversion_id for deb in build.children} or {int(p) for p in db2array(build.projectversions)}
+    topbuild = build.parent.parent if build.buildtype == "deb" else build.parent
+    msg = "E: aborting build: build order dependency {} failed (build {})\n".format(repo.name, build.id)
+
+    aborted = set()
+    waiting = session.query(Build).filter(Build.buildtype == "deb",
+                                          Build.buildstate.in_(["needs_build", "scheduled"])).all()
+    for deb in waiting:
+        top = deb.parent.parent if deb.parent else None
+        if not top or top in aborted or top is topbuild or not deb.parent.builddeps:
+            continue
+        buildorder_projectversions = [deb.projectversion_id]
+        get_dependencies_recursive(deb.projectversion.dependencies, buildorder_projectversions)
+        if not failed_pvs & set(buildorder_projectversions):
+            continue
+        for builddep in deb.parent.builddeps:
+            dep_repo = find_buildorder_repo(session, builddep, buildorder_projectversions)
+            if not dep_repo or dep_repo.id != repo.id:
+                continue
+            successful = session.query(Build).filter(Build.buildtype == "deb",
+                                                     Build.buildstate == "successful",
+                                                     Build.sourcerepository_id == repo.id,
+                                                     Build.projectversion_id.in_(buildorder_projectversions)).first()
+            if not successful:
+                logger.info("build %d failed, aborting build %d waiting on it", build.id, top.id)
+                aborted.add(top)
+                await enqueue_aptly({"abort": [top.id, msg]})
+            break
+
+
 async def chroot_ready(build, session):
     """
     Checks if the needed chroot
@@ -793,10 +874,10 @@ async def chroot_ready(build, session):
     chroot = session.query(Chroot).filter(Chroot.basemirror_id == build.projectversion.basemirror_id,
                                           Chroot.architecture == target_arch).first()
     if not chroot:
-        await build.log(f"E: build environment not found: {target_arch} {build.projectversion.basemirror.fullname}\n")
+        await log_once(build, f"E: build environment not found: {target_arch} {build.projectversion.basemirror.fullname}\n")
         return False
     if not chroot.ready:
-        await build.log(f"E: build environment not ready: {target_arch} {build.projectversion.basemirror.fullname}\n")
+        await log_once(build, f"E: build environment not ready: {target_arch} {build.projectversion.basemirror.fullname}\n")
         return False
     return True
 
@@ -878,6 +959,10 @@ async def ScheduleBuilds():
     with Session() as session:
 
         needed_builds = session.query(Build).filter(Build.buildstate == "needs_build", Build.buildtype == "deb").all()
+        # forget the messages of builds which do not wait any more
+        for build_id in set(scheduler_messages) - {build.id for build in needed_builds}:
+            del scheduler_messages[build_id]
+
         for build in needed_builds:
             if not await chroot_ready(build, session):
                 continue
@@ -891,31 +976,23 @@ async def ScheduleBuilds():
             pvname = projectversion.fullname
             buildorder_projectversions = [build.projectversion_id]
             get_dependencies_recursive(projectversion.dependencies, buildorder_projectversions)
-#            for dep in projectversion.dependencies:
-#                if dep.project.is_mirror:
-#                    continue
-#                buildorder_projectversions.append(dep.id)
 
             ready = True
             repo_deps = []
             if build.parent.builddeps:
-                builddeps = build.parent.builddeps
-                for builddep in builddeps:
-                    repo_dep = None
-                    for buildorder_projectversion in buildorder_projectversions:
-                        repo_dep = session.query(SourceRepository).filter(SourceRepository.projectversions.any(
-                                                 id=buildorder_projectversion)).filter(or_(
-                                                    SourceRepository.url == builddep,
-                                                    SourceRepository.url.like("%/{}".format(builddep)),
-                                                    SourceRepository.url.like("%/{}.git".format(builddep)))).first()
-                        if repo_dep:
-                            break
-
+                for builddep in build.parent.builddeps:
+                    repo_dep = find_buildorder_repo(session, builddep, buildorder_projectversions)
                     if not repo_dep:
+                        # no repository for the dependency: the build would wait forever
                         logger.error("build-{}: dependency {} not found in projectversion {}".format(build.id,
                                      builddep, build.projectversion_id))
                         await build.log("E: dependency {} not found in projectversion {} nor dependencies\n".format(
                                              builddep, pvname))
+                        await build.set_failed()
+                        await build.logtitle("Done", no_footer_newline=True, no_header_newline=False)
+                        await build.logdone()
+                        session.commit()
+                        scheduler_messages.pop(build.id, None)
                         ready = False
                         break
                     repo_deps.append(repo_dep.id)
@@ -955,8 +1032,8 @@ async def ScheduleBuilds():
                 if running_builds:
                     ready = False
                     builds = [str(b.id) for b in running_builds]
-                    await build.log("W: waiting for repo {} to finish building ({}) in projectversion {} or dependencies\n".
-                                    format(dep_repo.name, ", ".join(builds), pvname))
+                    await log_once(build, "W: waiting for repo {} to finish building ({}) in projectversion {} or dependencies\n".
+                                   format(dep_repo.name, ", ".join(builds), pvname))
                     continue
 
                 # find successful builds in the same and dependent projectversions
@@ -982,8 +1059,8 @@ async def ScheduleBuilds():
                     else:
                         pvname = projectversion.fullname
 
-                    await build.log("W: waiting for repo {} to be built in projectversion {} or dependencies\n".format(
-                                         dep_repo.name, pvname))
+                    await log_once(build, "W: waiting for repo {} to be built in projectversion {} or dependencies\n".format(
+                                   dep_repo.name, pvname))
                     continue
 
             if ready:

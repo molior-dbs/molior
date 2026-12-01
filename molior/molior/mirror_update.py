@@ -2,12 +2,9 @@
 Starting a mirror init or update from the API (mirror update, mirror edit, retry of a mirror build).
 """
 
-import os
-
 from ..model.build import Build
 from ..model.mirror import MIRROR_RETRY_STATES
 from .queues import enqueue_aptly
-from ..molior.configuration import Configuration
 
 
 async def start_mirror_update(db, mirror, build=None, init_states=("new", "init_error")):
@@ -30,6 +27,8 @@ async def start_mirror_update(db, mirror, build=None, init_states=("new", "init_
             .first()
         )
 
+    task = "init_mirror" if mirror.mirror_state in init_states else "update_mirror"
+    title = "Create Mirror" if task == "init_mirror" else "Update Mirror"
     if not build:
         build = Build(
             version=mirror.name,
@@ -39,6 +38,7 @@ async def start_mirror_update(db, mirror, build=None, init_states=("new", "init_
             sourcename="Update Mirror {}/{}".format(mirror.project.name, mirror.name),
             buildstate="new",
             buildtype="mirror",
+            title=title,
             sourcerepository=None,
             maintainer=None,
             projectversion_id=mirror.id,
@@ -48,13 +48,9 @@ async def start_mirror_update(db, mirror, build=None, init_states=("new", "init_
         build.log_state("created")
         await build.build_added()
     else:
-        # Reusing an existing failed/interrupted build: clear log and reset timestamps
-        log_path = os.path.join(Configuration().working_dir, "buildout", str(build.id), "build.log")
-        try:
-            if os.path.exists(log_path):
-                os.remove(log_path)
-        except OSError:
-            pass
+        # Reusing an existing failed/interrupted build: new log with the title of the task, reset timestamps
+        build.title = title
+        await build.reset_log()
         build.startstamp = None
         build.endstamp = None
         db.commit()
@@ -62,6 +58,5 @@ async def start_mirror_update(db, mirror, build=None, init_states=("new", "init_
         await build.build_changed()
 
     build_id = build.id if build else None
-    task = "init_mirror" if mirror.mirror_state in init_states else "update_mirror"
     await enqueue_aptly({task: [mirror.id, build_id] if build_id else [mirror.id]})
     return build_id

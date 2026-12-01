@@ -1,0 +1,287 @@
+"""
+Build order dependencies (build_after in debian/molior.yml) in the scheduler (ScheduleBuilds, molior/ops/deb_build.py).
+
+A dependency is the name of a source repository (the last part of its URL) or the source package name of a deb build
+in the projectversion or its dependencies. Without such a repository the deb build fails; with one it waits for the
+dependency to be built. The scheduler runs often: a message is written to the build log only once.
+When a build fails (by itself or aborted), the builds waiting on it are aborted (abort task of the aptly worker),
+unless the repository has a successful build for them.
+
+Runs on an in-memory SQLite database, the build log calls are recorded.
+"""
+import asyncio
+import contextlib
+import importlib
+import pkgutil
+
+from datetime import datetime, timezone
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm.attributes import set_committed_value
+from sqlalchemy.orm import sessionmaker
+
+import molior.model
+from molior.model.database import Base
+
+# all models, so that the relationships between them can be set up
+for _module in pkgutil.iter_modules(molior.model.__path__):
+    importlib.import_module("molior.model." + _module.name)
+from molior.model.build import Build  # noqa: E402
+from molior.model.project import Project  # noqa: E402
+from molior.model.projectversion import ProjectVersion  # noqa: E402
+from molior.model.sourcerepository import SourceRepository  # noqa: E402
+from molior.ops import deb_build  # noqa: E402
+
+
+# SQLite needs a datetime (the column default is the SQL now())
+NOW = datetime.now(timezone.utc)
+
+
+@pytest.fixture
+def db():
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    session = sessionmaker(bind=engine)()
+    yield session
+    session.close()
+
+
+@pytest.fixture(autouse=True)
+def no_scheduler_messages():
+    """the build ids of the SQLite databases repeat, the messages of a test are not seen by the next one"""
+    getattr(deb_build, "scheduler_messages", {}).clear()
+
+
+@pytest.fixture
+def logs():
+    """build log calls per build id: [(kind, text)]; notifications and states are not sent"""
+    written = {}
+
+    async def log(build_id, msg):
+        written.setdefault(build_id, []).append(("log", msg))
+
+    async def title(build_id, title, *args, **kwargs):
+        written.setdefault(build_id, []).append(("title", title))
+
+    async def done(build_id):
+        written.setdefault(build_id, []).append(("done", None))
+
+    with patch("molior.model.build.buildlog", log), patch("molior.model.build.buildlogtitle", title), \
+         patch("molior.model.build.buildlogdone", done), patch("molior.model.build.notify", AsyncMock()), \
+         patch.object(deb_build, "buildlog", log), patch.object(deb_build, "buildlogtitle", title), \
+         patch.object(deb_build, "buildlogdone", done):
+        yield written
+
+
+def make_projectversion(db):
+    base = ProjectVersion(name="13", project=Project(name="trixie", is_mirror=True, is_basemirror=True))
+    dep = ProjectVersion(name="1", project=Project(name="dep"), basemirror=base)
+    pv = ProjectVersion(name="1", project=Project(name="proj"), basemirror=base, dependencies=[dep])
+    db.add(pv)
+    db.commit()
+    return pv, dep
+
+
+def make_deb_build(db, pv, builddeps, sourcename="pkg", state="needs_build"):
+    top = Build(createdstamp=NOW, buildtype="build", buildstate="building", sourcename=sourcename)
+    src = Build(createdstamp=NOW, buildtype="source", buildstate="successful", sourcename=sourcename, parent=top)
+    deb = Build(createdstamp=NOW, buildtype="deb", buildstate=state, sourcename=sourcename, architecture="amd64",
+                projectversion=pv, parent=src)
+    db.add(deb)
+    db.commit()
+    # varchar[] in PostgreSQL, read as a list; not written (the model column is a String). The session keeps
+    # objects only weakly, so the source build is kept on the deb build, else it is loaded again without the value.
+    db.refresh(src)
+    set_committed_value(src, "builddeps", builddeps)
+    deb.keep = src
+    return deb
+
+
+def run_scheduler(db, times=1):
+    @contextlib.contextmanager
+    def session():
+        yield db
+
+    schedule = AsyncMock()
+    with patch.object(deb_build, "Session", session), \
+         patch.object(deb_build, "chroot_ready", AsyncMock(return_value=True)), \
+         patch.object(deb_build, "schedule_build", schedule):
+        for _ in range(times):
+            asyncio.run(deb_build.ScheduleBuilds())
+    return schedule
+
+
+def texts(entries):
+    return [text for kind, text in entries if kind == "log"]
+
+
+def test_missing_dependency_fails_the_build(db, logs):
+    pv, _ = make_projectversion(db)
+    deb = make_deb_build(db, pv, ["unknown"])
+    schedule = run_scheduler(db)
+    assert deb.buildstate == "build_failed"
+    schedule.assert_not_called()
+    entries = logs[deb.id]
+    assert ("log", "E: dependency unknown not found in projectversion proj/1 nor dependencies\n") in entries
+    # no "Done" title before the error, the log is closed after it
+    assert ("title", "Done") not in entries[:entries.index(("log", texts(entries)[0]))]
+    assert entries[-1] == ("done", None)
+
+
+@pytest.mark.parametrize("url", ["https://git.example.com/test/test-track.git", "https://git.example.com/test-track"])
+def test_dependency_matches_the_repository_url(db, logs, url):
+    pv, _ = make_projectversion(db)
+    db.add(SourceRepository(name="test-track", url=url, projectversions=[pv]))
+    db.commit()
+    deb = make_deb_build(db, pv, ["test-track"])
+    run_scheduler(db)
+    assert deb.buildstate == "needs_build"
+    assert texts(logs[deb.id]) == ["W: waiting for repo test-track to be built in projectversion proj/1 or dependencies\n"]
+
+
+def test_dependency_matches_the_source_package_name(db, logs):
+    """build_after names the source package (track), the repository is test-track.git; found by its deb builds"""
+    pv, dep = make_projectversion(db)
+    repo = SourceRepository(name="test-track", url="https://git.example.com/test/test-track.git", projectversions=[dep])
+    db.add(Build(createdstamp=NOW, buildtype="deb", buildstate="building", sourcename="track", architecture="amd64",
+                 projectversion=dep, sourcerepository=repo))
+    db.commit()
+    deb = make_deb_build(db, pv, ["track"])
+    run_scheduler(db)
+    assert deb.buildstate == "needs_build"
+    assert texts(logs[deb.id])[0].startswith("W: waiting for repo test-track to finish building")
+
+
+def test_source_package_of_another_projectversion_does_not_match(db, logs):
+    pv, _ = make_projectversion(db)
+    other = ProjectVersion(name="2", project=Project(name="other"), basemirror=pv.basemirror)
+    repo = SourceRepository(name="test-track", url="https://git.example.com/test/test-track.git", projectversions=[other])
+    db.add(Build(createdstamp=NOW, buildtype="deb", buildstate="successful", sourcename="track", architecture="amd64",
+                 projectversion=other, sourcerepository=repo))
+    db.commit()
+    deb = make_deb_build(db, pv, ["track"])
+    run_scheduler(db)
+    assert deb.buildstate == "build_failed"
+
+
+def test_successful_dependency_schedules_the_build(db, logs):
+    pv, _ = make_projectversion(db)
+    repo = SourceRepository(name="test-track", url="https://git.example.com/test/test-track.git", projectversions=[pv])
+    db.add(Build(createdstamp=NOW, buildtype="deb", buildstate="successful", sourcename="track", architecture="amd64",
+                 projectversion=pv, sourcerepository=repo))
+    db.commit()
+    deb = make_deb_build(db, pv, ["track"])
+    schedule = run_scheduler(db)
+    schedule.assert_awaited_once()
+    assert deb.buildstate == "needs_build"
+
+
+def test_waiting_message_is_written_once(db, logs):
+    pv, _ = make_projectversion(db)
+    db.add(SourceRepository(name="test-track", url="https://git.example.com/test-track.git", projectversions=[pv]))
+    db.commit()
+    deb = make_deb_build(db, pv, ["test-track"])
+    run_scheduler(db, times=3)
+    assert len(texts(logs[deb.id])) == 1
+
+
+def make_dependency(db, pv, name="test-track", deb_state="building", src_state="successful"):
+    """a repository and a build of it (top, source and deb build)"""
+    repo = SourceRepository(name=name, url="https://git.example.com/test/%s.git" % name, projectversions=[pv])
+    top = Build(createdstamp=NOW, buildtype="build", buildstate="building", sourcename=name, sourcerepository=repo)
+    src = Build(createdstamp=NOW, buildtype="source", buildstate=src_state, sourcename=name, parent=top,
+                sourcerepository=repo)
+    deb = Build(createdstamp=NOW, buildtype="deb", buildstate=deb_state, sourcename=name, architecture="amd64",
+                projectversion=pv, parent=src, sourcerepository=repo)
+    db.add(deb)
+    db.commit()
+    return deb
+
+
+def fail(build, method="set_failed"):
+    """fails the build, returns the queued aptly tasks"""
+    enqueue = AsyncMock()
+    with patch.object(deb_build, "enqueue_aptly", enqueue):
+        asyncio.run(getattr(build, method)())
+    return [c.args[0] for c in enqueue.await_args_list]
+
+
+def abort_task(waiting, dep):
+    return {"abort": [waiting.parent.parent.id, "E: aborting build: build order dependency test-track failed (build %d)\n"
+                      % dep.id]}
+
+
+@pytest.mark.parametrize("method", ["set_failed", "set_publish_failed"])
+@pytest.mark.parametrize("state", ["needs_build", "scheduled"])
+def test_failed_deb_build_aborts_the_waiting_builds(db, logs, method, state):
+    pv, _ = make_projectversion(db)
+    dep = make_dependency(db, pv)
+    waiting = make_deb_build(db, pv, ["test-track"], state=state)
+    assert fail(dep, method) == [abort_task(waiting, dep)]
+
+
+@pytest.mark.parametrize("method", ["set_failed", "set_publish_failed"])
+def test_failed_source_build_aborts_the_waiting_builds(db, logs, method):
+    """the deb builds of a failed source build stay new, they are never built"""
+    pv, _ = make_projectversion(db)
+    dep = make_dependency(db, pv, deb_state="new", src_state="building")
+    waiting = make_deb_build(db, pv, ["test-track"])
+    assert fail(dep.parent, method) == [abort_task(waiting, dep.parent)]
+
+
+def test_waiting_build_of_a_projectversion_depending_on_it_is_aborted(db, logs):
+    """the build waits in a projectversion which depends on the projectversion of the failed build"""
+    pv, dep_pv = make_projectversion(db)
+    dep = make_dependency(db, dep_pv)
+    waiting = make_deb_build(db, pv, ["test-track"])
+    assert fail(dep) == [abort_task(waiting, dep)]
+
+
+def test_successful_build_of_the_dependency_keeps_the_waiting_build(db, logs):
+    """a successful build of the repository is there, the waiting build is built with it (as before)"""
+    pv, _ = make_projectversion(db)
+    dep = make_dependency(db, pv)
+    db.add(Build(createdstamp=NOW, buildtype="deb", buildstate="successful", sourcename="test-track",
+                 architecture="amd64", projectversion=pv, sourcerepository=dep.sourcerepository))
+    db.commit()
+    make_deb_build(db, pv, ["test-track"])
+    assert fail(dep) == []
+
+
+@pytest.mark.parametrize("state", ["new", "building", "needs_publish", "successful", "build_failed"])
+def test_builds_which_do_not_wait_are_not_aborted(db, logs, state):
+    pv, _ = make_projectversion(db)
+    dep = make_dependency(db, pv)
+    make_deb_build(db, pv, ["test-track"], state=state)
+    assert fail(dep) == []
+
+
+def test_builds_of_other_repositories_and_projectversions_are_not_aborted(db, logs):
+    pv, _ = make_projectversion(db)
+    other_pv = ProjectVersion(name="2", project=Project(name="other"), basemirror=pv.basemirror)
+    dep = make_dependency(db, pv)
+    make_dependency(db, pv, name="other-repo")
+    make_deb_build(db, pv, ["other-repo"])
+    make_deb_build(db, other_pv, ["test-track"])
+    assert fail(dep) == []
+
+
+def test_build_without_a_session_does_not_look_for_waiting_builds():
+    build = Build(id=1, buildtype="deb", buildstate="building")
+    with patch("molior.model.build.notify", AsyncMock()), patch("molior.model.build.buildlog", AsyncMock()):
+        assert fail(build) == []
+    assert build.buildstate == "build_failed"
+
+
+def test_chroot_not_ready_is_written_once(logs):
+    build = MagicMock(id=100)
+    build.projectversion.basemirror.fullname = "trixie/13"
+    build.log = AsyncMock()
+    session = MagicMock()
+    session.query().filter().first.return_value = None
+    with patch.object(deb_build, "get_target_arch", return_value="amd64"):
+        assert asyncio.run(deb_build.chroot_ready(build, session)) is False
+        assert asyncio.run(deb_build.chroot_ready(build, session)) is False
+    build.log.assert_awaited_once_with("E: build environment not found: amd64 trixie/13\n")

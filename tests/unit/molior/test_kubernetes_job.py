@@ -330,19 +330,20 @@ def test_abort_only_marks_builds_of_this_backend(backend):
 def test_aborted_queued_build_is_not_started(backend):
     kube, _ = backend
     kube.aborted.add(100)
-    kube.module.write_log_title = MagicMock(side_effect=AssertionError("must not start"))
+    kube.module.Configuration = MagicMock(side_effect=AssertionError("must not start"))
     assert asyncio.run(kube.run_build("arm64", {"build_id": 100}, None, {})) == (False, "build aborted")
+
+
+def test_run_build_writes_no_title(backend):
+    """the log of a deb build has one title, the header written when the build is created (Debian Build <arch>)"""
+    kube, _ = backend
+    assert not hasattr(kube.module, "buildlogtitle")
 
 
 # run_build
 
 def test_no_node_with_the_label_fails_before_the_job_is_created(backend):
     kube, client = backend
-
-    async def nothing(*args, **kwargs):
-        pass
-
-    kube.module.write_log_title = nothing
     kube.module.Configuration = MagicMock(return_value=MagicMock(
         builder={"arm64": {"nodeLabel": "kubernetes.io/arch=arm64"}}))
     kube.count_nodes = lambda label: (0, 0)
@@ -371,11 +372,6 @@ def test_count_nodes_skips_the_check_without_permission(backend):
 
 def test_abort_during_the_node_check_creates_no_job(backend):
     kube, _ = backend
-
-    async def nothing(*args, **kwargs):
-        pass
-
-    kube.module.write_log_title = nothing
     kube.module.Configuration = MagicMock(return_value=MagicMock(
         builder={"arm64": {"nodeLabel": "kubernetes.io/arch=arm64"}}))
     kube.count_nodes = lambda label: kube.aborted.add(100) or (1, 1)

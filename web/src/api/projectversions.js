@@ -175,17 +175,6 @@ export async function buildRepository(projectName, versionName, repoId) {
   if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.detail || res.status); }
 }
 
-export async function triggerBuild(projectName, versionName, repoId, gitRef) {
-  const body = {};
-  if (gitRef) body.git_ref = gitRef;
-  const res = await fetch(apiUrl(`/api2/project/${projectName}/${versionName}/repository/${repoId}/trigger`), {
-    method: 'POST', credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.detail || res.status); }
-}
-
 export async function recloneRepository(projectName, versionName, repoId) {
   const res = await fetch(apiUrl(`/api2/project/${projectName}/${versionName}/repository/${repoId}/reclone`), {
     method: 'POST', credentials: 'same-origin',

@@ -9,6 +9,7 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams, useNavigate, NavLink, Routes, Route, Navigate } from 'react-router-dom';
 import BuildTable from '../build/BuildTable';
 import ConfirmModal from '../build/ConfirmModal';
+import TriggerBuildModal from '../repo/TriggerBuildModal';
 import { useAuth } from '../../context/AuthContext';
 import ContextMenu from '../common/ContextMenu';
 import Pagination from '../common/Pagination';
@@ -16,6 +17,7 @@ import ProjectVersionForm from '../project/ProjectVersionForm';
 import CopyProjectVersionForm from '../project/CopyProjectVersionForm';
 import { rules, fieldClass, fieldError } from '../../lib/validate';
 import { wsUrl, apiUrl } from '../../lib/base';
+import { buildIcon } from '../../lib/buildUtils';
 import {
   fetchProjectVersion,
   deleteProjectVersion,
@@ -32,7 +34,6 @@ import {
   editRepository,
   removeRepository,
   buildRepository,
-  triggerBuild,
   recloneRepository,
   fetchAptSources,
   uploadExternalBuild,
@@ -569,49 +570,6 @@ function RepoFormModal({ pv, repo, onClose }) {
   );
 }
 
-// ─── Trigger Build modal ──────────────────────────────────────────────────────
-function TriggerBuildModal({ pv, repo, onClose }) {
-  const [gitref, setGitref] = useState('');
-  const [busy, setBusy]     = useState(false);
-  const [error, setError]   = useState('');
-
-  async function handleOk() {
-    setBusy(true); setError('');
-    try {
-      await triggerBuild(pv.project_name, pv.name, repo.id, gitref.trim() || undefined);
-      onClose(true);
-    } catch (e) { setError(e.message); setBusy(false); }
-  }
-
-  return (
-    <div className="modal fade show d-block" tabIndex="-1"
-         style={{ backgroundColor: 'rgba(0,0,0,.4)' }}>
-      <div className="modal-dialog modal-dialog-centered">
-        <div className="modal-content">
-          <div className="modal-header">
-            <h5 className="modal-title">Trigger build</h5>
-            <button className="btn-close" onClick={() => onClose(false)} disabled={busy} />
-          </div>
-          <div className="modal-body">
-            {error && <div className="alert alert-danger py-2">{error}</div>}
-            <div className="text-muted mb-2" style={{ fontSize: 13 }}>{repo?.url}</div>
-            <label className="form-label fw-semibold">Git ref (branch / tag / commit, optional)</label>
-            <input className="form-control" value={gitref} autoFocus placeholder="e.g. main"
-                   onChange={e => setGitref(e.target.value)}
-                   onKeyDown={e => e.key === 'Enter' && handleOk()} />
-          </div>
-          <div className="modal-footer">
-            <button className="btn btn-secondary" onClick={() => onClose(false)} disabled={busy}>Cancel</button>
-            <button className="btn btn-primary" onClick={handleOk} disabled={busy}>
-              {busy && <span className="spinner-border spinner-border-sm me-2" />}Trigger
-            </button>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 // ─── Paginated dependency/dependent/repository table ─────────────────────────
 function PVTable({ columns, rows, total, page, onPageChange,
                    filterValue, onFilterChange, filterPlaceholder,
@@ -859,19 +817,6 @@ function ReposTab({ pv }) {
     return () => ws.close();
   }, []);
 
-  const BUILD_STATE_ICON = {
-    successful: 'bi-check-circle-fill text-success',
-    build_failed: 'bi-x-circle-fill text-danger',
-    publish_failed: 'bi-exclamation-circle-fill text-warning',
-    building: 'bi-gear-wide-connected rotating text-primary',
-    publishing: 'bi-gear-wide-connected rotating text-primary',
-    new: 'bi-circle text-muted',
-  };
-
-  function buildStateIcon(state) {
-    return BUILD_STATE_ICON[state] ?? 'bi-circle text-muted';
-  }
-
   const addBtn = pv && !pv.is_locked ? (
     <button className="btn btn-sm border-0 p-0" style={{ color: 'white', fontSize: 20, lineHeight: 1 }}
       title="Add repository" onClick={() => setModal({ type: 'add' })}>⊕</button>
@@ -885,12 +830,12 @@ function ReposTab({ pv }) {
       <td>
         {repo.last_build && (
           <span className="d-flex align-items-center gap-2">
-            <i className={`bi ${buildStateIcon(repo.last_build.buildstate)}`}
+            <i className={`bi ${buildIcon(repo.last_build.buildstate)}`}
                title={repo.last_build.buildstate} />
             {repo.last_build.version}
             {repo.last_successful_build && (
               <span className="ms-3 d-flex align-items-center gap-1">
-                <i className={`bi ${buildStateIcon(repo.last_successful_build.buildstate)}`}
+                <i className={`bi ${buildIcon(repo.last_successful_build.buildstate)}`}
                    title={repo.last_successful_build.buildstate} />
                 {repo.last_successful_build.version}
               </span>
@@ -973,7 +918,7 @@ function ReposTab({ pv }) {
         />
       )}
       {modal?.type === 'trigger' && (
-        <TriggerBuildModal pv={pv} repo={modal.repo} onClose={closeModal} />
+        <TriggerBuildModal repo={modal.repo} onClose={closeModal} />
       )}
       {modal?.type === 'reclone' && (
         <ConfirmModal

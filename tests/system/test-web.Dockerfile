@@ -24,9 +24,11 @@ RUN export DEBIAN_FRONTEND=noninteractive; apt-get update && apt-get full-upgrad
 RUN useradd --uid 7778 -m --shell /bin/sh --home-dir /home/tester tester
 
 # only the test code: tests/system/molior-testing (1.4 input, contains secrets) stays out of the image
-COPY tests/system/conftest.py tests/system/moliortest.py tests/system/pytest_output.py /tests/system/
+COPY tests/system/conftest.py tests/system/moliortest.py tests/system/webtest.py tests/system/pytest_output.py \
+     /tests/system/
 COPY tests/system/smoke /tests/system/smoke
 COPY tests/system/valid-1.4 /tests/system/valid-1.4
+COPY tests/system/1.5 /tests/system/1.5
 
 # ADD extracts the archive; without git lfs the file is only the lfs pointer, which ADD copies as it is
 ADD tests/system/ctzpos-cups.tar.xz /srv/ctzpos-cups/

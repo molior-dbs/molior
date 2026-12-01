@@ -705,7 +705,8 @@ async def finalize_mirror(build_id, base_mirror, base_mirror_version,
                     # the publish is done, the next update takes the published snapshot from aptly
                     logger.warning("mirror %s: cleanup of snapshot %s failed: %s", mirrorname, old, exc)
 
-            # a rolling base mirror keeps its build environments on an update, "Rebuild Build Images" renews them
+            # a rolling base mirror keeps its build environments on an update, "Rebuild Build Environments" renews
+            # them
             if mirror.project.is_basemirror and not switch:
                 await create_chroots(mirror, build, mirror_project, mirror_version, session)
             else:
@@ -723,6 +724,11 @@ async def finalize_mirror(build_id, base_mirror, base_mirror_version,
 
 
 async def create_chroots(mirror, build, mirror_project, mirror_version, session):
+    """
+    Creates a chroot build (build environment) per architecture of a base mirror below the given mirror build.
+    A base mirror has one chroot entry per architecture: an existing one is used for the new chroot build (further
+    entries are removed), it is not ready until the build environment is built, the builds of the base mirror wait.
+    """
     for arch_name in db2array(mirror.mirror_architectures):
         await build.log("I: starting chroot environments build\n")
 
@@ -734,6 +740,7 @@ async def create_chroots(mirror, build, mirror_project, mirror_version, session)
             sourcename=mirror_project,
             buildstate="new",
             buildtype="chroot",
+            title="Build Environment " + arch_name,
             projectversion_id=build.projectversion_id,
             parent_id=build.id,
             sourcerepository=None,
@@ -752,8 +759,17 @@ async def create_chroots(mirror, build, mirror_project, mirror_version, session)
         await chroot_build.set_scheduled()
         session.commit()
 
-        chroot = Chroot(basemirror_id=mirror.id, architecture=arch_name, build_id=chroot_build.id, ready=False)
-        session.add(chroot)
+        chroots = session.query(Chroot).filter(Chroot.basemirror_id == mirror.id,
+                                               Chroot.architecture == arch_name).order_by(Chroot.id).all()
+        if chroots:
+            chroot = chroots[0]
+            for duplicate in chroots[1:]:
+                session.delete(duplicate)
+            chroot.build_id = chroot_build.id
+            chroot.ready = False
+        else:
+            chroot = Chroot(basemirror_id=mirror.id, architecture=arch_name, build_id=chroot_build.id, ready=False)
+            session.add(chroot)
         session.commit()
 
         # create chroot build envs
@@ -876,7 +892,6 @@ class AptlyWorker:
             build_id = build.id
 
             await build.set_building()
-            await build.logtitle("Create Mirror")
 
             mirrorkey = session.query(MirrorKey).filter(MirrorKey.projectversion_id == mirror.id).first()
             if mirrorkey:
@@ -974,12 +989,9 @@ class AptlyWorker:
                 Build.projectversion_id == mirror.id,
                 Build.id != build.id,
             ).first()
-            if not prior:
-                # _init_mirror already wrote the "Create Mirror" title
-                pass
-            else:
+            if prior:
+                # the title "Update Mirror" is set by start_mirror_update
                 build.sourcename = "Update Mirror {}/{}".format(mirror.project.name, mirror.name)
-                await build.logtitle("Update Mirror")
             await build.log("I: {} mirror\n".format("creating" if not prior else "updating"))
 
             if not mirror.external_repo:
@@ -1366,6 +1378,7 @@ class AptlyWorker:
                     sourcename=build.sourcename,
                     buildstate=build.buildstate,
                     buildtype=build.buildtype,
+                    title=build.title,
                     parent_id=parent_build_id,
                     sourcerepository_id=build.sourcerepository_id,
                     maintainer_id=build.maintainer_id,
@@ -1551,12 +1564,12 @@ class AptlyWorker:
                 sourcename="Cleanup",
                 buildstate="scheduled",
                 buildtype="cleanup",
+                title="Cleanup",
                 sourcerepository=None,
                 maintainer=None,
             )
 
             session.add(cleanup_build)
-            await cleanup_build.logtitle("Cleanup")
             await cleanup_build.build_added()
 
             await cleanup_build.set_building()
@@ -1992,8 +2005,13 @@ class AptlyWorker:
         logger.info("aptly worker: Debian packages for build %d deleted" % build_id)
 
     async def _abort(self, args):
+        """
+        Aborts a top build: [build id] on user request, or [build id, reason] for a build waiting on a failed build
+        order dependency (abort_waiting_builds).
+        """
         logger.debug("worker: got abort build task")
         build_id = args[0]
+        reason = args[1] if len(args) > 1 else "E: aborting build on user request\n"
 
         with Session() as session:
             topbuild = session.query(Build).filter(Build.id == build_id).first()
@@ -2005,10 +2023,14 @@ class AptlyWorker:
                 logger.error("aptly worker: no source build found for %d" % build_id)
                 return
 
-            await buildlog(build_id, "E: aborting build on user request\n")
+            srcbuild = topbuild.children[0]
+            if len(args) > 1 and not any(deb.buildstate in ["needs_build", "scheduled"] for deb in srcbuild.children):
+                logger.info("aptly worker: build %d does not wait any more, not aborted", build_id)
+                return
+
+            await buildlog(build_id, reason)
 
             # a source package waiting for its publish is not published
-            srcbuild = topbuild.children[0]
             if srcbuild.buildstate == "needs_publish":
                 await srcbuild.set_publish_failed()
 

@@ -1,12 +1,12 @@
 from sqlalchemy import Column, String, Integer, ForeignKey, DateTime, Enum, Boolean
-from sqlalchemy.orm import relationship, backref
+from sqlalchemy.orm import relationship, backref, object_session
 from datetime import datetime
 
 from ..logger import logger
 from ..tools import get_local_tz, db2array
 # from .tools import check_user_role
 from ..molior.notifier import Subject, Event, notify
-from ..molior.queues import buildlog, buildlogtitle, buildlogdone
+from ..molior.queues import buildlog, buildlogtitle, buildlogdone, buildlog_header
 
 from .database import Base
 from .sourcerepository import SourceRepository
@@ -43,6 +43,7 @@ class Build(Base):
     endstamp = Column(DateTime(timezone=True), nullable=True)
     buildstate = Column("buildstate", Enum(*BUILD_STATES, name="buildstate_enum"), default="new")
     buildtype = Column("buildtype", Enum(*BUILD_TYPES, name="buildtype_enum"), default="deb")
+    title = Column(String)  # first title of the build log, set where the build is created (upgrade-71)
     version = Column(String)
     git_ref = Column(String)
     ci_branch = Column(String)
@@ -73,6 +74,20 @@ class Build(Base):
 
     async def logdone(self):
         await buildlogdone(self.id)
+
+    def log_header(self):
+        """Returns the first title of the build log"""
+        return self.title or "Build"
+
+    async def reset_log(self):
+        """
+        Starts a new build log with the header title. Called when the build is created and when a retry
+        removes the old log, so that every message is below a title.
+        """
+        if self.id is None:
+            # added to the session, not yet written: the log needs the id
+            object_session(self).flush()
+        buildlog_header(self.id, self.log_header())
 
     def log_state(self, statemsg):
         build_logstate(self.id, self.buildtype, self.sourcename, self.version, statemsg)
@@ -109,6 +124,7 @@ class Build(Base):
         now = get_local_tz().localize(datetime.now(), is_dst=None)
         self.endstamp = now
         await self.build_changed()
+        await self.abort_waiting_builds()
 
         if self.buildtype == "deb":
             if self.parent and self.parent.parent and not self.parent.parent.buildstate == "build_failed":
@@ -117,6 +133,19 @@ class Build(Base):
                 await self.parent.parent.logdone()
         elif self.buildtype == "source":
             await self.parent.set_failed()
+
+    async def abort_waiting_builds(self):
+        """Aborts the builds waiting on this failed deb or source build (build order dependency)"""
+        if self.buildtype not in ("deb", "source"):
+            return
+        session = object_session(self)
+        if not session:
+            return
+        from ..ops import deb_build  # the ops import the models
+        try:
+            await deb_build.abort_waiting_builds(self, session)
+        except Exception as exc:
+            logger.exception(exc)
 
     async def set_needs_publish(self):
         self.log_state("needs publish")
@@ -136,6 +165,7 @@ class Build(Base):
         now = get_local_tz().localize(datetime.now(), is_dst=None)
         self.endstamp = now
         await self.build_changed()
+        await self.abort_waiting_builds()
 
         if self.buildtype == "deb":
             if self.parent.parent and not self.parent.parent.buildstate == "build_failed":
@@ -272,11 +302,12 @@ class Build(Base):
 
     async def build_added(self):
         """
-        Sends a `build_added` notification to the web clients
+        Writes the header of the build log and sends a `build_added` notification to the web clients
 
         Args:
             build (molior.model.build.Build): The build model.
         """
+        await self.reset_log()
         data = self.data()
         await notify(Subject.build.value, Event.added.value, data)
 

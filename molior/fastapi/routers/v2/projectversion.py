@@ -469,6 +469,19 @@ async def copy_projectversion(
         ))
         db.commit()
 
+    # the copy build first, then the builds of the latest versions
+    copy_build = Build(
+        version=body.name, git_ref=None, ci_branch=None, is_ci=False,
+        sourcename=f"copy {pv.project.name}/{pv.name}",
+        buildstate="new", buildtype="copy_projectversion", title="Copy Projectversion",
+        sourcerepository=None, maintainer=None,
+    )
+    db.add(copy_build)
+    db.commit()
+    await copy_build.build_added()
+    await copy_build.set_building()
+    db.commit()
+
     trigger_builds = []
     if body.buildlatest:
         for latest_build in _latest_project_builds(db, pv.id):
@@ -480,25 +493,13 @@ async def copy_projectversion(
             build = Build(
                 version=topbuild.version, git_ref=topbuild.git_ref,
                 ci_branch=topbuild.ci_branch, is_ci=False, sourcename=topbuild.sourcename,
-                buildstate="new", buildtype="build",
+                buildstate="new", buildtype="build", title="Molior Build",
                 sourcerepository=topbuild.sourcerepository, maintainer=None,
             )
             db.add(build)
             db.commit()
             await build.build_added()
             trigger_builds.append(build.id)
-
-    copy_build = Build(
-        version=body.name, git_ref=None, ci_branch=None, is_ci=False,
-        sourcename=f"copy {pv.project.name}/{pv.name}",
-        buildstate="new", buildtype="copy_projectversion",
-        sourcerepository=None, maintainer=None,
-    )
-    db.add(copy_build)
-    db.commit()
-    await copy_build.build_added()
-    await copy_build.set_building()
-    db.commit()
 
     await enqueue_aptly({"init_repository": [
         bm.project.name, bm.name, pv.project.name, body.name,
@@ -708,10 +709,11 @@ async def delete_projectversion(
     delete_build = Build(
         version=pv.name, git_ref=None, ci_branch=None, is_ci=False,
         sourcename=f"delete {pv.project.name}/{pv.name}",
-        buildstate="new", buildtype="delete_projectversion",
+        buildstate="new", buildtype="delete_projectversion", title="Delete Projectversion",
         sourcerepository=None, maintainer=None,
     )
     db.add(delete_build)
+    db.commit()
     await delete_build.build_added()
     await delete_build.set_building()
     db.commit()
@@ -987,7 +989,7 @@ async def add_repository(
     if repo.state == "new":
         build = Build(
             version=None, git_ref=None, ci_branch=None, is_ci=None,
-            sourcename=repo.name, buildstate="new", buildtype="build",
+            sourcename=repo.name, buildstate="new", buildtype="build", title="Molior Build",
             sourcerepository=repo, maintainer=None,
         )
         db.add(build)
@@ -997,7 +999,7 @@ async def add_repository(
     elif body.startbuild:
         build = Build(
             version=None, git_ref=None, ci_branch=None, is_ci=None,
-            sourcename=repo.name, buildstate="new", buildtype="build",
+            sourcename=repo.name, buildstate="new", buildtype="build", title="Molior Build",
             sourcerepository=repo, maintainer=None,
         )
         db.add(build)
@@ -1217,7 +1219,7 @@ async def _finalize_extbuild(build_id, projectversion_id, srcbuild_id, files, ar
                 debbuild = Build(
                     version=version, git_ref=None, ci_branch=None, is_ci=False,
                     sourcename="external build upload", buildstate="new",
-                    buildtype="deb", parent_id=srcbuild_id,
+                    buildtype="deb", title="External Debian Package Upload", parent_id=srcbuild_id,
                     sourcerepository=None, maintainer=None,
                     projectversion_id=projectversion_id, architecture=arch,
                 )
@@ -1405,7 +1407,6 @@ async def _finalize_extbuild(build_id, projectversion_id, srcbuild_id, files, ar
         await build.set_building()
         db.commit()
 
-        await srcbuild.logtitle("External Source Upload")
         if source_upload:
             await srcbuild.set_needs_publish()
             db.commit()
@@ -1419,7 +1420,6 @@ async def _finalize_extbuild(build_id, projectversion_id, srcbuild_id, files, ar
             await buildlogdone(srcbuild.id)
 
         for deb in debbuilds:
-            await deb.logtitle("External Debian Package Upload")
             await deb.set_needs_publish()
             db.commit()
             await deb.log("I: verifying debian packages\n")
@@ -1452,17 +1452,16 @@ async def extbuild(
 
     build = Build(
         version=None, git_ref=None, ci_branch=None, is_ci=False,
-        sourcename="external build upload", buildstate="new", buildtype="build",
+        sourcename="external build upload", buildstate="new", buildtype="build", title="External Build Upload",
         sourcerepository=None, maintainer=None, projectversion_id=pv.id,
     )
     db.add(build)
     db.commit()
-    await build.logtitle("External Build Upload")
     await build.build_added()
 
     srcbuild = Build(
         version="unknown", git_ref=None, ci_branch=None, is_ci=False,
-        sourcename="external build upload", buildstate="new", buildtype="source",
+        sourcename="external build upload", buildstate="new", buildtype="source", title="External Source Upload",
         parent_id=build.id, sourcerepository=None, maintainer=None,
         projectversion_id=pv.id, projectversions=array2db([str(pv.id)]),
     )

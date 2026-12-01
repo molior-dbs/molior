@@ -55,7 +55,6 @@ async def GitClone(build_id, repo_id, session):
         repo.set_busy()
         session.commit()
 
-        await build.logtitle("Clone Respository")
         logger.info("cloning repository '%s' into '%s'", repo.url, str(repo.src_path))
         await build.log("I: cloning repository '{}'\n".format(repo.url))
 
