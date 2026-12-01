@@ -5,7 +5,7 @@
  * Actions: Details · Merge Duplicate · Edit URL · Delete · Check for new builds ·
  *          Trigger build · Re-clone
  */
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   fetchRepos,
@@ -15,6 +15,8 @@ import ConfirmModal from '../build/ConfirmModal';
 import TriggerBuildModal from './TriggerBuildModal';
 import ContextMenu from '../common/ContextMenu';
 import Pagination from '../common/Pagination';
+import useDebounce from '../../lib/useDebounce';
+import useSerialLoad from '../../lib/useSerialLoad';
 import { rules, fieldClass, fieldError } from '../../lib/validate';
 import { apiUrl } from '../../lib/base';
 import { gitWebUrl } from '../../lib/gitUrl';
@@ -79,16 +81,18 @@ function MergeModal({ repo, onClose }) {
   const [matches, setMatches]         = useState([]);
   const [error, setError]             = useState('');
   const [saving, setSaving]           = useState(false);
+  const qUrl = useDebounce(originalUrl);
 
-  // Search as user types
-  useEffect(() => {
-    if (!originalUrl.trim()) { setMatches([]); return; }
-    const params = new URLSearchParams({ filter_url: originalUrl, page: 1, page_size: 25 });
-    fetch(apiUrl(`/api2/repositories?${params}`), { credentials: 'same-origin' })
+  // Search when the user stops typing
+  const search = useSerialLoad(() => {
+    if (!qUrl.trim()) { setMatches([]); return; }
+    const params = new URLSearchParams({ filter_url: qUrl, page: 1, page_size: 25 });
+    return fetch(apiUrl(`/api2/repositories?${params}`), { credentials: 'same-origin' })
       .then(r => r.json())
       .then(d => setMatches((d.results ?? []).filter(r => r.url !== repo.url)))
       .catch(() => {});
-  }, [originalUrl]);
+  });
+  useEffect(() => { search(); }, [qUrl]);
 
   async function save() {
     const original = matches.find(r => r.url === originalUrl);
@@ -149,30 +153,32 @@ export default function RepoListPage() {
 
   const [filterName, setFilterName] = useState('');
   const [filterUrl, setFilterUrl]   = useState('');
+  const qName = useDebounce(filterName);
+  const qUrl  = useDebounce(filterUrl);
 
   // modal: { type: 'edit'|'delete'|'reclone'|'merge'|'trigger', repo }
   const [modal, setModal] = useState(null);
   const [ctxMenu, setCtxMenu] = useState(null);
 
-  const load = useCallback(async (pg = page) => {
+  const load = useSerialLoad(async (pg = page) => {
     setError('');
     try {
-      const data = await fetchRepos({ q: filterName, filter_url: filterUrl, page: pg, page_size: PAGE_SIZE });
+      const data = await fetchRepos({ q: qName, filter_url: qUrl, page: pg, page_size: PAGE_SIZE });
       setRepos(data.results ?? []);
       setTotal(data.total_result_count ?? 0);
     } catch (e) { setError(e.message); setTotal(-1); }
-  }, [page, filterName, filterUrl]);
+  });
 
   useEffect(() => { load(page); }, [page]);
 
-  const prevRef = useRef({ filterName, filterUrl });
+  const prevRef = useRef({ qName, qUrl });
   useEffect(() => {
     const p = prevRef.current;
-    if (p.filterName !== filterName || p.filterUrl !== filterUrl) {
-      prevRef.current = { filterName, filterUrl };
-      setPage(1); load(1);
+    if (p.qName !== qName || p.qUrl !== qUrl) {
+      prevRef.current = { qName, qUrl };
+      if (page === 1) load(1); else setPage(1);
     }
-  }, [filterName, filterUrl]);
+  }, [qName, qUrl]);
 
   function closeModal(reload) { setModal(null); if (reload) load(page); }
 

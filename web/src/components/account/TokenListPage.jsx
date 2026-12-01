@@ -7,13 +7,15 @@
  * Header:  + Create button  →  opens CreateTokenModal which reveals the
  *           generated token (shown once, cannot be retrieved later).
  */
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { rules } from '../../lib/validate';
 import { NavLink } from 'react-router-dom';
 import { fetchTokens, createToken, deleteToken } from '../../api/admin';
 import ConfirmModal from '../build/ConfirmModal';
 import ContextMenu from '../common/ContextMenu';
 import Pagination from '../common/Pagination';
+import useDebounce from '../../lib/useDebounce';
+import useSerialLoad from '../../lib/useSerialLoad';
 
 const PRIMARY  = '#571845';
 const TH       = { backgroundColor: PRIMARY, color: 'white' };
@@ -114,30 +116,31 @@ export default function TokenListPage() {
   const [error,  setError]  = useState('');
   const [page,   setPage]   = useState(1);
   const [filter, setFilter] = useState('');
+  const qFilter = useDebounce(filter);
   const [modal,  setModal]  = useState(null); // { type: 'create' | 'delete', token? }
   const [ctxMenu, setCtxMenu] = useState(null);
 
-  const load = useCallback(async (pg = page) => {
+  const load = useSerialLoad(async (pg = page) => {
     setError('');
     try {
-      const data = await fetchTokens({ description: filter, page: pg, page_size: PAGE_SIZE });
+      const data = await fetchTokens({ description: qFilter, page: pg, page_size: PAGE_SIZE });
       setTokens(data.results ?? []);
       setTotal(data.total_result_count ?? 0);
     } catch (e) {
       setError(e.message);
       setTotal(-1);
     }
-  }, [page, filter]);
+  });
 
   useEffect(() => { load(page); }, [page]);
 
-  const prevFilter = useRef(filter);
+  const prevFilter = useRef(qFilter);
   useEffect(() => {
-    if (prevFilter.current !== filter) {
-      prevFilter.current = filter;
-      setPage(1); load(1);
+    if (prevFilter.current !== qFilter) {
+      prevFilter.current = qFilter;
+      if (page === 1) load(1); else setPage(1);
     }
-  }, [filter]);
+  }, [qFilter]);
 
   function closeModal(reload) { setModal(null); if (reload) load(page); }
 

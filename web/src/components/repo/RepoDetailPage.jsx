@@ -5,7 +5,7 @@
  * Route: /repo/:id/*
  * Tabs:  Dependent Projects | Dependent Builds
  */
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate, NavLink, Routes, Route, Navigate } from 'react-router-dom';
 import {
   fetchRepo, fetchRepoDependents,
@@ -15,6 +15,8 @@ import BuildTable from '../build/BuildTable';
 import ConfirmModal from '../build/ConfirmModal';
 import TriggerBuildModal from './TriggerBuildModal';
 import Pagination from '../common/Pagination';
+import useDebounce from '../../lib/useDebounce';
+import useSerialLoad from '../../lib/useSerialLoad';
 import { rules, fieldClass, fieldError } from '../../lib/validate';
 import { apiUrl } from '../../lib/base';
 import { gitWebUrl } from '../../lib/gitUrl';
@@ -80,15 +82,17 @@ function MergeModal({ repo, onClose }) {
   const [matches, setMatches]         = useState([]);
   const [error, setError]             = useState('');
   const [saving, setSaving]           = useState(false);
+  const qUrl = useDebounce(originalUrl);
 
-  useEffect(() => {
-    if (!originalUrl.trim()) { setMatches([]); return; }
-    const params = new URLSearchParams({ filter_url: originalUrl, page: 1, page_size: 25 });
-    fetch(apiUrl(`/api2/repositories?${params}`), { credentials: 'same-origin' })
+  const search = useSerialLoad(() => {
+    if (!qUrl.trim()) { setMatches([]); return; }
+    const params = new URLSearchParams({ filter_url: qUrl, page: 1, page_size: 25 });
+    return fetch(apiUrl(`/api2/repositories?${params}`), { credentials: 'same-origin' })
       .then(r => r.json())
       .then(d => setMatches((d.results ?? []).filter(r => r.url !== repo.url)))
       .catch(() => {});
-  }, [originalUrl]);
+  });
+  useEffect(() => { search(); }, [qUrl]);
 
   async function save() {
     const original = matches.find(r => r.url === originalUrl);
@@ -146,25 +150,26 @@ function DependentsTab({ repoId }) {
   const [error, setError]   = useState('');
   const [page, setPage]     = useState(1);
   const [filter, setFilter] = useState('');
+  const qFilter = useDebounce(filter);
 
-  const load = useCallback(async (pg = page) => {
+  const load = useSerialLoad(async (pg = page) => {
     setError('');
     try {
-      const data = await fetchRepoDependents(repoId, { q: filter, page: pg, page_size: PAGE_SIZE });
+      const data = await fetchRepoDependents(repoId, { q: qFilter, page: pg, page_size: PAGE_SIZE });
       setItems(data.results ?? []);
       setTotal(data.total_result_count ?? 0);
     } catch (e) { setError(e.message); setTotal(-1); }
-  }, [repoId, page, filter]);
+  });
 
   useEffect(() => { load(page); }, [page]);
 
-  const prevFilter = useRef(filter);
+  const prevFilter = useRef(qFilter);
   useEffect(() => {
-    if (prevFilter.current !== filter) {
-      prevFilter.current = filter;
-      setPage(1); load(1);
+    if (prevFilter.current !== qFilter) {
+      prevFilter.current = qFilter;
+      if (page === 1) load(1); else setPage(1);
     }
-  }, [filter]);
+  }, [qFilter]);
 
   function depLink(dep) {
     return dep.is_mirror

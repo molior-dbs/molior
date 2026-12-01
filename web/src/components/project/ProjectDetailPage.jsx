@@ -8,7 +8,7 @@
  *   /project/:name/permissions  → PermissionsTab
  *   /project/:name/tokens       → TokensTab
  */
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate, useLocation, NavLink } from 'react-router-dom';
 import { rules, fieldClass, fieldError } from '../../lib/validate';
 import { apiUrl } from '../../lib/base';
@@ -38,6 +38,8 @@ import CopyProjectVersionForm from './CopyProjectVersionForm';
 import ConfirmModal from '../build/ConfirmModal';
 import ContextMenu from '../common/ContextMenu';
 import Pagination from '../common/Pagination';
+import useDebounce from '../../lib/useDebounce';
+import useSerialLoad from '../../lib/useSerialLoad';
 
 const PRIMARY  = '#571845';
 const TH       = { backgroundColor: PRIMARY, color: 'white' };
@@ -122,27 +124,28 @@ function VersionsTab({ name, project }) {
   const [error,       setError]       = useState('');
   const [page,        setPage]        = useState(1);
   const [filterName,  setFilterName]  = useState('');
+  const qName = useDebounce(filterName);
   const [modal,       setModal]       = useState(null);
   const [ctxMenu,     setCtxMenu]     = useState(null);
 
-  const load = useCallback(async (pg = page) => {
+  const load = useSerialLoad(async (pg = page) => {
     setError('');
     try {
-      const data = await fetchProjectVersions(name, { q: filterName, page: pg, page_size: PAGE_SIZE });
+      const data = await fetchProjectVersions(name, { q: qName, page: pg, page_size: PAGE_SIZE });
       setVersions(data.results ?? []);
       setTotal(data.total_result_count ?? 0);
     } catch (e) { setError(e.message); setTotal(-1); }
-  }, [name, page, filterName]);
+  });
 
   useEffect(() => { load(page); }, [page]);
 
-  const prevFilterRef = useRef(filterName);
+  const prevFilterRef = useRef(qName);
   useEffect(() => {
-    if (prevFilterRef.current !== filterName) {
-      prevFilterRef.current = filterName;
-      setPage(1); load(1);
+    if (prevFilterRef.current !== qName) {
+      prevFilterRef.current = qName;
+      if (page === 1) load(1); else setPage(1);
     }
-  }, [filterName]);
+  }, [qName]);
 
   function closeModal(reload) { setModal(null); if (reload) load(page); }
 
@@ -388,14 +391,16 @@ function PermissionModal({ name, permission, onClose }) {
   const [candidates,  setCandidates]  = useState([]);
   const [busy,        setBusy]        = useState(false);
   const [error,       setError]       = useState('');
+  const qUsername = useDebounce(username);
 
   // autocomplete candidates (add only)
-  useEffect(() => {
+  const search = useSerialLoad(() => {
     if (isEdit) return;
-    fetchPermissionCandidates(name, username)
+    return fetchPermissionCandidates(name, qUsername)
       .then(data => setCandidates(data.results ?? []))
       .catch(() => {});
-  }, [username, isEdit, name]);
+  });
+  useEffect(() => { search(); }, [qUsername, isEdit, name]);
 
   const usernameError = isEdit ? '' : rules.required(username, 2, 'Username');
 
@@ -479,27 +484,29 @@ function PermissionsTab({ name }) {
   const [page,       setPage]       = useState(1);
   const [filterName, setFilterName] = useState('');
   const [filterRole, setFilterRole] = useState('');
+  const qName = useDebounce(filterName);
+  const qRole = useDebounce(filterRole);
   const [modal,      setModal]      = useState(null);
 
-  const load = useCallback(async (pg = page) => {
+  const load = useSerialLoad(async (pg = page) => {
     setError('');
     try {
-      const data = await fetchProjectPermissions(name, { q: filterName, role: filterRole, page: pg, page_size: PAGE_SIZE });
+      const data = await fetchProjectPermissions(name, { q: qName, role: qRole, page: pg, page_size: PAGE_SIZE });
       setItems(data.results ?? []);
       setTotal(data.total_result_count ?? 0);
     } catch (e) { setError(e.message); setTotal(-1); }
-  }, [name, page, filterName, filterRole]);
+  });
 
   useEffect(() => { load(page); }, [page]);
 
-  const prevRef = useRef({ filterName, filterRole });
+  const prevRef = useRef({ qName, qRole });
   useEffect(() => {
     const p = prevRef.current;
-    if (p.filterName !== filterName || p.filterRole !== filterRole) {
-      prevRef.current = { filterName, filterRole };
-      setPage(1); load(1);
+    if (p.qName !== qName || p.qRole !== qRole) {
+      prevRef.current = { qName, qRole };
+      if (page === 1) load(1); else setPage(1);
     }
-  }, [filterName, filterRole]);
+  }, [qName, qRole]);
 
   function closeModal(reload) { setModal(null); if (reload) load(page); }
 
@@ -594,16 +601,18 @@ function ProjectTokenModal({ name, onClose }) {
   const [suggestions, setSuggestions] = useState([]);      // existing token autocomplete
   const [busy,        setBusy]        = useState(false);
   const [error,       setError]       = useState('');
+  const qDescription = useDebounce(description);
 
   // fetch user tokens for autocomplete (existing flow)
-  useEffect(() => {
-    if (tokenType !== 'existing' || description.length < 1) { setSuggestions([]); return; }
-    fetch(apiUrl(`/api2/tokens?description=${encodeURIComponent(description)}&page_size=10`),
-          { credentials: 'same-origin' })
+  const search = useSerialLoad(() => {
+    if (tokenType !== 'existing' || qDescription.length < 1) { setSuggestions([]); return; }
+    return fetch(apiUrl(`/api2/tokens?description=${encodeURIComponent(qDescription)}&page_size=10`),
+                 { credentials: 'same-origin' })
       .then(r => r.ok ? r.json() : { results: [] })
       .then(d => setSuggestions(d.results ?? []))
       .catch(() => {});
-  }, [description, tokenType]);
+  });
+  useEffect(() => { search(); }, [qDescription, tokenType]);
 
   const descError = rules.required(description, 2, 'Description');
 
@@ -726,26 +735,27 @@ function TokensTab({ name }) {
   const [error,  setError]  = useState('');
   const [page,   setPage]   = useState(1);
   const [filter, setFilter] = useState('');
+  const qFilter = useDebounce(filter);
   const [modal,  setModal]  = useState(null);
 
-  const load = useCallback(async (pg = page) => {
+  const load = useSerialLoad(async (pg = page) => {
     setError('');
     try {
-      const data = await fetchProjectTokens(name, { q: filter, page: pg, page_size: PAGE_SIZE });
+      const data = await fetchProjectTokens(name, { q: qFilter, page: pg, page_size: PAGE_SIZE });
       setItems(data.results ?? []);
       setTotal(data.total_result_count ?? 0);
     } catch (e) { setError(e.message); setTotal(-1); }
-  }, [name, page, filter]);
+  });
 
   useEffect(() => { load(page); }, [page]);
 
-  const prevFilter = useRef(filter);
+  const prevFilter = useRef(qFilter);
   useEffect(() => {
-    if (prevFilter.current !== filter) {
-      prevFilter.current = filter;
-      setPage(1); load(1);
+    if (prevFilter.current !== qFilter) {
+      prevFilter.current = qFilter;
+      if (page === 1) load(1); else setPage(1);
     }
-  }, [filter]);
+  }, [qFilter]);
 
   function closeModal(reload) { setModal(null); if (reload) load(page); }
 

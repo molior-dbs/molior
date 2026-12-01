@@ -5,7 +5,7 @@
  * Route: /project/:name/:version/*
  * Tabs:  Info | Builds | Source Repositories | APT Sources | Dependents
  */
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate, NavLink, Routes, Route, Navigate } from 'react-router-dom';
 import BuildTable from '../build/BuildTable';
 import ConfirmModal from '../build/ConfirmModal';
@@ -13,6 +13,8 @@ import TriggerBuildModal from '../repo/TriggerBuildModal';
 import { useAuth } from '../../context/AuthContext';
 import ContextMenu from '../common/ContextMenu';
 import Pagination from '../common/Pagination';
+import useDebounce from '../../lib/useDebounce';
+import useSerialLoad from '../../lib/useSerialLoad';
 import ProjectVersionForm from '../project/ProjectVersionForm';
 import CopyProjectVersionForm from '../project/CopyProjectVersionForm';
 import { rules, fieldClass, fieldError } from '../../lib/validate';
@@ -381,13 +383,15 @@ function AddDependencyModal({ pv, onClose }) {
   const [useCi, setUseCi]       = useState(false);
   const [busy, setBusy]         = useState(false);
   const [error, setError]       = useState('');
+  const qQuery = useDebounce(query);
 
-  useEffect(() => {
+  const search = useSerialLoad(() => {
     if (!pv) return;
-    fetchDependencyCandidates(pv.project_name, pv.name, query)
+    return fetchDependencyCandidates(pv.project_name, pv.name, qQuery)
       .then(data => setOptions(data.results ?? []))
       .catch(() => setOptions([]));
-  }, [query, pv]);
+  });
+  useEffect(() => { search(); }, [qQuery, pv]);
 
   async function handleSave() {
     if (!selected) return;
@@ -460,16 +464,18 @@ function RepoFormModal({ pv, repo, onClose }) {
   const [error, setError]         = useState('');
 
   const urlError = isEdit ? '' : rules.gitUrl(url);
+  const qUrl = useDebounce(url);
 
   // autocomplete: search existing repos by URL fragment
-  useEffect(() => {
-    if (isEdit || !url || url.length < 4) { setUrlHints([]); return; }
-    fetch(apiUrl(`/api/repositories?url=${encodeURIComponent(url)}&projectversion_id=${pv?.id ?? ''}&page_size=10`),
-          { credentials: 'same-origin' })
+  const searchUrl = useSerialLoad(() => {
+    if (isEdit || !qUrl || qUrl.length < 4) { setUrlHints([]); return; }
+    return fetch(apiUrl(`/api/repositories?url=${encodeURIComponent(qUrl)}&projectversion_id=${pv?.id ?? ''}&page_size=10`),
+                 { credentials: 'same-origin' })
       .then(r => r.ok ? r.json() : { results: [] })
       .then(d => setUrlHints((d.results ?? []).map(r => r.url)))
       .catch(() => {});
-  }, [url, isEdit, pv]);
+  });
+  useEffect(() => { searchUrl(); }, [qUrl, isEdit, pv]);
 
   function toggleArch(arch) {
     setArchs(prev => prev.includes(arch) ? prev.filter(a => a !== arch) : [...prev, arch]);
@@ -631,24 +637,25 @@ function InfoTab({ pv }) {
   const [error, setError]   = useState('');
   const [page, setPage]     = useState(1);
   const [filter, setFilter] = useState('');
+  const qFilter = useDebounce(filter);
   const [modal, setModal]   = useState(null);
 
-  const load = useCallback(async (pg = page) => {
+  const load = useSerialLoad(async (pg = page) => {
     if (!pv) return;
     setError('');
     try {
-      const data = await fetchDependencies(pv.project_name, pv.name, filter, pg, PAGE_SIZE);
+      const data = await fetchDependencies(pv.project_name, pv.name, qFilter, pg, PAGE_SIZE);
       setItems(data.results ?? []);
       setTotal(data.total_result_count ?? 0);
     } catch (e) { setError(e.message); setTotal(-1); }
-  }, [pv, page, filter]);
+  });
 
   useEffect(() => { load(page); }, [page, pv]);
 
-  const prevFilter = useRef(filter);
+  const prevFilter = useRef(qFilter);
   useEffect(() => {
-    if (prevFilter.current !== filter) { prevFilter.current = filter; setPage(1); load(1); }
-  }, [filter]);
+    if (prevFilter.current !== qFilter) { prevFilter.current = qFilter; if (page === 1) load(1); else setPage(1); }
+  }, [qFilter]);
 
   function closeModal(reload) { setModal(null); if (reload) load(page); }
 
@@ -766,25 +773,26 @@ function ReposTab({ pv }) {
   const [error, setError]   = useState('');
   const [page, setPage]     = useState(1);
   const [filter, setFilter] = useState('');
+  const qFilter = useDebounce(filter);
   const [modal, setModal]   = useState(null);
   const [ctxMenu, setCtxMenu] = useState(null);
 
-  const load = useCallback(async (pg = page) => {
+  const load = useSerialLoad(async (pg = page) => {
     if (!pv) return;
     setError('');
     try {
-      const data = await fetchRepositories(pv.project_name, pv.name, filter, pg, PAGE_SIZE);
+      const data = await fetchRepositories(pv.project_name, pv.name, qFilter, pg, PAGE_SIZE);
       setItems(data.results ?? []);
       setTotal(data.total_result_count ?? 0);
     } catch (e) { setError(e.message); setTotal(-1); }
-  }, [pv, page, filter]);
+  });
 
   useEffect(() => { load(page); }, [page, pv]);
 
-  const prevFilter = useRef(filter);
+  const prevFilter = useRef(qFilter);
   useEffect(() => {
-    if (prevFilter.current !== filter) { prevFilter.current = filter; setPage(1); load(1); }
-  }, [filter]);
+    if (prevFilter.current !== qFilter) { prevFilter.current = qFilter; if (page === 1) load(1); else setPage(1); }
+  }, [qFilter]);
 
   function closeModal(reload) { setModal(null); if (reload) load(page); }
 
@@ -1023,23 +1031,24 @@ function DependentsTab({ pv }) {
   const [error, setError]   = useState('');
   const [page, setPage]     = useState(1);
   const [filter, setFilter] = useState('');
+  const qFilter = useDebounce(filter);
 
-  const load = useCallback(async (pg = page) => {
+  const load = useSerialLoad(async (pg = page) => {
     if (!pv) return;
     setError('');
     try {
-      const data = await fetchDependents(pv.project_name, pv.name, filter, pg, PAGE_SIZE);
+      const data = await fetchDependents(pv.project_name, pv.name, qFilter, pg, PAGE_SIZE);
       setItems(data.results ?? []);
       setTotal(data.total_result_count ?? 0);
     } catch (e) { setError(e.message); setTotal(-1); }
-  }, [pv, page, filter]);
+  });
 
   useEffect(() => { load(page); }, [page, pv]);
 
-  const prevFilter = useRef(filter);
+  const prevFilter = useRef(qFilter);
   useEffect(() => {
-    if (prevFilter.current !== filter) { prevFilter.current = filter; setPage(1); load(1); }
-  }, [filter]);
+    if (prevFilter.current !== qFilter) { prevFilter.current = qFilter; if (page === 1) load(1); else setPage(1); }
+  }, [qFilter]);
 
   function depLink(dep) {
     return dep.is_mirror ? `/mirror/${dep.project_name}/${dep.name}` : `/project/${dep.project_name}/${dep.name}`;

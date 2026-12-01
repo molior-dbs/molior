@@ -5,13 +5,15 @@
  * Actions: Details · Edit · Delete
  * Header:  ⊕ Create button
  */
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { fetchProjects, deleteProject } from '../../api/projects';
 import ProjectForm from './ProjectForm';
 import ConfirmModal from '../build/ConfirmModal';
 import ContextMenu from '../common/ContextMenu';
 import Pagination from '../common/Pagination';
+import useDebounce from '../../lib/useDebounce';
+import useSerialLoad from '../../lib/useSerialLoad';
 
 const PRIMARY  = '#571845';
 const TH       = { backgroundColor: PRIMARY, color: 'white' };
@@ -25,29 +27,30 @@ export default function ProjectListPage() {
   const [error, setError]       = useState('');
   const [page, setPage]         = useState(1);
   const [filterName, setFilterName] = useState('');
+  const qName = useDebounce(filterName);
 
   // modal: { type: 'create' | 'edit' | 'delete', project? }
   const [modal, setModal] = useState(null);
   const [ctxMenu, setCtxMenu] = useState(null);
 
-  const load = useCallback(async (pg = page) => {
+  const load = useSerialLoad(async (pg = page) => {
     setError('');
     try {
-      const data = await fetchProjects({ q: filterName, page: pg, page_size: PAGE_SIZE });
+      const data = await fetchProjects({ q: qName, page: pg, page_size: PAGE_SIZE });
       setProjects(data.results ?? []);
       setTotal(data.total_result_count ?? 0);
     } catch (e) { setError(e.message); setTotal(-1); }
-  }, [page, filterName]);
+  });
 
   useEffect(() => { load(page); }, [page]);
 
-  const prevFilterRef = useRef(filterName);
+  const prevFilterRef = useRef(qName);
   useEffect(() => {
-    if (prevFilterRef.current !== filterName) {
-      prevFilterRef.current = filterName;
-      setPage(1); load(1);
+    if (prevFilterRef.current !== qName) {
+      prevFilterRef.current = qName;
+      if (page === 1) load(1); else setPage(1);
     }
-  }, [filterName]);
+  }, [qName]);
 
   function closeModal(reload) { setModal(null); if (reload) load(page); }
 

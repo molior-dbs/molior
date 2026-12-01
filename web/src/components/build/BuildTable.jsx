@@ -15,12 +15,14 @@
  *   projectversion  — { project_name, name }  scopes to a project version
  *   repository      — { id }                  scopes to a source repository
  */
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { fetchBuilds, deleteBuild, abortBuild, rebuildBuild, buildLatest } from '../../api/builds';
 import ContextMenu from '../common/ContextMenu';
 import Pagination from '../common/Pagination';
 import { wsUrl } from '../../lib/base';
+import useDebounce from '../../lib/useDebounce';
+import useSerialLoad from '../../lib/useSerialLoad';
 import {
   buildIcon, buildTypeIcon, buildTypeLabel, buildLabel,
   rowBackground, formatDuration, formatStartTime,
@@ -52,6 +54,10 @@ export default function BuildTable({ projectversion, repository }) {
   const [searchProject, setSearchProject] = useState('');
   const [maintainer, setMaintainer]     = useState('');
   const [commit, setCommit]             = useState('');
+  const qSearch        = useDebounce(search);
+  const qSearchProject = useDebounce(searchProject);
+  const qMaintainer    = useDebounce(maintainer);
+  const qCommit        = useDebounce(commit);
   const [selectedStates, setSelectedStates] = useState([]);
   const [stateMenuOpen, setStateMenuOpen]   = useState(false);
 
@@ -64,7 +70,7 @@ export default function BuildTable({ projectversion, repository }) {
   const [ctxMenu, setCtxMenu] = useState(null); // { x, y, build }
 
   // ── Load data ─────────────────────────────────────────────────────────────
-  const load = useCallback(async (pg = page) => {
+  const load = useSerialLoad(async (pg = page) => {
     setError('');
     try {
       const expandedStates = selectedStates.flatMap(expandBuildStateGroup);
@@ -72,9 +78,9 @@ export default function BuildTable({ projectversion, repository }) {
         page: pg,
         page_size: pageSize,
         buildstate: [...new Set(expandedStates)],
-        search, maintainer, commit,
+        search: qSearch, maintainer: qMaintainer, commit: qCommit,
       };
-      if (!projectversion) params.search_project = searchProject;
+      if (!projectversion) params.search_project = qSearchProject;
       if (projectversion)  params.project = `${projectversion.project_name}/${projectversion.name}`;
       if (repository)      params.sourcerepository_id = repository.id;
 
@@ -85,23 +91,22 @@ export default function BuildTable({ projectversion, repository }) {
       setError(e.message);
       setTotal(-1);
     }
-  }, [page, pageSize, search, searchProject, maintainer, commit, selectedStates, projectversion, repository]);
+  });
 
   useEffect(() => { load(page); }, [page]);
 
   // Re-load from page 1 whenever any filter changes (reset page)
-  const prevFiltersRef = useRef({ search, searchProject, maintainer, commit, selectedStates });
+  const prevFiltersRef = useRef({ qSearch, qSearchProject, qMaintainer, qCommit, selectedStates });
   useEffect(() => {
     const prev = prevFiltersRef.current;
-    const changed = prev.search !== search || prev.searchProject !== searchProject ||
-      prev.maintainer !== maintainer || prev.commit !== commit ||
+    const changed = prev.qSearch !== qSearch || prev.qSearchProject !== qSearchProject ||
+      prev.qMaintainer !== qMaintainer || prev.qCommit !== qCommit ||
       JSON.stringify(prev.selectedStates) !== JSON.stringify(selectedStates);
     if (changed) {
-      prevFiltersRef.current = { search, searchProject, maintainer, commit, selectedStates };
-      setPage(1);
-      load(1);
+      prevFiltersRef.current = { qSearch, qSearchProject, qMaintainer, qCommit, selectedStates };
+      if (page === 1) load(1); else setPage(1); // a page change loads page 1
     }
-  }, [search, searchProject, maintainer, commit, selectedStates]);
+  }, [qSearch, qSearchProject, qMaintainer, qCommit, selectedStates]);
 
   // ── WebSocket live updates ─────────────────────────────────────────────────
   useEffect(() => {

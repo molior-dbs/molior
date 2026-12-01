@@ -7,7 +7,7 @@
  * Actions: Details · Edit · Copy · Update · Rebuild Build Environments · Delete (MirrorMenuItems, as on the mirror page)
  * Header:  + Create button
  */
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { fetchMirrors, deleteMirror, updateMirror, rebuildBuildEnvironments } from '../../api/mirrors';
 import { useAuth } from '../../context/AuthContext';
@@ -17,6 +17,8 @@ import ConfirmModal from '../build/ConfirmModal';
 import ContextMenu from '../common/ContextMenu';
 import debianLogo from '../../assets/debian.svg';
 import Pagination from '../common/Pagination';
+import useDebounce from '../../lib/useDebounce';
+import useSerialLoad from '../../lib/useSerialLoad';
 import { mirrorIcon } from '../../lib/stateIcons';
 
 const PRIMARY = '#571845';
@@ -33,6 +35,8 @@ export default function MirrorListPage() {
 
   const [filterName, setFilterName]       = useState('');
   const [filterBase, setFilterBase]       = useState('');
+  const qName = useDebounce(filterName);
+  const qBase = useDebounce(filterBase);
 
   const { currentUser } = useAuth();
   const isAdmin = !!currentUser?.is_admin;
@@ -42,25 +46,25 @@ export default function MirrorListPage() {
   const [ctxMenu, setCtxMenu] = useState(null);
   const [actionError, setActionError] = useState('');
 
-  const load = useCallback(async (pg = page) => {
+  const load = useSerialLoad(async (pg = page) => {
     setError('');
     try {
-      const data = await fetchMirrors({ q: filterName, q_basemirror: filterBase, page: pg, page_size: PAGE_SIZE });
+      const data = await fetchMirrors({ q: qName, q_basemirror: qBase, page: pg, page_size: PAGE_SIZE });
       setMirrors(data.results ?? []);
       setTotal(data.total_result_count ?? 0);
     } catch (e) { setError(e.message); setTotal(-1); }
-  }, [page, filterName, filterBase]);
+  });
 
   useEffect(() => { load(page); }, [page]);
 
-  const prevRef = useRef({ filterName, filterBase });
+  const prevRef = useRef({ qName, qBase });
   useEffect(() => {
     const p = prevRef.current;
-    if (p.filterName !== filterName || p.filterBase !== filterBase) {
-      prevRef.current = { filterName, filterBase };
-      setPage(1); load(1);
+    if (p.qName !== qName || p.qBase !== qBase) {
+      prevRef.current = { qName, qBase };
+      if (page === 1) load(1); else setPage(1);
     }
-  }, [filterName, filterBase]);
+  }, [qName, qBase]);
 
   function closeModal(reload) { setModal(null); if (reload) load(page); }
 

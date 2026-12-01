@@ -5,7 +5,7 @@
  * Route: /mirror/:name/:version/*
  * Tabs:  Info (mirror details + dependents table) | APT Sources
  */
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate, NavLink, Routes, Route, Navigate } from 'react-router-dom';
 import { fetchMirror, fetchMirrorDependents, fetchMirrorAptSources, deleteMirror, updateMirror, rebuildBuildEnvironments } from '../../api/mirrors';
 import MirrorMenuItems from './MirrorMenuItems';
@@ -13,6 +13,8 @@ import { useAuth } from '../../context/AuthContext';
 import MirrorForm from './MirrorForm';
 import ConfirmModal from '../build/ConfirmModal';
 import Pagination from '../common/Pagination';
+import useDebounce from '../../lib/useDebounce';
+import useSerialLoad from '../../lib/useSerialLoad';
 import debianLogo from '../../assets/debian.svg';
 import { mirrorIcon } from '../../lib/stateIcons';
 
@@ -193,25 +195,26 @@ function InfoTab({ mirror, name, version }) {
   const [error, setError]   = useState('');
   const [page, setPage]     = useState(1);
   const [filter, setFilter] = useState('');
+  const qFilter = useDebounce(filter);
 
-  const load = useCallback(async (pg = page) => {
+  const load = useSerialLoad(async (pg = page) => {
     setError('');
     try {
-      const data = await fetchMirrorDependents(name, version, filter, pg, PAGE_SIZE);
+      const data = await fetchMirrorDependents(name, version, qFilter, pg, PAGE_SIZE);
       setItems(data.results ?? []);
       setTotal(data.total_result_count ?? 0);
     } catch (e) { setError(e.message); setTotal(-1); }
-  }, [name, version, page, filter]);
+  });
 
   useEffect(() => { load(page); }, [page, mirror]); // mirror in deps: re-fire when parent data arrives (issue #2)
 
-  const prevFilter = useRef(filter);
+  const prevFilter = useRef(qFilter);
   useEffect(() => {
-    if (prevFilter.current !== filter) {
-      prevFilter.current = filter;
-      setPage(1); load(1);
+    if (prevFilter.current !== qFilter) {
+      prevFilter.current = qFilter;
+      if (page === 1) load(1); else setPage(1);
     }
-  }, [filter]);
+  }, [qFilter]);
 
   function depLink(dep) {
     return dep.is_mirror
