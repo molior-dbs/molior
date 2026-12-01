@@ -3,7 +3,7 @@
  * Used for both Create and Edit. Also used (with copyFrom) for Copy.
  *
  * The Angular form used a 4-step MatStepper; here we use Bootstrap nav-tabs.
- * Steps: Mirror Info → Mirror Source → Mirror Keys → Advanced Options
+ * Steps: Mirror Info → Mirror Source → Mirror Keys → Advanced Options → Rolling
  */
 import React, { useState, useEffect } from 'react';
 import { fetchMirrors, createMirror, editMirror } from '../../api/mirrors';
@@ -22,6 +22,8 @@ const EMPTY = {
   mirrorkeytype: '1', mirrorkeyurl: '', mirrorkeyids: '', mirrorkeyserver: 'hkp://keyserver.ubuntu.com:80',
   // step 3
   mirrorfilter: '', mirrorfilterwithdeps: false,
+  // step 4
+  rolling: false, autoupdate: false,
 };
 
 function mirrorToForm(m, isCopy = false) {
@@ -43,10 +45,12 @@ function mirrorToForm(m, isCopy = false) {
     mirrorkeyserver: m.mirrorkeyserver || 'hkp://keyserver.ubuntu.com:80',
     mirrorfilter: m.mirrorfilter || '',
     mirrorfilterwithdeps: !!m.mirrorfilterwithdeps,
+    rolling: !m.is_locked,
+    autoupdate: !!m.autoupdate,
   };
 }
 
-const TABS = ['Mirror Info', 'Mirror Source', 'Mirror Keys', 'Advanced Options'];
+const TABS = ['Mirror Info', 'Mirror Source', 'Mirror Keys', 'Filtering', 'Rolling'];
 
 export default function MirrorForm({ mirror, copyFrom, onClose }) {
   const isEdit = !!mirror && !copyFrom;
@@ -112,6 +116,8 @@ export default function MirrorForm({ mirror, copyFrom, onClose }) {
       mirrorkeyserver: form.mirrorkeytype === '2' ? form.mirrorkeyserver.trim() : '',
       mirrorfilter: form.mirrorfilter.trim(),
       mirrorfilterwithdeps: form.mirrorfilter.trim() !== '' && form.mirrorfilterwithdeps,
+      rolling: form.rolling,
+      autoupdate: form.rolling && form.autoupdate,
     };
   }
 
@@ -350,6 +356,40 @@ export default function MirrorForm({ mirror, copyFrom, onClose }) {
                     checked={form.mirrorfilterwithdeps} disabled={form.mirrorfilter.trim() === ''}
                     onChange={e => set('mirrorfilterwithdeps', e.target.checked)} />
                   <label className="form-check-label" htmlFor="mirrorfilterwithdeps">Include dependencies of the filtered packages</label>
+                </div>
+              </div>
+            )}
+
+            {/* ── Step 4: Rolling ── */}
+            {tab === 4 && (
+              <div>
+                <div className="form-check">
+                  <input className="form-check-input" type="checkbox" id="rolling"
+                    checked={form.rolling}
+                    disabled={source.is_locked && source.locked_dependents?.length > 0}
+                    onChange={e => setForm(f => ({ ...f, rolling: e.target.checked, autoupdate: e.target.checked && f.autoupdate }))} />
+                  <label className="form-check-label fw-semibold" htmlFor="rolling">Rolling mirror</label>
+                </div>
+                <small className="text-muted d-block ms-4 mb-3">
+                  The mirror is not locked and can be updated again. Without it the mirror is locked.
+                </small>
+                {source.is_locked && source.locked_dependents?.length > 0 && (
+                  <div className="alert alert-warning mb-3">
+                    <strong>Mirror is locked.</strong> The following dependent project(s) are also locked and must be unlocked first:
+                    <ul className="mb-0 mt-1">
+                      {source.locked_dependents?.map(d => (
+                        <li key={d.id}>
+                          {d.project_name}/{d.name}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                <div className="form-check">
+                  <input className="form-check-input" type="checkbox" id="autoupdate"
+                    checked={form.autoupdate} disabled={!form.rolling}
+                    onChange={e => set('autoupdate', e.target.checked)} />
+                  <label className="form-check-label" htmlFor="autoupdate">Update automatically</label>
                 </div>
               </div>
             )}

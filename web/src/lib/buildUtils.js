@@ -60,8 +60,9 @@ export function buildLabel(build) {
     case 'build':                 return { text: build.sourcename, bold: true };
     case 'source':                return { text: build.version, bold: true };
     case 'deb':                   return { text: build.buildvariant?.name, bold: false };
-    case 'mirror':                return { text: `${build.sourcename}/${build.version}`, bold: true,
-                                           suffix: build.architectures ? ` (${build.architectures.join(', ')})` : '' };
+    case 'mirror':
+      return { text: build.sourcename,
+              bold: true, suffix: build.architectures ? ` (${build.architectures.join(', ')})` : '' };
     case 'chroot':                return { text: build.architecture, bold: true };
     case 'cleanup':
     case 'copy_projectversion':

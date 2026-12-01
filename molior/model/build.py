@@ -40,7 +40,6 @@ class Build(Base):
     id = Column(Integer, primary_key=True)
     createdstamp = Column(DateTime(timezone=True), nullable=True, default="now()")
     startstamp = Column(DateTime(timezone=True), nullable=True)
-    buildendstamp = Column(DateTime(timezone=True), nullable=True)
     endstamp = Column(DateTime(timezone=True), nullable=True)
     buildstate = Column("buildstate", Enum(*BUILD_STATES, name="buildstate_enum"), default="new")
     buildtype = Column("buildtype", Enum(*BUILD_TYPES, name="buildtype_enum"), default="deb")
@@ -82,7 +81,6 @@ class Build(Base):
         self.log_state("needs build")
         self.buildstate = "needs_build"
         self.endstamp = None
-        self.buildendstamp = None
         await self.build_changed()
 
         if self.buildtype == "deb":
@@ -109,7 +107,6 @@ class Build(Base):
         self.log_state("failed")
         self.buildstate = "build_failed"
         now = get_local_tz().localize(datetime.now(), is_dst=None)
-        self.buildendstamp = now
         self.endstamp = now
         await self.build_changed()
 
@@ -125,7 +122,7 @@ class Build(Base):
         self.log_state("needs publish")
         self.buildstate = "needs_publish"
         now = get_local_tz().localize(datetime.now(), is_dst=None)
-        self.buildendstamp = now
+        self.endstamp = now
         await self.build_changed()
 
     async def set_publishing(self):
@@ -209,7 +206,10 @@ class Build(Base):
         if not is_failed:
             return False
 
-        if self.projectversion and not self.projectversion.project.is_basemirror:
+        if self.buildtype == "mirror":
+            # the mirror is locked when it is created (not rolling), a failed mirror build can be retried
+            is_locked = None
+        elif self.projectversion and not self.projectversion.project.is_basemirror:
             is_locked = self.projectversion.is_locked
         else:
             # project_id = None
@@ -246,7 +246,8 @@ class Build(Base):
             pv = self.projectversion
             if pv.project.is_mirror:
                 if self.buildtype == "mirror":
-                    data.update({"architectures": db2array(pv.mirror_architectures)})
+                    data.update({"architectures": db2array(pv.mirror_architectures),
+                                 "mirror_state": pv.mirror_state})
             elif self.buildtype == "deb" or self.buildtype == "chroot":
                 data.update({"architecture": self.architecture})
                 data.update({

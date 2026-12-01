@@ -120,7 +120,7 @@ spec:
 
         - name: molior-postgres
           image: {{ .Values.registry.host }}{{ with .Values.registry.port }}:{{ . }}{{ end }}/molior-postgres:{{ .Values.molior.version }}
-          imagePullPolicy: Never
+          imagePullPolicy: Always
           lifecycle:
             preStop:
               exec:

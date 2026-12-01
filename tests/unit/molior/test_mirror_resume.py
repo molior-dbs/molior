@@ -8,6 +8,8 @@ snapshots and the publish, and must not delete the mirror.
 """
 import asyncio
 
+from datetime import datetime, timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -77,6 +79,9 @@ class Query:
         self.result = result
 
     def join(self, *args):
+        return self
+
+    def order_by(self, *args):
         return self
 
     def filter(self, *args):
@@ -174,6 +179,58 @@ class FakeAptly:
         self.tasks.append({"ID": 20, "State": 1, "Name": "Publish snapshot: " + ", ".join(NAMES)})
         return 20
 
+    # not published, see RollingAptly
+    async def mirror_publish_sources(self, *args):
+        return None
+
+
+class RollingAptly(FakeAptly):
+    """a published (rolling) mirror: its snapshots are published, a new update switches the publish point"""
+
+    def __init__(self, published):
+        super().__init__(polls=1)
+        self.tasks = [t for t in self.tasks if t["ID"] not in (5, 7, 9)]
+        self.published = list(published)
+        self.snapshots = set(published)
+        self.calls = []
+
+    async def mirror_publish_sources(self, *args):
+        return [{"Component": component, "Name": name} for component, name in zip(COMPONENTS, self.published)]
+
+    async def mirror_snapshot_as(self, mirrorname, snapshot_name):
+        self.calls.append(("snapshot", mirrorname, snapshot_name))
+        self.snapshots.add(snapshot_name)
+        task_id = 40 + len(self.calls)
+        self.tasks.append({"ID": task_id, "State": 0, "Name": f"Create snapshot {snapshot_name}"})
+        return task_id
+
+    async def mirror_publish_switch(self, *args):
+        sources = args[5]
+        self.calls.append(("switch", [s["Name"] for s in sources]))
+        self.published = [s["Name"] for s in sources]
+        self.tasks.append({"ID": 20, "State": 1, "Name": "Update published snapshot repository"})
+        return 20
+
+    async def mirror_publish(self, *args):
+        raise AssertionError("a published mirror is switched, not published again")
+
+    async def DELETE(self, path):
+        name = path.split("/")[-1]
+        assert name not in self.published, f"published snapshot {name} deleted"
+        self.calls.append(("delete", name))
+        self.snapshots.discard(name)
+        return {"ID": 60}
+
+    async def snapshot_rename(self, name, new_name):
+        self.calls.append(("rename", name, new_name))
+        self.snapshots.discard(name)
+        self.snapshots.add(new_name)
+        self.published = [new_name if n == name else n for n in self.published]
+        return 61
+
+    async def wait_task(self, task_id):
+        return True
+
 
 def make_build_and_mirror(mirror_state):
     build = MagicMock()
@@ -214,6 +271,36 @@ def test_finalize_after_restart_waits_for_all_downloads_and_queued_snapshots():
     build.set_publish_failed.assert_not_called()
     build.set_successful.assert_awaited_once()
     assert mirror.mirror_state == "ready"
+
+
+def test_finalize_rolling_mirror_switches_the_publish():
+    """the second update of a published mirror: new snapshots, publish switch, the old ones deleted"""
+    aptly = RollingAptly(NAMES)
+    build, mirror = run_finalize(aptly, "updating", [1, 2, 3, 4])
+
+    assert aptly.calls[:4] == [("snapshot", name, f"{name}-tmp") for name in NAMES]
+    assert aptly.calls[4] == ("switch", [f"{name}-tmp" for name in NAMES])
+    assert aptly.calls[5:] == [c for name in NAMES for c in (("delete", name), ("rename", f"{name}-tmp", name))]
+    assert aptly.published == NAMES
+    assert aptly.snapshots == set(NAMES)
+    build.set_publish_failed.assert_not_called()
+    build.set_successful.assert_awaited_once()
+    assert mirror.mirror_state == "ready"
+    assert "I: switching the published mirror to the new snapshots\n" in build_log(build)
+
+
+def test_finalize_rolling_mirror_after_interrupted_switch():
+    """the tmp snapshots are published (rename not done): the new snapshots get the mirror names"""
+    aptly = RollingAptly([f"{name}-tmp" for name in NAMES])
+    aptly.snapshots |= {NAMES[0]}  # an old unpublished snapshot left
+    build, mirror = run_finalize(aptly, "updating", [1, 2, 3, 4])
+
+    assert aptly.calls[0] == ("delete", NAMES[0])
+    assert ("switch", NAMES) in aptly.calls
+    assert not [c for c in aptly.calls if c[0] == "rename"]
+    assert aptly.published == NAMES
+    assert aptly.snapshots == set(NAMES)
+    build.set_successful.assert_awaited_once()
 
 
 def test_finalize_creates_only_missing_snapshots():
@@ -314,6 +401,9 @@ class ListQuery:
         self.results = results
 
     def join(self, *args):
+        return self
+
+    def order_by(self, *args):
         return self
 
     def filter(self, *args):
@@ -467,7 +557,8 @@ def make_trixie_mirror(mirror_state):
     return build, mirror
 
 
-def run_worker(method, aptly, build, mirror, mirrorkey=None):
+def run_worker(method, aptly, build, mirror, mirrorkey=None, release_date=None, mirrorversion=None):
+    """release_date: the Date of the upstream Release (None: not available, no network in the tests)"""
     session = FakeSession(build, mirror)
     orig_query = session.query
 
@@ -481,7 +572,10 @@ def run_worker(method, aptly, build, mirror, mirrorkey=None):
     with patch.object(worker_aptly, "Session", session), \
             patch.object(worker_aptly, "get_aptly_connection", return_value=aptly), \
             patch.object(worker_aptly, "enqueue_aptly", enqueued), \
-            patch.object(worker_aptly, "finalize_mirror", AsyncMock()):
+            patch.object(worker_aptly, "finalize_mirror", AsyncMock()), \
+            patch.object(worker_aptly, "fetch_mirror_release_date", AsyncMock(return_value=release_date)), \
+            patch.object(worker_aptly, "get_mirrorversion",
+                         MagicMock(return_value=mirrorversion or SimpleNamespace(last_update=None))):
         asyncio.run(getattr(worker, method)([1]))
     return enqueued
 
@@ -535,6 +629,112 @@ def test_update_flat_mirror_has_no_components():
     build.set_failed.assert_not_called()
 
 
+RELEASE_DATE = datetime(2026, 11, 8, 10, 42, 55, tzinfo=timezone.utc)
+
+
+def test_update_skipped_when_the_release_date_is_unchanged():
+    """a ready mirror whose upstream Release has the date of the last update is not updated again"""
+    aptly = RecreateAptly(NAMES)
+    build, mirror = make_trixie_mirror("ready")
+    mirrorversion = SimpleNamespace(last_update=RELEASE_DATE)
+    run_worker("_update_mirror", aptly, build, mirror, release_date=RELEASE_DATE, mirrorversion=mirrorversion)
+    assert aptly.updated == []
+    assert mirror.mirror_state == "ready"
+    build.set_successful.assert_called()
+    build.set_failed.assert_not_called()
+    build.logdone.assert_called_once()
+    assert "already up to date" in build_log(build)
+
+
+def test_update_runs_when_the_release_date_changed():
+    aptly = RecreateAptly(NAMES)
+    build, mirror = make_trixie_mirror("ready")
+    mirrorversion = SimpleNamespace(last_update=datetime(2026, 11, 1, tzinfo=timezone.utc))
+    run_worker("_update_mirror", aptly, build, mirror, release_date=RELEASE_DATE, mirrorversion=mirrorversion)
+    assert aptly.updated == NAMES
+    assert mirror.mirror_state == "updating"
+    assert mirrorversion.last_update == RELEASE_DATE
+    build.set_successful.assert_not_called()
+    assert "I: mirror date from Release file: " + RELEASE_DATE.isoformat() + "\n" in build_log(build)
+
+
+def test_update_of_a_failed_mirror_runs_with_an_unchanged_release_date():
+    """the date is stored before the update, a failed update must not be skipped on the retry"""
+    aptly = RecreateAptly(NAMES)
+    build, mirror = make_trixie_mirror("error")
+    mirrorversion = SimpleNamespace(last_update=RELEASE_DATE)
+    run_worker("_update_mirror", aptly, build, mirror, release_date=RELEASE_DATE, mirrorversion=mirrorversion)
+    assert aptly.updated == NAMES
+    assert mirror.mirror_state == "updating"
+
+
+def test_update_runs_without_a_release_date():
+    aptly = RecreateAptly(NAMES)
+    build, mirror = make_trixie_mirror("ready")
+    mirrorversion = SimpleNamespace(last_update=RELEASE_DATE)
+    run_worker("_update_mirror", aptly, build, mirror, release_date=None, mirrorversion=mirrorversion)
+    assert aptly.updated == NAMES
+    assert mirrorversion.last_update == RELEASE_DATE
+
+
+class FakeResponse:
+    def __init__(self, status, text):
+        self.status = status
+        self._text = text
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        return False
+
+    async def text(self):
+        return self._text
+
+
+class FakeClientSession:
+    """aiohttp.ClientSession with one answer; records the requested URLs"""
+    urls = []
+
+    def __init__(self, status, text):
+        self.status = status
+        self.text = text
+
+    def __call__(self, *args, **kwargs):
+        return self
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        return False
+
+    def get(self, url, **kwargs):
+        self.urls.append(url)
+        return FakeResponse(self.status, self.text)
+
+
+def fetch_date(status, text, url="https://deb.example.com/debian/", dist="trixie"):
+    client = FakeClientSession(status, text)
+    client.urls = []
+    with patch.object(worker_aptly.aiohttp, "ClientSession", client):
+        date = asyncio.run(worker_aptly.fetch_mirror_release_date(url, dist))
+    return date, client.urls
+
+
+@pytest.mark.parametrize("value", ["Sun, 08 Nov 2026 10:42:55 UTC", "Sun, 08 Nov 2026 10:42:55 GMT",
+                                   "Sun, 08 Nov 2026 10:42:55 +0000"])
+def test_fetch_release_date(value):
+    date, urls = fetch_date(200, "Origin: Debian\nSuite: stable\nDate: " + value + "\nArchitectures: amd64\n")
+    assert date == RELEASE_DATE
+    assert urls == ["https://deb.example.com/debian/dists/trixie/Release"]
+
+
+@pytest.mark.parametrize("status,text", [(404, "not found"), (200, "Origin: Debian\n"), (200, "Date: yesterday\n")])
+def test_fetch_release_date_not_available(status, text):
+    assert fetch_date(status, text)[0] is None
+
+
 @pytest.mark.parametrize("components,expected", [("", []), (None, []), ("main", ["main"]),
                                                  ("main,contrib", ["main", "contrib"])])
 def test_mirror_components(components, expected):
@@ -552,7 +752,8 @@ def test_init_skips_existing_mirrors():
     assert aptly.created == ["trixie-13.8-main"]
     assert mirror.mirror_state == "created"
     build.set_failed.assert_not_called()
-    enqueued.assert_called_once_with({"update_mirror": [1]})
+    # the update continues the mirror build of the init
+    enqueued.assert_called_once_with({"update_mirror": [1, 100]})
     assert "I: mirror exists already on aptly: " + ", ".join(NAMES[1:]) + "\n" in build_log(build)
 
 
@@ -574,3 +775,27 @@ def test_startup_continues_a_mirror_in_error_with_a_running_task():
 
     assert finalize.call_args.args[-1] == [21]
     assert trixie.mirror_state == "publishing"
+
+
+def test_mirror_switch_names():
+    """
+    Update of a published (rolling) mirror: the new snapshot gets the name that is not published
+    """
+    from molior.molior.worker_aptly import mirror_switch_names
+
+    names = ["trixie-13.8-main", "trixie-13.8-contrib"]
+    sources = [{"Component": "main", "Name": "trixie-13.8-main"},
+               {"Component": "contrib", "Name": "trixie-13.8-contrib"}]
+    assert mirror_switch_names(sources, names) == [
+        ("main", "trixie-13.8-main", "trixie-13.8-main", "trixie-13.8-main-tmp"),
+        ("contrib", "trixie-13.8-contrib", "trixie-13.8-contrib", "trixie-13.8-contrib-tmp"),
+    ]
+    # an interrupted update left the tmp snapshot published: the new one gets the mirror name
+    sources = [{"Component": "main", "Name": "trixie-13.8-main-tmp"}]
+    assert mirror_switch_names(sources, names) == [
+        ("main", "trixie-13.8-main", "trixie-13.8-main-tmp", "trixie-13.8-main")]
+    # flat mirror, published with component main
+    assert mirror_switch_names([{"Component": "main", "Name": "bookworm-12.5-flat-1"}], ["bookworm-12.5-flat-1"]) == [
+        ("main", "bookworm-12.5-flat-1", "bookworm-12.5-flat-1", "bookworm-12.5-flat-1-tmp")]
+    # a snapshot of something else is published
+    assert mirror_switch_names([{"Component": "main", "Name": "other"}], names) is None

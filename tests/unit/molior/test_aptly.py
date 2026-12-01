@@ -234,3 +234,24 @@ def test_mirror_create_without_skip_existing_does_not_look_up():
     created = asyncio.run(api.mirror_create("trixie", "13.8", "", "", "http://deb.debian.org/debian", "trixie",
                                             ["main", "contrib"], ["amd64"], ""))
     assert created == ["trixie-13.8-main", "trixie-13.8-contrib"]
+
+
+def test_mirror_publish_switch():
+    """
+    Test mirror_publish_switch: PUT on the publish point (escaped like the delete url) with the new snapshots
+    """
+    import asyncio
+
+    for workaround, dist, url in ((False, "bookworm/current", "bookworm_current"), (True, "./", ".__-")):
+        api, calls = _mirror_api()
+
+        async def put(path, data=None):
+            calls.append(("PUT", path, data))
+            return {"ID": 3}
+
+        api.PUT = put
+        sources = [{"Component": "main", "Name": "bookworm-12.8-mcp-1-main-tmp"}]
+        assert asyncio.run(api.mirror_publish_switch("bookworm", "12.8", "mcp", "1", dist, sources, workaround)) == 3
+        assert calls[0][0] == "PUT"
+        assert calls[0][1] == "/publish/bookworm_12.8_mirrors_mcp_1/" + url
+        assert calls[0][2]["Snapshots"] == sources

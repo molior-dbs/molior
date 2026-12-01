@@ -585,7 +585,7 @@ export default function BuildInfoPage() {
       <div className="px-3 pt-3 pb-1 d-flex align-items-center gap-2" style={{ flexShrink: 0 }}>
         <i className="bi bi-journals" style={{ fontSize: 20 }} />
         <h1 style={{ fontSize: 20, fontWeight: 500, margin: 0 }}>
-          Build {build.id}: {build.sourcename} {build.version}
+          Build {build.id}: {build.sourcename}
         </h1>
       </div>
 

@@ -12,6 +12,7 @@ from ...db import get_db
 from ....logger import logger
 from ....model.build import Build, DATETIME_FORMAT
 from ....model.projectversion import ProjectVersion
+from ....molior.mirror_update import start_mirror_update
 from ....molior.queues import enqueue_aptly, enqueue_task
 
 router = APIRouter(prefix="/api2", tags=["builds"])
@@ -215,10 +216,9 @@ async def _retry_mirror_build(mirror_build, current_user, db):
             await enqueue_task({"rebuild": task})
         return "Rebuild triggered"
 
-    if mirror.is_locked:
-        raise HTTPException(status_code=400, detail="Mirror is locked")
+    # the plan has only new or failed mirrors: they can be retried, also when they are locked (not rolling)
     logger.info("mirror build %d: %s of mirror %d", mirror_build.id, action, mirror.id)
-    await enqueue_aptly({"init_mirror" if action == "init" else "update_mirror": [mirror.id]})
+    await start_mirror_update(db, mirror, mirror_build)
     return "Mirror update started"
 
 

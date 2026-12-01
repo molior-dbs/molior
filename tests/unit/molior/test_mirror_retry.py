@@ -15,6 +15,8 @@ import pytest
 fastapi = pytest.importorskip("fastapi")
 HTTPException = fastapi.HTTPException
 from molior.fastapi.routers.v2 import build as build_router  # noqa: E402
+from molior.model.build import Build  # noqa: E402
+from molior.molior import mirror_update  # noqa: E402
 
 
 class FakeBuild:
@@ -31,6 +33,13 @@ class FakeBuild:
     async def set_building(self):
         self.buildstate = "building"
 
+    # start_mirror_update continues the given build
+    def log_state(self, state):
+        pass
+
+    async def build_changed(self):
+        pass
+
 
 def mirror_build(mirror_state="error", chroot_states=("successful", "successful", "build_failed", "build_failed"),
                  is_locked=False):
@@ -44,8 +53,10 @@ def retry(build, is_admin=True):
     db = MagicMock()
     enqueue_task = AsyncMock()
     enqueue_aptly = AsyncMock()
+    configuration = MagicMock(return_value=SimpleNamespace(working_dir="/nonexistent"))
     with patch.object(build_router, "enqueue_task", enqueue_task), \
-            patch.object(build_router, "enqueue_aptly", enqueue_aptly):
+            patch.object(mirror_update, "enqueue_aptly", enqueue_aptly), \
+            patch.object(mirror_update, "Configuration", configuration):
         result = asyncio.run(build_router._retry_mirror_build(build, user, db))
     return result, enqueue_task, enqueue_aptly, db
 
@@ -74,15 +85,18 @@ def test_retry_without_failed_chroots_starts_the_mirror_update(mirror_state, tas
     build = mirror_build(mirror_state=mirror_state, chroot_states=())
     result, enqueue_task, enqueue_aptly, _ = retry(build)
     assert result == "Mirror update started"
-    enqueue_aptly.assert_called_once_with({task: [30879]})
+    # the retry continues the failed mirror build
+    enqueue_aptly.assert_called_once_with({task: [30879, 100]})
     enqueue_task.assert_not_called()
 
 
-def test_retry_locked_mirror_update_is_refused():
+def test_retry_of_a_locked_failed_mirror():
+    """a mirror that is not rolling is locked when it is created, its failed first update can be retried"""
     build = mirror_build(chroot_states=(), is_locked=True)
-    with pytest.raises(HTTPException) as exc:
-        retry(build)
-    assert exc.value.status_code == 400
+    _, _, enqueue_aptly, _ = retry(build)
+    enqueue_aptly.assert_called_once_with({"update_mirror": [30879, 100]})
+    db_build = SimpleNamespace(buildtype="mirror", buildstate="build_failed", projectversion=build.projectversion)
+    assert Build.can_rebuild(db_build, None, None) is True
 
 
 @pytest.mark.parametrize("mirror_state", ["ready", "updating", "publishing", "created"])
@@ -107,7 +121,7 @@ def test_rebuild_endpoint_uses_the_mirror_retry():
     db.query.return_value.filter.return_value.first.return_value = build
     user = SimpleNamespace(is_admin=True)
     with patch.object(build_router, "enqueue_task", AsyncMock()) as enqueue_task, \
-            patch.object(build_router, "enqueue_aptly", AsyncMock()):
+            patch.object(mirror_update, "enqueue_aptly", AsyncMock()):
         asyncio.run(build_router.rebuild_build(100, user, db))
     assert {"rebuild": [100, "build_failed"]} not in [c.args[0] for c in enqueue_task.call_args_list]
     assert enqueue_task.call_count == 2

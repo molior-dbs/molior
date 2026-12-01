@@ -15,6 +15,7 @@ from .buildcounts import projectversion_build_counts
 # reeded for relations:
 from . import sourcerepository    # noqa: F401
 from . import mirrorkey    # noqa: F401
+from . import mirror    # noqa: F401
 
 MIRROR_STATES = ["undefined", "new", "created", "updating", "publishing", "init_error", "error", "ready"]
 DEPENDENCY_POLICIES = ["strict", "distribution", "any"]

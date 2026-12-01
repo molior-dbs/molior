@@ -42,8 +42,9 @@ make install-deps
 
 > This downloads k3d (pinned version, checksum verified) to `~/.local/bin/k3d`. Make sure `~/.local/bin` is in your `PATH`.
 
-`make help` lists the targets by workflow. The Local Development targets work on the local k3d cluster (kubectl
-context `k3d-<cluster>`, the current context is not used).
+`make help` lists the targets by workflow. The targets that talk to Kubernetes (`install`, `upgrade`, `uninstall`,
+`restart`, `logs`, ...) use the current kubectl context, they do not pick a context themselves. The k3d targets
+(`create-cluster`, `delete-cluster`, `deploy`) work on the cluster and the registry named by `K3D_CLUSTER`.
 
 ---
 
@@ -68,7 +69,13 @@ Other host ports, e.g. for a second cluster next to an existing one: `K3D_WEB_PO
 (8080) and `K3D_REGISTRY_PORT` (5000, also the registry port inside the cluster). Pass them to all Local Development
 targets too.
 
-`make create-cluster` does not change the current kubectl context.
+`make create-cluster` does not change the current kubectl context. Switch to the new cluster before the next steps:
+
+```sh
+kubectl config use-context k3d-molior
+```
+
+(`k3d-local` for `K3D_CLUSTER=local`.)
 
 ---
 
@@ -96,15 +103,15 @@ Pushes the images into the k3d registry.
 ## 4. Install the Helm chart
 
 ```sh
-make install-helmchart
+make install
 ```
 
-Installs molior with the `charts/` Helm chart. `VALUES=<file>` adds a values file,
-for example `make install-helmchart K3D_CLUSTER=local VALUES=values-local.yaml`.
+Installs molior with the `charts/` Helm chart on the cluster of the current kubectl context. `VALUES=<file>` adds a
+values file, for example `make install K3D_CLUSTER=local VALUES=values-local.yaml`.
 
 The passwords are not chart values: they are read from the Secret `molior-passwords` (keys `molior-password`,
-`aptly-password`, `registry-password`). `make install-helmchart` creates it with the dev password `molior-dev` if it
-does not exist. `make set-passwords` changes them on the cluster of the current kubectl context: it asks for the
+`aptly-password`, `registry-password`). `make install` creates it with random passwords if it does not exist and
+prints them. `make set-passwords` changes them on the cluster of the current kubectl context: it asks for the
 passwords (an empty answer keeps the current one).
 
 ---
@@ -112,10 +119,9 @@ passwords (an empty answer keeps the current one).
 ## 5. Monitor the pods
 
 `make list`, `make watch`, `make logs`, `make shell`, `make psql`, `make restart` and the other Molior Maintenance
-targets use the current kubectl context. Switch to the new cluster first:
+targets use the current kubectl context too:
 
 ```sh
-kubectl config use-context k3d-molior
 make watch
 ```
 
@@ -140,7 +146,7 @@ make redeploy
 ### Install the Helm chart again (no image rebuild, no push)
 
 ```sh
-make uninstall-helmchart install-helmchart
+make uninstall install
 ```
 
 ### View logs
