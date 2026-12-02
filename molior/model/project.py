@@ -9,7 +9,6 @@ class Project(Base):
 
     id = Column(Integer, primary_key=True)
     is_mirror = Column(Boolean, default=False)
-    is_basemirror = Column(Boolean, default=False)
     name = Column(String, unique=True, index=True, nullable=False)
     projectversions = relationship("ProjectVersion", back_populates="project")
     description = Column(String)

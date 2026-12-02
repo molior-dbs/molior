@@ -14,6 +14,7 @@
 - fix allow uploading external build for no adm64 architectures
 - support mirriring flat repos
 - running builds continue when molior is restarted (kubernetes)
+- the mirror type (base or APT repository mirror) is set per mirror version when it is created and cannot be changed
 - improved dev environment using docker-compose and life reload servers for molior, altpy and web
 - provide Admin page for configuration
 - fix API documentation

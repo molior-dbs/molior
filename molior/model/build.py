@@ -239,7 +239,7 @@ class Build(Base):
         if self.buildtype == "mirror":
             # the mirror is locked when it is created (not rolling), a failed mirror build can be retried
             is_locked = None
-        elif self.projectversion and not self.projectversion.project.is_basemirror:
+        elif self.projectversion and not self.projectversion.is_basemirror:
             is_locked = self.projectversion.is_locked
         else:
             # project_id = None

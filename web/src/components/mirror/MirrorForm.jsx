@@ -203,18 +203,23 @@ export default function MirrorForm({ mirror, copyFrom, onClose }) {
                   </div>
                 )}
 
-                {/* Mirror Type */}
+                {/* Mirror Type: set when the mirror is created, a copy has the type and base mirror of its source */}
                 <div className="mb-3">
                   <label className="form-label fw-semibold">Mirror Type</label>
+                  {source && (
+                    <small className="text-muted ms-2">
+                      {isCopy ? 'the type and base mirror of the copied mirror' : 'cannot be changed'}
+                    </small>
+                  )}
                   <div className="form-check">
-                    <input className="form-check-input" type="radio" name="mtype" id="mt1" value="1"
+                    <input className="form-check-input" type="radio" name="mtype" id="mt1" value="1" disabled={!!source}
                       checked={form.mirrortype === '1'} onChange={() => set('mirrortype', '1')} />
                     <label className="form-check-label" htmlFor="mt1">
                       <strong>Debian Base Mirror</strong> — Official Debian repository containing a full distribution
                     </label>
                   </div>
                   <div className="form-check mt-2">
-                    <input className="form-check-input" type="radio" name="mtype" id="mt2" value="2"
+                    <input className="form-check-input" type="radio" name="mtype" id="mt2" value="2" disabled={!!source}
                       checked={form.mirrortype === '2'} onChange={() => set('mirrortype', '2')} />
                     <label className="form-check-label" htmlFor="mt2">
                       <strong>APT Repository Mirror</strong> — Additional repository for a specific distribution
@@ -224,7 +229,7 @@ export default function MirrorForm({ mirror, copyFrom, onClose }) {
                   {form.mirrortype === '2' && (
                     <div className="ms-4 mt-2 position-relative">
                       <label className="form-label">Base Mirror</label>
-                      <input className="form-control" placeholder="-- Select Base Mirror --"
+                      <input className="form-control" placeholder="-- Select Base Mirror --" disabled={isCopy}
                         value={form.basemirror}
                         onChange={e => { set('basemirror', e.target.value); setBmSug(true); }}
                         onBlur={() => setTimeout(() => setBmSug(false), 150)} />

@@ -254,7 +254,7 @@ async def startup_mirror():
         for mirror in mirrors:
             base_mirror = ""
             base_mirror_version = ""
-            if not mirror.project.is_basemirror:
+            if not mirror.is_basemirror:
                 base_mirror = mirror.basemirror.project.name
                 base_mirror_version = mirror.basemirror.name
             components = mirror_components(mirror)
@@ -708,7 +708,7 @@ async def finalize_mirror(build_id, base_mirror, base_mirror_version,
 
             # a rolling base mirror keeps its build environments on an update, "Rebuild Build Environments" renews
             # them
-            if mirror.project.is_basemirror and not switch:
+            if mirror.is_basemirror and not switch:
                 await create_chroots(mirror, build, mirror_project, mirror_version, session)
             else:
                 await build.set_successful()
@@ -1063,7 +1063,7 @@ class AptlyWorker:
                     logger.info("logdone called — build should be complete")
 
             else:  # external repo
-                if mirror.project.is_basemirror:
+                if mirror.is_basemirror:
                     await create_chroots(mirror, build, mirror.project.name, mirror.name, session)
                 else:
                     await mirror.set_mirror_state("ready")
@@ -1725,11 +1725,11 @@ class AptlyWorker:
                 logger.error("aptly worker: mirror with id %d not found", mirror_id)
                 return
 
-            if not mirror.project.is_basemirror:
+            if not mirror.is_basemirror:
                 base_mirror = mirror.basemirror.project.name
                 base_mirror_version = mirror.basemirror.name
 
-            is_basemirror = mirror.project.is_basemirror
+            is_basemirror = mirror.is_basemirror
             mirror_name = mirror.project.name
             mirror_version = mirror.name
             mirror_architectures = mirror.mirror_architectures

@@ -29,6 +29,7 @@ from molior.model.database import Base
 for _module in pkgutil.iter_modules(molior.model.__path__):
     importlib.import_module("molior.model." + _module.name)
 from molior.model.build import Build  # noqa: E402
+from molior.model.mirror import Mirror, MirrorVersion  # noqa: E402
 from molior.model.project import Project  # noqa: E402
 from molior.model.projectversion import ProjectVersion  # noqa: E402
 from molior.model.sourcerepository import SourceRepository  # noqa: E402
@@ -76,7 +77,9 @@ def logs():
 
 
 def make_projectversion(db):
-    base = ProjectVersion(name="13", project=Project(name="trixie", is_mirror=True, is_basemirror=True))
+    trixie = Project(name="trixie", is_mirror=True)
+    base = ProjectVersion(name="13", project=trixie)
+    db.add(MirrorVersion(mirror=Mirror(project=trixie), projectversion=base, is_basemirror=True))
     dep = ProjectVersion(name="1", project=Project(name="dep"), basemirror=base)
     pv = ProjectVersion(name="1", project=Project(name="proj"), basemirror=base, dependencies=[dep])
     db.add(pv)

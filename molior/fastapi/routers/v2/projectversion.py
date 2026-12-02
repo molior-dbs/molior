@@ -235,7 +235,7 @@ def get_aptsources(
 
     sources = f"# APT Sources for project {pv.project.name} {pv.name}\n"
     sources += f"# GPG-Key: {apt_url}/{keyfile}\n"
-    if not pv.project.is_basemirror and pv.basemirror:
+    if not pv.is_basemirror and pv.basemirror:
         sources += "\n# Base Mirror\n"
         sources += "{}\n".format(pv.basemirror.get_apt_repo(internal=internal))
     sources += "\n# Project Sources\n"
@@ -348,7 +348,7 @@ def add_dependency(
         raise HTTPException(status_code=400, detail="Dependency not found")
     if dependency.id == pv.id:
         raise HTTPException(status_code=400, detail="Cannot add dependency on itself")
-    if dependency.project.is_basemirror:
+    if dependency.is_basemirror:
         raise HTTPException(status_code=400, detail="Cannot add a basemirror as dependency")
 
     if dependency.dependency_policy == "strict":

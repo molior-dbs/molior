@@ -26,6 +26,7 @@ from molior.model.database import Base  # noqa: E402
 for _module in pkgutil.iter_modules(molior.model.__path__):
     importlib.import_module("molior.model." + _module.name)
 from molior.model.build import Build  # noqa: E402
+from molior.model.mirror import Mirror, MirrorVersion  # noqa: E402
 from molior.model.project import Project  # noqa: E402
 from molior.model.projectversion import ProjectVersion  # noqa: E402
 from molior.model.sourcerepository import SourceRepository  # noqa: E402
@@ -49,8 +50,9 @@ def db():
 
 
 def test_copy_build_is_created_before_the_rebuilds(db):
-    base = ProjectVersion(name="13", project=Project(name="trixie", is_mirror=True, is_basemirror=True),
-                          mirror_architectures="{amd64}")
+    trixie = Project(name="trixie", is_mirror=True)
+    base = ProjectVersion(name="13", project=trixie, mirror_architectures="{amd64}")
+    db.add(MirrorVersion(mirror=Mirror(project=trixie), projectversion=base, is_basemirror=True))
     repos = [SourceRepository(name="pkg%d" % n, url="https://git.example.com/pkg%d.git" % n) for n in range(2)]
     pv = ProjectVersion(name="1", project=Project(name="proj"), basemirror=base, mirror_architectures="{amd64}",
                         sourcerepositories=repos)

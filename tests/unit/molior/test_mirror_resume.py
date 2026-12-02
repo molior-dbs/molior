@@ -238,7 +238,7 @@ def make_build_and_mirror(mirror_state):
         setattr(build, method, AsyncMock())
     mirror = MagicMock()
     mirror.mirror_state = mirror_state
-    mirror.project.is_basemirror = False
+    mirror.is_basemirror = False
     mirror.mirror_distribution = "trixie"
     mirror.mirror_slash_workaround = False
 
@@ -467,7 +467,7 @@ def run_startup(tasks, mirrors, builds):
 def make_mirror(name, version, state):
     _, mirror = make_build_and_mirror(state)
     mirror.project.name = name
-    mirror.project.is_basemirror = True
+    mirror.is_basemirror = True
     mirror.name = version
     mirror.id = 30879
     mirror.mirror_components = ",".join(COMPONENTS)
