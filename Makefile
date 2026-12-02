@@ -307,6 +307,12 @@ watch:  ## Watch the pods
 logs:  ## Follow the logs (APP=molior or APP=aptly, default both)
 	kubectl -n $(NAMESPACE) logs -f --all-containers --max-log-requests 10 -l "app in ($(or $(APP),$(ALL_APPS)))"
 
+logs-molior:  ## Follow the molior logs
+	kubectl -n $(NAMESPACE) logs -f --all-containers --max-log-requests 10 -l "app in (molior)"
+
+logs-aptly:  ## Follow the aptly logs
+	kubectl -n $(NAMESPACE) logs -f --all-containers --max-log-requests 10 -l "app in (aptly)"
+
 shell-molior:  ## Open a shell in molior pod
 	kubectl -n $(NAMESPACE) exec -it deploy/molior -c molior-server -- bash
 
