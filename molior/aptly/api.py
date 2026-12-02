@@ -3,6 +3,7 @@ import json
 import asyncio
 import aiohttp
 import os
+from urllib.parse import quote
 
 from ..logger import logger
 from ..molior.configuration import Configuration
@@ -275,6 +276,7 @@ class AptlyApi:
                 "DownloadInstaller": download_installer,
                 "Filter": mirror_filter,
                 "FilterWithDeps": bool(mirror_filter) and filter_with_deps,
+                "SkipComponentCheck": False,
             }
 
             await self.POST("/mirrors", data=data)
@@ -292,7 +294,7 @@ class AptlyApi:
             AptlyError: on any other answer (e.g. 502 from a proxy, 401), so that an error is not taken for "missing".
         """
         async with aiohttp.ClientSession() as http:
-            async with http.get(f"{self.url}/mirrors/{name}", auth=self.auth) as resp:
+            async with http.get(f"{self.url}/mirrors/{quote(name, safe='')}", auth=self.auth) as resp:
                 if resp.status in self.SUCCESS:
                     return True
                 if resp.status == 404:
@@ -325,7 +327,7 @@ class AptlyApi:
                 "MaxTries": 7,
             }
 
-            task = await self.PUT(f"/mirrors/{mirrorname}", data=data)
+            task = await self.PUT(f"/mirrors/{quote(mirrorname, safe='')}", data=data)
             tasks.append(task["ID"])
         return tasks
 
@@ -362,13 +364,13 @@ class AptlyApi:
         if components:
             for component in components:
                 try:
-                    task = await self.DELETE(f"/mirrors/{name}-{component}")
+                    task = await self.DELETE(f"/mirrors/{quote(name + '-' + component, safe='')}")
                     await self.wait_task(task["ID"])
                 except Exception:
                     logger.warning("Error deleting mirror {}/{}".format(publish_name, mirror_distribution))
         else:  # flat mirror
             try:
-                task = await self.DELETE(f"/mirrors/{name}")
+                task = await self.DELETE(f"/mirrors/{quote(name, safe='')}")
                 await self.wait_task(task["ID"])
             except Exception:
                 logger.warning("Error deleting mirror {}/{}".format(publish_name, mirror_distribution))
@@ -388,10 +390,10 @@ class AptlyApi:
 
         if components:
             for component in components:
-                task = await self.DELETE(f"/snapshots/{name}-{component}")
+                task = await self.DELETE(f"/snapshots/{quote(name + '-' + component, safe='')}")
                 await self.wait_task(task["ID"])
         else:
-            task = await self.DELETE(f"/snapshots/{name}")
+            task = await self.DELETE(f"/snapshots/{quote(name, safe='')}")
             await self.wait_task(task["ID"])
         return True
 
@@ -432,7 +434,7 @@ class AptlyApi:
         Returns:
             int: aptly task ID
         """
-        task = await self.POST(f"/mirrors/{mirrorname}/snapshots", data={"Name": snapshot_name})
+        task = await self.POST(f"/mirrors/{quote(mirrorname, safe='')}/snapshots", data={"Name": snapshot_name})
         return task["ID"]
 
     async def mirror_publish_switch(self, base_mirror, base_mirror_version, mirror, version,
@@ -477,7 +479,7 @@ class AptlyApi:
         for component in components or [None]:  # a flat mirror has no components: one aptly mirror
             mirrorname = f"{name}-{component}" if component else name
             data = {"Name": mirrorname}
-            task = await self.POST(f"/mirrors/{mirrorname}/snapshots", data=data)
+            task = await self.POST(f"/mirrors/{quote(mirrorname, safe='')}/snapshots", data=data)
             tasks.append(task["ID"])
         return tasks
 
@@ -578,7 +580,7 @@ class AptlyApi:
         Returns:
             int: Aptly's task id.
         """
-        task = await self.DELETE(f"/snapshots/{name}")
+        task = await self.DELETE(f"/snapshots/{quote(name, safe='')}")
         return task["ID"]
 
     async def snapshot_get(self):
@@ -601,7 +603,7 @@ class AptlyApi:
             AptlyError: on any other answer (e.g. 502 from a proxy, 401), so that an error is not taken for "missing".
         """
         async with aiohttp.ClientSession() as http:
-            async with http.get(f"{self.url}/snapshots/{name}", auth=self.auth) as resp:
+            async with http.get(f"{self.url}/snapshots/{quote(name, safe='')}", auth=self.auth) as resp:
                 if resp.status in self.SUCCESS:
                     return True
                 if resp.status == 404:
@@ -672,7 +674,7 @@ class AptlyApi:
             new_name (str): New name
         """
         data = {"Name": new_name}
-        task = await self.PUT(f"/snapshots/{name}", data=data)
+        task = await self.PUT(f"/snapshots/{quote(name, safe='')}", data=data)
         return task["ID"]
 
     async def repo_packages_get(self, repo_name, search=None):
