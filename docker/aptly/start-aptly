@@ -32,6 +32,6 @@ if [ -f "/config/aptly.conf" ]; then
     chown aptly /var/lib/aptly/.aptly.conf
 fi
 
-su aptly -c 'aptly api serve -listen 127.0.0.1:3142 & pid=$!; echo -n $pid >/tmp/aptly.pid; wait $pid' &
+su aptly -c 'aptly api serve -no-lock -listen 127.0.0.1:3142 & pid=$!; echo -n $pid >/tmp/aptly.pid; wait $pid' &
 supid=$!
 wait $supid
