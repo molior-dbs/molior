@@ -30,6 +30,15 @@ from ....tools import array2db, db2array, escape_for_like
 router = APIRouter(prefix="/api2", tags=["mirrors"])
 
 
+def _flat_distribution(dist: str) -> str:
+    """Aptly takes a distribution as flat only if it starts with '.' and ends with '/', e.g. './'."""
+    if dist in ("/", "."):
+        return "./"
+    if dist.startswith(".") and not dist.endswith("/"):
+        return dist + "/"
+    return dist
+
+
 def _lookup_mirror(name: str, version: str, db: Session):
     return (
         db.query(ProjectVersion)
@@ -253,8 +262,7 @@ async def create_mirror(
         mirrorkeyids = []
         mirrorkeyserver = ""
 
-    if mirrordist == "/":
-        mirrordist = "./"
+    mirrordist = _flat_distribution(mirrordist)
 
     mirror_project = db.query(Project).filter(
         func.lower(Project.name) == mirrorname.lower(),
@@ -414,8 +422,7 @@ async def update_mirror(
     dependency_policy = body.dependencylevel.strip()
     mirrorfilter = body.mirrorfilter.strip()
 
-    if mirrordist == "/":
-        mirrordist = "./"
+    mirrordist = _flat_distribution(mirrordist)
 
     if basemirror:
         bm_name, bm_version = basemirror.split("/")

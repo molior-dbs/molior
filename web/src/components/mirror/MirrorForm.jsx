@@ -69,6 +69,7 @@ export default function MirrorForm({ mirror, copyFrom, onClose }) {
   const touch = f => setTouched(t => ({ ...t, [f]: true }));
 
   const set = (k, v) => setForm(f => ({ ...f, [k]: v }));
+  const bmMatches = basemirrors.filter(b => b.name.toLowerCase().includes(form.basemirror.toLowerCase()));
 
   const errors = {
     mirrorurl:     rules.httpUrl(form.mirrorurl),
@@ -203,12 +204,12 @@ export default function MirrorForm({ mirror, copyFrom, onClose }) {
                   </div>
                 )}
 
-                {/* Mirror Type: set when the mirror is created, a copy has the type and base mirror of its source */}
+                {/* Mirror Type: set when the mirror is created, a copy has the type of its source */}
                 <div className="mb-3">
                   <label className="form-label fw-semibold">Mirror Type</label>
                   {source && (
                     <small className="text-muted ms-2">
-                      {isCopy ? 'the type and base mirror of the copied mirror' : 'cannot be changed'}
+                      {isCopy ? 'the type of the copied mirror' : 'cannot be changed'}
                     </small>
                   )}
                   <div className="form-check">
@@ -227,23 +228,27 @@ export default function MirrorForm({ mirror, copyFrom, onClose }) {
                   </div>
 
                   {form.mirrortype === '2' && (
-                    <div className="ms-4 mt-2 position-relative">
+                    <div className="ms-4 mt-2">
                       <label className="form-label">Base Mirror</label>
-                      <input className="form-control" placeholder="-- Select Base Mirror --" disabled={isCopy}
-                        value={form.basemirror}
-                        onChange={e => { set('basemirror', e.target.value); setBmSug(true); }}
-                        onBlur={() => setTimeout(() => setBmSug(false), 150)} />
-                      {bmSug && basemirrors.filter(b => b.name.includes(form.basemirror)).length > 0 && (
-                        <ul className="list-group position-absolute w-100" style={{ zIndex: 1060, top: '100%' }}>
-                          {basemirrors.filter(b => b.name.includes(form.basemirror)).slice(0, 10).map(b => (
-                            <li key={b.name} className="list-group-item list-group-item-action py-1"
-                              style={{ cursor: 'pointer' }}
-                              onMouseDown={() => { set('basemirror', b.name); setBmSug(false); }}>
-                              {b.name} ({(b.architectures || []).join(', ')})
-                            </li>
-                          ))}
-                        </ul>
-                      )}
+                      <div className="position-relative">
+                        <input className="form-control" placeholder="-- Select Base Mirror --"
+                          value={form.basemirror}
+                          onChange={e => { set('basemirror', e.target.value); setBmSug(true); }}
+                          onFocus={() => setBmSug(true)}
+                          onBlur={() => setTimeout(() => setBmSug(false), 150)} />
+                        {bmSug && bmMatches.length > 0 && (
+                          <ul className="list-group position-absolute w-100 overflow-auto"
+                            style={{ zIndex: 1060, top: '100%', maxHeight: '20rem' }}>
+                            {bmMatches.slice(0, 20).map(b => (
+                              <li key={b.name} className="list-group-item list-group-item-action py-1"
+                                style={{ cursor: 'pointer' }}
+                                onMouseDown={() => { set('basemirror', b.name); setBmSug(false); }}>
+                                {b.name} ({(b.architectures || []).join(', ')})
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
 
                       {/* Dependency policy */}
                       <label className="form-label mt-2">Dependency Policy</label>
@@ -290,6 +295,7 @@ export default function MirrorForm({ mirror, copyFrom, onClose }) {
                     onChange={e => set('mirrordist', e.target.value)}
                     onBlur={() => touch('mirrordist')} />
                   {touched.mirrordist && errors.mirrordist && <div className="invalid-feedback">{errors.mirrordist}</div>}
+                  <small className="text-muted">Flat repository (no dists/ directory): enter ./ and leave Components empty</small>
                 </div>
                 <div className="mb-3">
                   <label className="form-label fw-semibold">Components</label>
@@ -371,14 +377,14 @@ export default function MirrorForm({ mirror, copyFrom, onClose }) {
                 <div className="form-check">
                   <input className="form-check-input" type="checkbox" id="rolling"
                     checked={form.rolling}
-                    disabled={source.is_locked && source.locked_dependents?.length > 0}
+                    disabled={source?.is_locked && source.locked_dependents?.length > 0}
                     onChange={e => setForm(f => ({ ...f, rolling: e.target.checked, autoupdate: e.target.checked && f.autoupdate }))} />
                   <label className="form-check-label fw-semibold" htmlFor="rolling">Rolling mirror</label>
                 </div>
                 <small className="text-muted d-block ms-4 mb-3">
                   The mirror is not locked and can be updated again. Without it the mirror is locked.
                 </small>
-                {source.is_locked && source.locked_dependents?.length > 0 && (
+                {source?.is_locked && source.locked_dependents?.length > 0 && (
                   <div className="alert alert-warning mb-3">
                     <strong>Mirror is locked.</strong> The following dependent project(s) are also locked and must be unlocked first:
                     <ul className="mb-0 mt-1">

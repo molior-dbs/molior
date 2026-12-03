@@ -155,7 +155,7 @@ Creating mirrors is an administrator task. The administrator gives:
 - for a repo mirror, the base mirror it belongs to;
 - the dependency policy (see [5.4](#54-dependency-policy-and-binary-compatibility)).
 
-The kind (base mirror or repo mirror) belongs to each mirror version and is set when it is created; it cannot be changed later. A copy of a mirror has the kind and the base mirror of its source.
+The kind (base mirror or repo mirror) belongs to each mirror version and is set when it is created; it cannot be changed later. A copy of a mirror has the kind of its source; its base mirror can be chosen.
 
 Then molior:
 

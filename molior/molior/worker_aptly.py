@@ -893,6 +893,7 @@ class AptlyWorker:
             build_id = build.id
 
             await build.set_building()
+            session.commit()
 
             mirrorkey = session.query(MirrorKey).filter(MirrorKey.projectversion_id == mirror.id).first()
             if mirrorkey:
@@ -951,8 +952,10 @@ class AptlyWorker:
                     return False
 
                 except Exception as exc:
-                    await build.log("E: failed to create mirror on aptly: %s\n" % str(exc))
-                    logger.error("failed to create mirror on aptly: %s", str(exc))
+                    # a timeout has an empty message
+                    msg = str(exc) or type(exc).__name__
+                    await build.log("E: failed to create mirror on aptly: %s\n" % msg)
+                    logger.error("failed to create mirror on aptly: %s", msg)
                     await build.set_failed()
                     await build.logdone()
                     await mirror.set_mirror_state("init_error")
