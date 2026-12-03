@@ -254,7 +254,7 @@ async def startup_mirror():
         for mirror in mirrors:
             base_mirror = ""
             base_mirror_version = ""
-            if not mirror.project.is_basemirror:
+            if not mirror.is_basemirror:
                 base_mirror = mirror.basemirror.project.name
                 base_mirror_version = mirror.basemirror.name
             components = mirror_components(mirror)
@@ -708,7 +708,7 @@ async def finalize_mirror(build_id, base_mirror, base_mirror_version,
 
             # a rolling base mirror keeps its build environments on an update, "Rebuild Build Environments" renews
             # them
-            if mirror.project.is_basemirror and not switch:
+            if mirror.is_basemirror and not switch:
                 await create_chroots(mirror, build, mirror_project, mirror_version, session)
             else:
                 await build.set_successful()
@@ -893,6 +893,7 @@ class AptlyWorker:
             build_id = build.id
 
             await build.set_building()
+            session.commit()
 
             mirrorkey = session.query(MirrorKey).filter(MirrorKey.projectversion_id == mirror.id).first()
             if mirrorkey:
@@ -951,8 +952,10 @@ class AptlyWorker:
                     return False
 
                 except Exception as exc:
-                    await build.log("E: failed to create mirror on aptly: %s\n" % str(exc))
-                    logger.error("failed to create mirror on aptly: %s", str(exc))
+                    # a timeout has an empty message
+                    msg = str(exc) or type(exc).__name__
+                    await build.log("E: failed to create mirror on aptly: %s\n" % msg)
+                    logger.error("failed to create mirror on aptly: %s", msg)
                     await build.set_failed()
                     await build.logdone()
                     await mirror.set_mirror_state("init_error")
@@ -1063,7 +1066,7 @@ class AptlyWorker:
                     logger.info("logdone called — build should be complete")
 
             else:  # external repo
-                if mirror.project.is_basemirror:
+                if mirror.is_basemirror:
                     await create_chroots(mirror, build, mirror.project.name, mirror.name, session)
                 else:
                     await mirror.set_mirror_state("ready")
@@ -1725,11 +1728,11 @@ class AptlyWorker:
                 logger.error("aptly worker: mirror with id %d not found", mirror_id)
                 return
 
-            if not mirror.project.is_basemirror:
+            if not mirror.is_basemirror:
                 base_mirror = mirror.basemirror.project.name
                 base_mirror_version = mirror.basemirror.name
 
-            is_basemirror = mirror.project.is_basemirror
+            is_basemirror = mirror.is_basemirror
             mirror_name = mirror.project.name
             mirror_version = mirror.name
             mirror_architectures = mirror.mirror_architectures

@@ -20,6 +20,7 @@ from molior.model.database import Base
 # all models, so that the relationships between them can be set up
 for _module in pkgutil.iter_modules(molior.model.__path__):
     importlib.import_module("molior.model." + _module.name)
+from molior.model.mirror import Mirror, MirrorVersion  # noqa: E402
 from molior.model.project import Project  # noqa: E402
 from molior.model.projectversion import ProjectVersion  # noqa: E402
 from molior.model.sourcerepository import SourceRepository  # noqa: E402
@@ -36,8 +37,9 @@ def db():
 
 
 def make_projectversion(db):
-    base = ProjectVersion(name="13", project=Project(name="trixie", is_mirror=True, is_basemirror=True),
-                          mirror_architectures="{amd64,arm64}")
+    trixie = Project(name="trixie", is_mirror=True)
+    base = ProjectVersion(name="13", project=trixie, mirror_architectures="{amd64,arm64}")
+    db.add(MirrorVersion(mirror=Mirror(project=trixie), projectversion=base, is_basemirror=True))
     dep = ProjectVersion(name="1", project=Project(name="dep"), basemirror=base, dependency_policy="strict")
     repo = SourceRepository(name="pkg", url="https://git.example.com/pkg.git")
     pv = ProjectVersion(name="1", project=Project(name="proj"), basemirror=base, mirror_architectures="{amd64,arm64}",

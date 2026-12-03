@@ -8,10 +8,10 @@ from molior.model.projectversion import ProjectVersion
 
 
 def _mirror(dist, components, workaround, is_basemirror=False):
-    project = SimpleNamespace(is_mirror=True, is_basemirror=is_basemirror, name="mcp")
+    project = SimpleNamespace(is_mirror=True, name="mcp")
     basemirror = SimpleNamespace(project=SimpleNamespace(name="bookworm"), name="12.8")
-    return SimpleNamespace(project=project, name="20250105", basemirror=basemirror, external_repo=False,
-                           mirror_distribution=dist, mirror_components=components,
+    return SimpleNamespace(project=project, name="20250105", is_basemirror=is_basemirror, basemirror=basemirror,
+                           external_repo=False, mirror_distribution=dist, mirror_components=components,
                            mirror_slash_workaround=workaround)
 
 

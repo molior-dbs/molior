@@ -154,7 +154,7 @@ def get_apt_sources(
 
     sources = f"# APT Sources for project {pv.project.name} {pv.name}\n"
     sources += f"# GPG-Key: {apt_url}/{keyfile}\n"
-    if not pv.project.is_basemirror and pv.basemirror:
+    if not pv.is_basemirror and pv.basemirror:
         sources += "# Base Mirror\n"
         sources += f"{pv.basemirror.get_apt_repo()}\n"
 

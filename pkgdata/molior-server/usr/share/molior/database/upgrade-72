@@ -1,0 +1,23 @@
+#!/bin/sh
+
+# mirrorversion.is_basemirror: the mirror type is a property of each mirror version, set when it is created (before,
+# project.is_basemirror was one flag for all versions of a mirror project). The existing versions get the flag of
+# their project, then project.is_basemirror is dropped.
+
+psql -v ON_ERROR_STOP=1 molior <<EOSQL
+
+BEGIN;
+
+ALTER TABLE mirrorversion ADD COLUMN is_basemirror boolean DEFAULT false NOT NULL;
+
+UPDATE mirrorversion SET is_basemirror = true
+    FROM projectversion, project
+    WHERE projectversion.id = mirrorversion.projectversion_id
+      AND project.id = projectversion.project_id
+      AND project.is_basemirror;
+
+ALTER TABLE project DROP COLUMN is_basemirror;
+
+COMMIT;
+
+EOSQL

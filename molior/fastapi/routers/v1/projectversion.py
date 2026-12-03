@@ -60,7 +60,7 @@ def get_projectversions(
     if _basemirror_id:
         query = query.filter(ProjectVersion.basemirror_id == _basemirror_id)
     elif isbasemirror:
-        query = query.filter(Project.is_basemirror.is_(True), ProjectVersion.mirror_state == "ready")
+        query = query.filter(ProjectVersion.is_basemirror, ProjectVersion.mirror_state == "ready")
     else:
         query = query.filter(Project.is_mirror.is_(False))
 

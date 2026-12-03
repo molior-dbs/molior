@@ -30,6 +30,15 @@ from ....tools import array2db, db2array, escape_for_like
 router = APIRouter(prefix="/api2", tags=["mirrors"])
 
 
+def _flat_distribution(dist: str) -> str:
+    """Aptly takes a distribution as flat only if it starts with '.' and ends with '/', e.g. './'."""
+    if dist in ("/", "."):
+        return "./"
+    if dist.startswith(".") and not dist.endswith("/"):
+        return dist + "/"
+    return dist
+
+
 def _lookup_mirror(name: str, version: str, db: Session):
     return (
         db.query(ProjectVersion)
@@ -60,7 +69,7 @@ def get_mirror(name: str, version: str, current_user: CurrentUser = Depends(auth
     basemirror_id = -1
     basemirror_url = ""
     basemirror_name = ""
-    if not mirror.project.is_basemirror and mirror.basemirror:
+    if not mirror.is_basemirror and mirror.basemirror:
         basemirror_id = mirror.basemirror.id
         basemirror_url = mirror.basemirror.get_apt_repo(url_only=True)
         basemirror_name = (
@@ -88,7 +97,7 @@ def get_mirror(name: str, version: str, current_user: CurrentUser = Depends(auth
         "basemirror_name": basemirror_name,
         "distribution": mirror.mirror_distribution,
         "components": mirror.mirror_components,
-        "is_basemirror": mirror.project.is_basemirror,
+        "is_basemirror": mirror.is_basemirror,
         "architectures": db2array(mirror.mirror_architectures),
         "is_locked": mirror.is_locked,
         "with_sources": mirror.mirror_with_sources,
@@ -124,7 +133,7 @@ def get_mirror_dependents(
 
     dependents = []
     nb_results = 0
-    if mirror.project.is_basemirror:
+    if mirror.is_basemirror:
         query = db.query(ProjectVersion).filter(
             ProjectVersion.basemirror_id == mirror.id
         )
@@ -157,7 +166,7 @@ def get_mirror_aptsources(name: str, version: str, db: Session = Depends(get_db)
 
     sources = f"# APT Sources for mirror {name} {version}\n"
     sources += f"# GPG-Key: {apt_url}/{keyfile}\n\n"
-    if mirror.project.is_basemirror:
+    if mirror.is_basemirror:
         sources += "{}\n".format(mirror.get_apt_repo())
     elif mirror.basemirror:
         sources += "{}\n".format(mirror.basemirror.get_apt_repo())
@@ -253,15 +262,14 @@ async def create_mirror(
         mirrorkeyids = []
         mirrorkeyserver = ""
 
-    if mirrordist == "/":
-        mirrordist = "./"
+    mirrordist = _flat_distribution(mirrordist)
 
     mirror_project = db.query(Project).filter(
         func.lower(Project.name) == mirrorname.lower(),
         Project.is_mirror.is_(True),
     ).first()
     if not mirror_project:
-        mirror_project = Project(name=mirrorname, is_mirror=True, is_basemirror=is_basemirror)
+        mirror_project = Project(name=mirrorname, is_mirror=True)
         db.add(mirror_project)
 
     # the mirror row of the project: created with a new mirror project, or by upgrade-70 for the existing ones
@@ -291,7 +299,7 @@ async def create_mirror(
         is_locked=not body.rolling,
     )
     db.add(mirror)
-    db.add(MirrorVersion(mirror=mirror_entry, projectversion=mirror,
+    db.add(MirrorVersion(mirror=mirror_entry, projectversion=mirror, is_basemirror=is_basemirror,
                          autoupdate=bool(body.rolling) and bool(body.autoupdate)))
     db.commit()
 
@@ -347,7 +355,7 @@ class EditMirrorBody(BaseModel):
 def _get_dependents(db, mirror):
     """Return all project versions that depend on this mirror (directly or as basemirror)."""
     dependents = list(mirror.dependents)
-    if mirror.project.is_basemirror:
+    if mirror.is_basemirror:
         dependents.extend(db.query(ProjectVersion).filter(
             ProjectVersion.basemirror_id == mirror.id
         ).all())
@@ -374,6 +382,10 @@ async def update_mirror(
     if not mirrorkey:
         raise HTTPException(status_code=400, detail=f"Mirror keys not found for mirror {mirror.id}")
 
+    # the type is set when the mirror is created
+    if (body.mirrortype.strip() == "1") != mirror.is_basemirror:
+        raise HTTPException(status_code=400, detail="The mirror type cannot be changed")
+
     # a new or failed mirror, or a ready rolling (not locked) one
     if not mirror_can_update(mirror):
         if mirror.mirror_state == "ready":
@@ -398,7 +410,6 @@ async def update_mirror(
         elif mirror.mirror_state != "ready":
             raise HTTPException(status_code=400, detail=f"Mirror cannot be edited in state {mirror.mirror_state}")
 
-    mirrortype = body.mirrortype.strip()
     basemirror = body.basemirror.strip()
     mirrorurl = body.mirrorurl.strip()
     mirrordist = body.mirrordist.strip()
@@ -411,8 +422,7 @@ async def update_mirror(
     dependency_policy = body.dependencylevel.strip()
     mirrorfilter = body.mirrorfilter.strip()
 
-    if mirrordist == "/":
-        mirrordist = "./"
+    mirrordist = _flat_distribution(mirrordist)
 
     if basemirror:
         bm_name, bm_version = basemirror.split("/")
@@ -430,7 +440,6 @@ async def update_mirror(
     mirror.mirror_architectures = "{" + ", ".join(architectures) + "}"
     mirror.mirror_with_sources = mirrorsrc
     mirror.mirror_with_installer = mirrorinst
-    mirror.is_basemirror = mirrortype == "1"
     mirror.mirror_filter = mirrorfilter
     mirror.mirror_filter_with_deps = bool(body.mirrorfilterwithdeps) and bool(mirrorfilter)
     mirror.is_locked = not body.rolling
@@ -442,7 +451,7 @@ async def update_mirror(
         for dep in dependents:
             if dep.is_locked:
                 dep.is_locked = False
-    if mirrortype == "2":
+    if not mirror.is_basemirror:
         mirror.dependency_policy = dependency_policy
 
     if mirrorkeyurl:
@@ -488,7 +497,7 @@ async def rebuild_buildenv(
     ).first()
     if not mirror:
         raise HTTPException(status_code=404, detail=f"Mirror not found {name}/{version}")
-    if not mirror.project.is_basemirror:
+    if not mirror.is_basemirror:
         raise HTTPException(status_code=400, detail="Only a base mirror has build environments")
     if mirror.mirror_state not in ("ready", "error"):
         raise HTTPException(status_code=400,
@@ -560,7 +569,7 @@ async def delete_mirror(
             status_code=412,
             detail=f"Error deleting mirror {mirrorname}: still referenced from project versions",
         )
-    if mirror.project.is_basemirror:
+    if mirror.is_basemirror:
         dependents = db.query(ProjectVersion).filter(
             ProjectVersion.basemirror_id == mirror.id
         ).all()

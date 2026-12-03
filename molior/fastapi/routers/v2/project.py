@@ -92,7 +92,7 @@ def list_project_versions(
         query = query.filter(ProjectVersion.basemirror_id == basemirror_id)
     elif isbasemirror:
         query = query.filter(
-            Project.is_basemirror.is_(True), ProjectVersion.mirror_state == "ready"
+            ProjectVersion.is_basemirror, ProjectVersion.mirror_state == "ready"
         )
     query = query.order_by(ProjectVersion.id.desc())
     total = query.count()
@@ -607,7 +607,7 @@ async def import_projectversion(
     if baseproject:
         bp_name, bp_version = baseproject.split("/")
         pv = db.query(ProjectVersion).join(Project).filter(
-            Project.is_basemirror.is_(False),
+            Project.is_mirror.is_(False),
             func.lower(Project.name) == bp_name.lower(),
             func.lower(ProjectVersion.name) == bp_version.lower(),
         ).first()
@@ -618,7 +618,7 @@ async def import_projectversion(
     else:
         bm_name, bm_version = basemirror.split("/")
         bm = db.query(ProjectVersion).join(Project).filter(
-            Project.is_basemirror.is_(True),
+            ProjectVersion.is_basemirror,
             func.lower(Project.name) == bm_name.lower(),
             func.lower(ProjectVersion.name) == bm_version.lower(),
         ).first()

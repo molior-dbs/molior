@@ -25,8 +25,10 @@ class MirrorVersion(Base):
     State of one version of a mirror (a projectversion of a mirror project).
     A mirror that is not locked (projectversion.is_locked) is a rolling mirror: it can be updated again.
 
-    autoupdate:  a rolling mirror that is updated automatically
-    last_update: time of the last successful update
+    is_basemirror: a base mirror (a distribution with build environments), else an APT repository mirror on top of a
+                   base mirror; set when the mirror is created, it cannot be changed
+    autoupdate:    a rolling mirror that is updated automatically
+    last_update:   time of the last successful update
     """
 
     __tablename__ = "mirrorversion"
@@ -35,7 +37,8 @@ class MirrorVersion(Base):
     mirror_id = Column(ForeignKey("mirror.id", ondelete="CASCADE"), nullable=False, index=True)
     mirror = relationship(Mirror, back_populates="versions")
     projectversion_id = Column(ForeignKey("projectversion.id", ondelete="CASCADE"), nullable=False, unique=True)
-    projectversion = relationship("ProjectVersion")
+    projectversion = relationship("ProjectVersion", back_populates="mirrorversion")
+    is_basemirror = Column(Boolean, nullable=False, default=False)
     autoupdate = Column(Boolean, nullable=False, default=False)
     last_update = Column(DateTime(timezone=True))
 

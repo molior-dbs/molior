@@ -29,6 +29,7 @@ for _module in pkgutil.iter_modules(molior.model.__path__):
     importlib.import_module("molior.model." + _module.name)
 from molior.model.build import Build  # noqa: E402
 from molior.model.chroot import Chroot  # noqa: E402
+from molior.model.mirror import Mirror, MirrorVersion  # noqa: E402
 from molior.model.project import Project  # noqa: E402
 from molior.model.projectversion import ProjectVersion  # noqa: E402
 from molior.fastapi.routers.v2 import mirror as mirror_router  # noqa: E402
@@ -54,9 +55,11 @@ def db():
 
 def basemirror(db, state="ready", is_locked=False, chroots=(("amd64", 1), ("arm64", 1))):
     """A base mirror trixie/13 with its old mirror build, and the given (architecture, number of entries) chroots."""
-    mirror = ProjectVersion(name="13", project=Project(name="trixie", is_mirror=True, is_basemirror=True),
+    project = Project(name="trixie", is_mirror=True)
+    mirror = ProjectVersion(name="13", project=project,
                             mirror_architectures="{amd64,arm64}", mirror_distribution="trixie",
                             mirror_components="main", mirror_state=state, is_locked=is_locked)
+    db.add(MirrorVersion(mirror=Mirror(project=project), projectversion=mirror, is_basemirror=True))
     db.add(mirror)
     db.commit()
     old = Build(createdstamp=NOW, buildtype="mirror", buildstate="successful", projectversion_id=mirror.id)
@@ -146,7 +149,7 @@ def test_rebuild_while_a_chroot_build_runs(db, buildstate):
 
 def test_rebuild_of_a_mirror_that_is_not_a_base_mirror(db):
     mirror, _ = basemirror(db)
-    mirror.project.is_basemirror = False
+    mirror.mirrorversion.is_basemirror = False
     db.commit()
     with pytest.raises(HTTPException) as exc:
         rebuild(db)

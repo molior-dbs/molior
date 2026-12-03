@@ -34,7 +34,7 @@ def _mirror_data(mirror, db):
 
     base_mirror_id = -1
     base_mirror_url = base_mirror_name = ""
-    if not mirror.project.is_basemirror and mirror.basemirror:
+    if not mirror.is_basemirror and mirror.basemirror:
         base_mirror_id = mirror.basemirror.id
         base_mirror_url = mirror.basemirror.get_apt_repo(url_only=True)
         base_mirror_name = f"{mirror.basemirror.project.name}/{mirror.basemirror.name}"
@@ -42,7 +42,7 @@ def _mirror_data(mirror, db):
     # Find locked dependents (for unlock gating in the edit form)
     locked_dependents = []
     dependents = list(mirror.dependents)
-    if mirror.project.is_basemirror:
+    if mirror.is_basemirror:
         dependents.extend(db.query(ProjectVersion).filter(
             ProjectVersion.basemirror_id == mirror.id
         ).all())
@@ -64,7 +64,7 @@ def _mirror_data(mirror, db):
         "basemirror_name": base_mirror_name,
         "distribution": mirror.mirror_distribution,
         "components": mirror.mirror_components,
-        "is_basemirror": mirror.project.is_basemirror,
+        "is_basemirror": mirror.is_basemirror,
         "architectures": db2array(mirror.mirror_architectures),
         "is_locked": mirror.is_locked,
         "with_sources": mirror.mirror_with_sources,
@@ -112,7 +112,7 @@ def get_mirrors(
 
     if q_basemirror:
         bm_query = db.query(ProjectVersion).join(Project).filter(
-            Project.is_basemirror.is_(True), ProjectVersion.is_deleted.is_(False)
+            ProjectVersion.is_basemirror, ProjectVersion.is_deleted.is_(False)
         )
         for term in re.split("[/ ]", q_basemirror):
             if term:
@@ -126,9 +126,9 @@ def get_mirrors(
     if url:
         query = query.filter(ProjectVersion.mirror_url.ilike(f"%{url}%"))
     if basemirror:
-        query = query.filter(Project.is_basemirror.is_(True), ProjectVersion.mirror_state == "ready")
+        query = query.filter(ProjectVersion.is_basemirror, ProjectVersion.mirror_state == "ready")
     elif is_basemirror:
-        query = query.filter(Project.is_basemirror.is_(True))
+        query = query.filter(ProjectVersion.is_basemirror)
 
     query = query.order_by(func.lower(Project.name), func.lower(ProjectVersion.name).desc())
     total = query.count()

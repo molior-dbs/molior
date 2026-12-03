@@ -1,4 +1,4 @@
-from sqlalchemy import Column, ForeignKey, Integer, String, Enum, Boolean, func, select, text
+from sqlalchemy import Column, ForeignKey, Integer, String, Enum, Boolean, exists, func, select, text
 from sqlalchemy.orm import relationship, object_session
 from sqlalchemy.ext.hybrid import hybrid_property
 
@@ -15,7 +15,7 @@ from .buildcounts import projectversion_build_counts
 # reeded for relations:
 from . import sourcerepository    # noqa: F401
 from . import mirrorkey    # noqa: F401
-from . import mirror    # noqa: F401
+from .mirror import MirrorVersion
 
 MIRROR_STATES = ["undefined", "new", "created", "updating", "publishing", "init_error", "error", "ready"]
 DEPENDENCY_POLICIES = ["strict", "distribution", "any"]
@@ -73,6 +73,18 @@ class ProjectVersion(Base):
     s3_endpoint = Column(String)
     s3_path = Column(String)
     builds = relationship("Build")
+    mirrorversion = relationship(MirrorVersion, uselist=False, back_populates="projectversion")
+
+    @hybrid_property
+    def is_basemirror(self):
+        """
+        True for a base mirror (the flag of its mirrorversion row), False for an APT repository mirror and a project
+        """
+        return bool(self.mirrorversion and self.mirrorversion.is_basemirror)
+
+    @is_basemirror.expression
+    def is_basemirror(cls):
+        return exists().where(MirrorVersion.projectversion_id == cls.id, MirrorVersion.is_basemirror.is_(True))
 
     @hybrid_property
     def fullname(self):
@@ -111,7 +123,7 @@ class ProjectVersion(Base):
         if not apt_url:
             apt_url = cfg.aptly.get("apt_url")
 
-        if self.project.is_basemirror:
+        if self.is_basemirror:
             url = "{0}/{1}/{2}".format(apt_url, self.project.name, self.name)
             dist = "missing"
             if self.mirror_distribution:
@@ -374,7 +386,7 @@ def find_basemirror_or_baseproject(db, basemirror=None, baseproject=None):
     if baseproject:
         baseproject_name, baseproject_version = baseproject.split("/")
         pv = db.query(ProjectVersion).join(Project).filter(
-                Project.is_basemirror.is_(False),
+                Project.is_mirror.is_(False),
                 func.lower(Project.name) == baseproject_name.lower(),
                 func.lower(ProjectVersion.name) == baseproject_version.lower()).first()
         if not pv:
@@ -384,7 +396,7 @@ def find_basemirror_or_baseproject(db, basemirror=None, baseproject=None):
     else:
         basemirror_name, basemirror_version = basemirror.split("/")
         bm = db.query(ProjectVersion).join(Project).filter(
-                Project.is_basemirror.is_(True),
+                ProjectVersion.is_basemirror,
                 func.lower(Project.name) == basemirror_name.lower(),
                 func.lower(ProjectVersion.name) == basemirror_version.lower()).first()
         if not bm:
