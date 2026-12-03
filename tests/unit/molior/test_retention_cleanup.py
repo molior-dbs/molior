@@ -242,7 +242,7 @@ def weekly_run(db, remove_ok=True, dryrun="false"):
         repos[project_version] = repo
         return repo
 
-    aptly = MagicMock(cleanup=AsyncMock())
+    aptly = MagicMock(cleanup=AsyncMock(return_value=True))
     with patch.object(worker_aptly, "Session", TestSession), \
          patch.object(worker_aptly, "DebianRepository", side_effect=repository), \
          patch.object(worker_aptly, "get_aptly_connection", return_value=aptly), \

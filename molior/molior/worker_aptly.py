@@ -1,7 +1,8 @@
 import asyncio
 import aiohttp
 import operator
-from datetime import datetime, timezone
+import time
+from datetime import datetime, timedelta, timezone
 
 from os import mkdir
 from shutil import rmtree
@@ -1754,6 +1755,8 @@ class AptlyWorker:
             if dryrun:
                 await buildlog(cleanup_build_id, "I: dry run: %d build(s) and %d package(s) would be deleted\n"
                                % (len(build_ids), sum(len(pkgs) for pkgs in packages.values())))
+                await buildlog(cleanup_build_id, "I: dry run: a run would end with aptly db cleanup (can take hours, "
+                               "other aptly tasks wait meanwhile)\n")
                 await cleanup_build.set_successful()
                 session.commit()
                 await self._log_done(cleanup_build_id, no_header_newline=False)
@@ -1797,11 +1800,24 @@ class AptlyWorker:
             await buildlog(cleanup_build_id, "I: deleted %d build(s)\n" % len(build_ids))
 
             # after the deletes: removes the files that are not used any more from the aptly pool
+            async def log(msg):
+                await buildlog(cleanup_build_id, msg)
+
+            await buildlog(cleanup_build_id, "I: aptly db cleanup started at %s, it can take hours: publishing, "
+                           "mirror updates and the other aptly tasks wait until it ends\n"
+                           % datetime.now(timezone.utc).strftime("%H:%M:%S UTC"))
+            start = time.monotonic()
             try:
-                await get_aptly_connection().cleanup()
+                ok = await get_aptly_connection().cleanup(log=log)
             except Exception as exc:
                 logger.exception(exc)
                 await buildlog(cleanup_build_id, "E: aptly db cleanup failed: %s\n" % exc)
+                ok = False
+            duration = timedelta(seconds=int(time.monotonic() - start))
+            if ok:
+                await buildlog(cleanup_build_id, "I: aptly db cleanup done after %s\n" % duration)
+            else:
+                await buildlog(cleanup_build_id, "E: aptly db cleanup failed after %s\n" % duration)
                 failed_pvs.add(None)
 
             if failed_pvs:
