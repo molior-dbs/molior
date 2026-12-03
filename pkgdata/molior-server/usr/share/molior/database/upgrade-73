@@ -1,0 +1,9 @@
+#!/bin/sh
+
+# cleanup_dryrun: the weekly cleanup only logs what it would delete, until an admin switches the dry run off
+
+psql -v ON_ERROR_STOP=1 molior <<EOSQL
+
+INSERT INTO metadata (name, value) values ('cleanup_dryrun', 'true');
+
+EOSQL

@@ -221,9 +221,11 @@ def test_weekly_cleanup_max_deletes_the_oldest(db, repo):
 
 
 @contextmanager
-def weekly_run(db, remove_ok=True):
+def weekly_run(db, remove_ok=True, dryrun="false"):
     """Runs AptlyWorker._cleanup on the test database, aptly is mocked."""
     db.add(worker_aptly.MetaData(name="cleanup_active", value="true"))
+    if dryrun is not None:
+        db.add(worker_aptly.MetaData(name="cleanup_dryrun", value=dryrun))
     db.commit()
 
     class TestSession:
@@ -294,3 +296,21 @@ def test_weekly_cleanup_keeps_builds_if_removing_packages_fails(db, repo):
     assert {v for v, _, _ in debs_of(db, pv)} == {"1.0", "1.1"}
     cleanup = db.query(Build).filter(Build.buildtype == "cleanup").one()
     assert cleanup.buildstate == "build_failed"
+
+
+@pytest.mark.parametrize("dryrun", ["true", None])  # None: no metadata, dry run by default
+def test_weekly_cleanup_dry_run_deletes_nothing(db, repo, dryrun):
+    pv = projectversion(db, "1", keep=1)
+    with_basemirror(db, pv)
+    version(db, repo, "1.0", [(pv, "amd64", "successful")])
+    version(db, repo, "1.1", [(pv, "amd64", "successful")])
+    builds = db.query(Build).count()
+
+    with weekly_run(db, dryrun=dryrun) as (repos, aptly):
+        assert repos == {}
+        aptly.cleanup.assert_not_awaited()
+        logged = "".join(c.args[1] for c in worker_aptly.buildlog.await_args_list)
+    assert "dry run" in logged and "pkg 1.0 in proj-1/1" in logged
+    assert db.query(Build).count() == builds + 1  # only the cleanup build
+    cleanup = db.query(Build).filter(Build.buildtype == "cleanup").one()
+    assert cleanup.buildstate == "successful"

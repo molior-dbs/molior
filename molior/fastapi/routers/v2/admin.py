@@ -34,6 +34,7 @@ class CleanupBody(BaseModel):
     cleanup_active: Optional[str] = None
     cleanup_weekdays: Optional[str] = None
     cleanup_time: Optional[str] = None
+    cleanup_dryrun: Optional[str] = None
 
 
 @router.get("/cleanup")
@@ -41,10 +42,13 @@ def get_cleanup(current_user: CurrentUser = Depends(require_admin), db: Session 
     active = db.query(MetaData).filter_by(name="cleanup_active").first()
     time_ = db.query(MetaData).filter_by(name="cleanup_time").first()
     weekdays = db.query(MetaData).filter_by(name="cleanup_weekdays").first()
+    dryrun = db.query(MetaData).filter_by(name="cleanup_dryrun").first()
     return {
         "cleanup_active": active.value if active else None,
         "cleanup_time": time_.value if time_ else None,
         "cleanup_weekdays": weekdays.value.split(",") if weekdays else None,
+        # missing: dry run, as in the cleanup job
+        "cleanup_dryrun": dryrun.value if dryrun else "true",
     }
 
 
@@ -57,6 +61,8 @@ def set_cleanup(
     _upsert(db, "cleanup_active", body.cleanup_active)
     _upsert(db, "cleanup_weekdays", body.cleanup_weekdays)
     _upsert(db, "cleanup_time", body.cleanup_time)
+    if body.cleanup_dryrun is not None:
+        _upsert(db, "cleanup_dryrun", body.cleanup_dryrun)
     db.commit()
     return "Cleanup job is being configured"
 

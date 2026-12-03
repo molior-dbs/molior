@@ -64,6 +64,7 @@ function CleanupTab() {
             cleanupActive:   data.cleanup_active === 'true' || data.cleanup_active === true,
             cleanupTime:     data.cleanup_time ?? '00:00',
             cleanupWeekdays: activeDays,
+            cleanupDryrun:   data.cleanup_dryrun !== 'false',
           }}
           onClose={saved => {
             setModal(false);
@@ -80,6 +81,12 @@ function CleanupTab() {
               <td className="pe-4 py-1" style={{ whiteSpace: 'nowrap' }}><strong>Cleanup Active</strong></td>
               <td className="py-1">
                 <i className={`bi ${data.cleanup_active === 'true' || data.cleanup_active === true ? 'bi-check-lg text-success' : 'bi-dash text-muted'}`} />
+              </td>
+            </tr>
+            <tr>
+              <td className="pe-4 py-1" style={{ whiteSpace: 'nowrap' }}><strong>Dry Run</strong></td>
+              <td className="py-1">
+                <i className={`bi ${data.cleanup_dryrun !== 'false' ? 'bi-check-lg text-success' : 'bi-dash text-muted'}`} />
               </td>
             </tr>
             <tr>
@@ -109,6 +116,7 @@ function CleanupTab() {
 
 function CleanupModal({ initial, onClose }) {
   const [active,   setActive]   = useState(initial.cleanupActive);
+  const [dryrun,   setDryrun]   = useState(initial.cleanupDryrun);
   const [days,     setDays]     = useState(initial.cleanupWeekdays);
   const [hour,     setHour]     = useState(() => {
     const [h] = (initial.cleanupTime ?? '00:00').split(':').map(Number);
@@ -132,6 +140,7 @@ function CleanupModal({ initial, onClose }) {
         cleanupActive:   active,
         cleanupWeekdays: days.join(','),
         cleanupTime:     `${pad(hour)}:${pad(minute)}`,
+        cleanupDryrun:   dryrun,
       });
       onClose(true);
     } catch (e) {
@@ -189,6 +198,16 @@ function CleanupModal({ initial, onClose }) {
                      checked={active} onChange={e => setActive(e.target.checked)} />
               <label className="form-check-label fw-semibold" htmlFor="cleanup-active">Cleanup Active</label>
             </div>
+            {active && (
+              <div className="form-check ms-4 mt-1">
+                <input className="form-check-input" type="checkbox" id="cleanup-dryrun"
+                       checked={dryrun} onChange={e => setDryrun(e.target.checked)} />
+                <label className="form-check-label" htmlFor="cleanup-dryrun">Dry Run</label>
+                <div className="form-text">
+                  Deletes nothing: the cleanup build only logs what a run would delete.
+                </div>
+              </div>
+            )}
           </div>
           <div className="modal-footer">
             <button className="btn btn-secondary" onClick={() => onClose(false)} disabled={busy}>Cancel</button>

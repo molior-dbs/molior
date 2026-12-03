@@ -23,11 +23,12 @@ export async function fetchCleanup() {
   return request('GET', apiUrl('/api2/cleanup'));
 }
 
-export async function saveCleanup({ cleanupActive, cleanupWeekdays, cleanupTime }) {
+export async function saveCleanup({ cleanupActive, cleanupWeekdays, cleanupTime, cleanupDryrun }) {
   return request('PUT', apiUrl('/api2/cleanup'), {
     cleanup_active:   String(cleanupActive),
     cleanup_weekdays: cleanupWeekdays,  // comma-separated day names
     cleanup_time:     cleanupTime,      // "HH:MM"
+    cleanup_dryrun:   String(cleanupDryrun),
   });
 }
 

@@ -1659,15 +1659,20 @@ class AptlyWorker:
                 logger.info("cleanup job disabled, skipping the run")
                 return
 
-        with Session() as session:
-            mirrors = session.query(ProjectVersion).join(Project).filter(Project.is_mirror).all()
-            for mirror in mirrors:
-                if mirror.mirror_state in ["updating", "publishing"]:
-                    # FIXME: postpone if mirroring is active
-                    logger.error("aptly cleanup: cannot start, mirroring is active for mirror with id %d", mirror.id)
-                    return
+            # missing or anything but "false": dry run (safe default)
+            dryrun = session.query(MetaData).filter_by(name="cleanup_dryrun").first()
+            dryrun = not dryrun or dryrun.value.lower() != "false"
 
-        logger.info("aptly worker: running weekly cleanup")
+        if not dryrun:
+            with Session() as session:
+                mirrors = session.query(ProjectVersion).join(Project).filter(Project.is_mirror).all()
+                for mirror in mirrors:
+                    if mirror.mirror_state in ["updating", "publishing"]:
+                        # FIXME: postpone if mirroring is active
+                        logger.error("aptly cleanup: cannot start, mirroring is active for mirror with id %d", mirror.id)
+                        return
+
+        logger.info("aptly worker: running weekly cleanup%s", " (dry run)" if dryrun else "")
         with Session() as session:
             cleanup_build = Build(
                 version=None,
@@ -1677,7 +1682,7 @@ class AptlyWorker:
                 sourcename="Cleanup",
                 buildstate="scheduled",
                 buildtype="cleanup",
-                title="Cleanup",
+                title="Cleanup (dry run)" if dryrun else "Cleanup",
                 sourcerepository=None,
                 maintainer=None,
             )
@@ -1693,14 +1698,35 @@ class AptlyWorker:
                 cleanup_max = int(t.value)
 
             units = weekly_cleanup_selection(session, datetime.now(timezone.utc), cleanup_max)
-            await buildlog(cleanup_build_id, "I: deleting %d version(s) (at most %d per run)\n" % (len(units), cleanup_max))
+            if dryrun:
+                await buildlog(cleanup_build_id, "I: dry run: nothing is deleted, the log lists what a run would delete\n")
+            await buildlog(cleanup_build_id, "I: %d version(s) to delete (at most %d per run)\n" % (len(units), cleanup_max))
             for pv, sourcename, version, debs in units:
-                await buildlog(cleanup_build_id, "I: %s %s in %s/%s: deleting %d deb build(s) (%s)\n" % (
+                await buildlog(cleanup_build_id, "I: %s %s in %s/%s: %d deb build(s): %s\n" % (
                     sourcename, version, pv.project.name, pv.name, len(debs),
-                    ", ".join("%s %s" % (d.architecture, d.buildstate) for d in debs)))
+                    ", ".join("#%d %s %s" % (d.id, d.architecture, d.buildstate) for d in debs)))
 
             debs = [deb for unit in units for deb in unit[3]]
             build_ids, packages = retention_delete(debs)
+
+            deb_ids = {deb.id for deb in debs}
+            parents = [build_id for build_id in build_ids if build_id not in deb_ids]
+            if parents:
+                await buildlog(cleanup_build_id, "I: source and top builds to delete (no deb build left): %s\n"
+                               % ", ".join("#%d" % build_id for build_id in parents))
+            for pv_id, pkgs in packages.items():
+                pv = session.query(ProjectVersion).filter(ProjectVersion.id == pv_id).first()
+                await buildlog(cleanup_build_id, "I: packages to remove from %s/%s: %s\n" % (
+                    pv.project.name, pv.name, ", ".join("%s_%s_%s" % pkg for pkg in pkgs)))
+
+            if dryrun:
+                await buildlog(cleanup_build_id, "I: dry run: %d build(s) and %d package(s) would be deleted\n"
+                               % (len(build_ids), sum(len(pkgs) for pkgs in packages.values())))
+                await cleanup_build.set_successful()
+                session.commit()
+                await self._log_done(cleanup_build_id, no_header_newline=False)
+                logger.info("aptly worker: weekly cleanup dry run done, %d build(s) would be deleted", len(build_ids))
+                return
 
             # remove the packages from the repositories; if this fails for a projectversion, its builds are kept
             failed_pvs = set()
