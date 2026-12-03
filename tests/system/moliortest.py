@@ -2,6 +2,7 @@
 modules can import it (several conftest.py files share the module name conftest)."""
 import os
 
+import pytest
 import requests
 
 MOLIOR_URL = os.environ.get("MOLIOR_URL", "http://web:8000").rstrip("/")
@@ -37,3 +38,14 @@ class Api:
         r = self.post("/api/login", json={"username": username, "password": password})
         assert r.status_code == 200, r.text
         return self
+
+
+def ready_basemirror(api):
+    """(name/version, architectures) of a ready base mirror (created by the valid-1.4 suite, which runs before); skips
+    the test without one. A project version needs a ready base mirror."""
+    r = api.get("/api/mirrors", params={"basemirror": "true", "page_size": 100})
+    assert r.status_code == 200, r.text
+    mirror = next(iter(r.json()["results"]), None)
+    if not mirror:
+        pytest.skip("no ready base mirror (run with the valid-1.4 suite)")
+    return f"{mirror['name']}/{mirror['version']}", mirror["architectures"]

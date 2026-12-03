@@ -36,6 +36,7 @@ from ....model.sourepprover import SouRepProVer
 from ....molior.configuration import Configuration
 from ....aptly.api import get_aptly_connection
 from ....molior.queues import buildlog, buildlogdone, buildlogtitle, enqueue_aptly, enqueue_task
+from ....molior.versions import older_version
 from ....tools import array2db, db2array, escape_for_like, is_name_valid
 
 # Session factory for background tasks (no request context / no get_db dependency)
@@ -1419,8 +1420,17 @@ async def _finalize_extbuild(build_id, projectversion_id, srcbuild_id, files, ar
             Build.sourcename == sourcename,
             Build.version == build_version,
         ).first()
+        error = None
         if existing:
-            await buildlog(build_id, "E: build for %s/%s already exists\n" % (sourcename, build_version))
+            error = "E: build for %s/%s already exists\n" % (sourcename, build_version)
+        else:
+            # prevent releasing older versions, as for the builds from git
+            higher = await older_version(db, build_version, projectversion_id, sourcename=sourcename,
+                                         exclude_parent_id=srcbuild_id)
+            if higher:
+                error = "E: version %s is lower than existing %s\n" % (build_version, higher)
+        if error:
+            await buildlog(build_id, error)
             await build.set_failed()
             await buildlogtitle(build_id, "Done", no_footer_newline=True, no_header_newline=False)
             await srcbuild.set_failed()

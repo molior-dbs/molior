@@ -1,8 +1,10 @@
 """Build log header: every build log starts with the title of the build, written when the build is created, so
 messages logged before the first step of a build (errors of the scheduler or of a retry) are below a title.
 
-The base mirror and the repository do not exist (hosts in .invalid): the mirror build and the clone fail at once.
-The deb build test uses a deb build of the valid-1.4 suite, which runs before."""
+The mirror test creates a base mirror that does not exist (host in .invalid), its build fails at once. The clone test
+uses a ready base mirror of the valid-1.4 suite (a project version needs a ready base mirror) and a repository that
+does not exist (host in .invalid), the clone fails at once. The deb build test uses a deb build of the valid-1.4
+suite, which runs before."""
 import os
 import re
 import subprocess
@@ -11,7 +13,7 @@ import uuid
 
 import pytest
 
-from moliortest import Api, ADMIN_PASSWORD
+from moliortest import Api, ADMIN_PASSWORD, ready_basemirror
 
 NAMESPACE = os.environ.get("MOLIOR_NAMESPACE", "molior")
 TITLE = re.compile(r"\| molior: (.+?) +\w{3}, \d")
@@ -63,19 +65,16 @@ def test_mirror_build_log(admin):
 
 
 def test_clone_build_log(admin):
+    basemirror, architectures = ready_basemirror(admin)
     suffix = uuid.uuid4().hex[:8]
-    mirror, project, repo = f"hdr-bm-{suffix}", f"hdr-{suffix}", f"hdr-{suffix}"
-    r = admin.post("/api2/mirror", json={
-        "mirrorname": mirror, "mirrorversion": "1", "mirrortype": "1", "mirrorurl": "http://mirror.invalid/debian",
-        "mirrordist": "stable", "mirrorcomponents": "main", "architectures": ["amd64"]})
-    assert r.status_code == 200, r.text
+    project, repo = f"hdr-{suffix}", f"hdr-{suffix}"
     assert admin.post("/api/projects", json={"name": project}).status_code == 200
     r = admin.post(f"/api2/projectbase/{project}/versions", json={
-        "name": "1", "basemirror": f"{mirror}/1", "architectures": ["amd64"], "dependency_policy": "strict",
+        "name": "1", "basemirror": basemirror, "architectures": architectures[:1], "dependency_policy": "strict",
         "cibuilds": False, "description": "build log header test"})
     assert r.status_code == 200, r.text
     url = f"https://git.invalid/test/{repo}.git"
-    r = admin.post(f"/api2/project/{project}/1/repositories", json={"url": url, "architectures": ["amd64"]})
+    r = admin.post(f"/api2/project/{project}/1/repositories", json={"url": url, "architectures": architectures[:1]})
     assert r.status_code == 200, r.text
     deadline = time.time() + 60
     while not (found := [b for b in builds(admin, search=repo) if b["buildtype"] == "build"]):

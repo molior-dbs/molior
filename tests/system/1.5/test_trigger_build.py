@@ -1,8 +1,9 @@
 """Web UI: the Trigger build dialog. Every place that offers "Trigger build" opens the same dialog as molior 1.4:
 git ref (required), the unlocked dependent project versions as targets, and Force CI. Ok sends POST /api/build.
 
-The base mirror and the repository do not exist (hosts in .invalid): the mirror and the clone fail at once and no
-real build runs, but the objects exist in the database, which is all the dialog needs."""
+The project version is on a ready base mirror of the valid-1.4 suite (a project version needs a ready base mirror).
+The repository does not exist (host in .invalid): the clone fails at once and no real build runs, but the objects
+exist in the database, which is all the dialog needs."""
 import json
 import uuid
 
@@ -13,7 +14,7 @@ from selenium.webdriver.common.by import By
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.ui import WebDriverWait
 
-from moliortest import Api, MOLIOR_URL, ADMIN_PASSWORD
+from moliortest import Api, MOLIOR_URL, ADMIN_PASSWORD, ready_basemirror
 from webtest import start_browser, stop_browser, wait, login
 
 # collects the POST requests of the page with their response (the request still goes to the server)
@@ -34,21 +35,19 @@ VISIBLE_MENU = "//ul[contains(@class, 'dropdown-menu') and contains(@class, 'sho
 
 @pytest.fixture(scope="module")
 def setup():
-    """A base mirror, a project version on it and a repository in the project version."""
+    """A project version on a ready base mirror and a repository in the project version."""
     admin = Api().login("admin", ADMIN_PASSWORD)
+    basemirror, architectures = ready_basemirror(admin)
     suffix = uuid.uuid4().hex[:8]
-    mirror, project, version, repo = f"bm-{suffix}", f"trigger-{suffix}", "1", f"trigger-{suffix}"
-    r = admin.post("/api2/mirror", json={
-        "mirrorname": mirror, "mirrorversion": "1", "mirrortype": "1", "mirrorurl": "http://mirror.invalid/debian",
-        "mirrordist": "stable", "mirrorcomponents": "main", "architectures": ["amd64"]})
-    assert r.status_code == 200, r.text
+    project, version, repo = f"trigger-{suffix}", "1", f"trigger-{suffix}"
     assert admin.post("/api/projects", json={"name": project}).status_code == 200
     r = admin.post(f"/api2/projectbase/{project}/versions", json={
-        "name": version, "basemirror": f"{mirror}/1", "architectures": ["amd64"], "dependency_policy": "strict",
+        "name": version, "basemirror": basemirror, "architectures": architectures[:1], "dependency_policy": "strict",
         "cibuilds": False, "description": "trigger build test"})
     assert r.status_code == 200, r.text
     url = f"https://git.invalid/test/{repo}.git"
-    r = admin.post(f"/api2/project/{project}/{version}/repositories", json={"url": url, "architectures": ["amd64"]})
+    r = admin.post(f"/api2/project/{project}/{version}/repositories",
+                   json={"url": url, "architectures": architectures[:1]})
     assert r.status_code == 200, r.text
     repos = admin.get(f"/api2/project/{project}/{version}/repositories").json()["results"]
     return {"api": admin, "project": project, "version": version, "repo": repo, "url": url,
