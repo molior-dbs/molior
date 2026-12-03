@@ -1,5 +1,5 @@
 """
-"Rebuild Build Environments" of a base mirror (POST /api2/mirror/{name}/{version}/buildenv,
+"Rebuild Environments" of a base mirror (POST /api2/mirror/{name}/{version}/buildenv,
 molior/fastapi/routers/v2/mirror.py): a new mirror build with new chroot builds below it. The existing chroot entry
 of each architecture is reused (one entry per base mirror and architecture), it is not ready while its build runs,
 so that the builds of the base mirror wait.
@@ -36,7 +36,7 @@ from molior.fastapi.routers.v2 import mirror as mirror_router  # noqa: E402
 from molior.molior import worker_aptly  # noqa: E402
 
 NOW = datetime.now(timezone.utc)  # SQLite needs a datetime (the column default is the SQL now())
-ADMIN = SimpleNamespace(is_admin=True)
+ADMIN = SimpleNamespace(is_admin=True, username="admin")
 
 
 @pytest.fixture
@@ -97,7 +97,7 @@ def test_rebuild_creates_a_new_mirror_build_with_new_chroot_builds(db, is_locked
 
     new = db.query(Build).filter(Build.buildtype == "mirror", Build.id != old.id).one()
     assert result == {"build_id": new.id}
-    assert new.title == "Rebuild Build Environments"
+    assert new.title == "Rebuild Environments"
     assert new.projectversion_id == mirror.id
     chroot_builds = db.query(Build).filter(Build.parent_id == new.id).all()
     assert sorted(b.architecture for b in chroot_builds) == ["amd64", "arm64"]

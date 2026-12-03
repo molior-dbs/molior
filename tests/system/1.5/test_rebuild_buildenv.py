@@ -1,4 +1,4 @@
-"""Rebuild Build Environments of a base mirror (POST /api2/mirror/{name}/{version}/buildenv): admin only, and not for
+"""Rebuild Environments of a base mirror (POST /api2/mirror/{name}/{version}/buildenv): admin only, and not for
 a mirror without build environments (the base mirror here does not exist, host in .invalid, it is in init_error).
 The rebuild itself needs a mirror that can be downloaded, it is covered by the unit tests."""
 import time

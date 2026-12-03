@@ -4,7 +4,7 @@
  * Columns: type (base mirror flag) · state · name/version · components ·
  *          architectures · basemirror · url · actions
  *
- * Actions: Details · Edit · Copy · Update · Rebuild Build Environments · Delete (MirrorMenuItems, as on the mirror page)
+ * Actions: Details · Edit · Copy · Update · Rebuild Environments · Delete (MirrorMenuItems, as on the mirror page)
  * Header:  + Create button
  */
 import React, { useState, useEffect, useRef } from 'react';
@@ -101,7 +101,7 @@ export default function MirrorListPage() {
       )}
       {modal?.type === 'rebuildbuildenv' && (
         <ConfirmModal
-          title="Rebuild Build Environments"
+          title="Rebuild Environments"
           body={`The build environments of ${modal.mirror.name}/${modal.mirror.version} will be rebuilt for all architectures, in a new build. The builds of the mirror wait until they are built.`}
           onConfirm={() => rebuildBuildEnvironments(modal.mirror.name, modal.mirror.version)}
           onClose={closeModal}

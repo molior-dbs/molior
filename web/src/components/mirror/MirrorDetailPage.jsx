@@ -408,7 +408,7 @@ export default function MirrorDetailPage() {
       )}
       {modal?.type === 'rebuildbuildenv' && mirror && (
         <ConfirmModal
-          title="Rebuild Build Environments"
+          title="Rebuild Environments"
           body={`The build environments of ${mirror.name}/${mirror.version} will be rebuilt for all architectures, in a new build. The builds of the mirror wait until they are built.`}
           onConfirm={() => rebuildBuildEnvironments(mirror.name, mirror.version)}
           onClose={closeModal}

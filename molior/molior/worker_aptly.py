@@ -706,8 +706,7 @@ async def finalize_mirror(build_id, base_mirror, base_mirror_version,
                     # the publish is done, the next update takes the published snapshot from aptly
                     logger.warning("mirror %s: cleanup of snapshot %s failed: %s", mirrorname, old, exc)
 
-            # a rolling base mirror keeps its build environments on an update, "Rebuild Build Environments" renews
-            # them
+            # a rolling base mirror keeps its build environments on an update, "Rebuild Environments" renews them
             if mirror.is_basemirror and not switch:
                 await create_chroots(mirror, build, mirror_project, mirror_version, session)
             else:
@@ -730,9 +729,11 @@ async def create_chroots(mirror, build, mirror_project, mirror_version, session)
     A base mirror has one chroot entry per architecture: an existing one is used for the new chroot build (further
     entries are removed), it is not ready until the build environment is built, the builds of the base mirror wait.
     """
-    for arch_name in db2array(mirror.mirror_architectures):
-        await build.log("I: starting chroot environments build\n")
-
+    archs = db2array(mirror.mirror_architectures)
+    await build.log(f"I: build environments of {mirror_project}/{mirror_version}: distribution "
+                    f"{mirror.mirror_distribution}, components {mirror.mirror_components}, "
+                    f"architectures {', '.join(archs)}\n")
+    for arch_name in archs:
         chroot_build = Build(
             version=mirror_version,
             git_ref=None,
@@ -773,6 +774,10 @@ async def create_chroots(mirror, build, mirror_project, mirror_version, session)
             session.add(chroot)
         session.commit()
 
+        await build.log(f"I: {arch_name}: build #{chroot_build.id} scheduled\n")
+        if len(chroots) > 1:
+            await build.log(f"W: {arch_name}: {len(chroots) - 1} more build environment entries removed\n")
+
         # create chroot build envs
         args = {"buildenv": [
                 chroot.id,
@@ -786,6 +791,9 @@ async def create_chroots(mirror, build, mirror_project, mirror_version, session)
                 chroot.get_mirror_keys(),
                 ]}
         await enqueue_task(args)
+
+    await build.log(f"I: {len(archs)} build environments scheduled, the builds of {mirror_project}/{mirror_version} "
+                    "wait until they are built\n")
 
 
 # deb build states that are not final yet

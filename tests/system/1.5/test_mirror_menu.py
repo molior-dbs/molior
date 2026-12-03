@@ -16,7 +16,7 @@ from moliortest import Api, MOLIOR_URL, ADMIN_PASSWORD
 from webtest import start_browser, stop_browser, wait, login
 
 VISIBLE_MENU = "//ul[contains(@class, 'dropdown-menu') and contains(@class, 'show')]"
-BASEMIRROR_ITEMS = ["Edit", "Copy", "Update", "Rebuild Build Environments", "Delete"]
+BASEMIRROR_ITEMS = ["Edit", "Copy", "Update", "Rebuild Environments", "Delete"]
 
 
 @pytest.fixture(scope="module")

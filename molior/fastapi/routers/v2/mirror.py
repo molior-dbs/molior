@@ -485,7 +485,7 @@ async def rebuild_buildenv(
     db: Session = Depends(get_db),
 ):
     """
-    Rebuild Build Environments of a base mirror (also a locked one): a new mirror build with a new chroot build per
+    Rebuild Environments of a base mirror (also a locked one): a new mirror build with a new chroot build per
     architecture. The mirror is updating and the builds of the base mirror wait until the build environments are
     built. The old builds are kept.
     """
@@ -515,10 +515,10 @@ async def rebuild_buildenv(
         git_ref=None,
         ci_branch=None,
         is_ci=False,
-        sourcename=f"Rebuild Build Environments {mirror.project.name}/{mirror.name}",
+        sourcename=f"Rebuild Environments {mirror.project.name}/{mirror.name}",
         buildstate="new",
         buildtype="mirror",
-        title="Rebuild Build Environments",
+        title="Rebuild Environments",
         sourcerepository=None,
         maintainer=None,
         projectversion_id=mirror.id,
@@ -528,6 +528,9 @@ async def rebuild_buildenv(
     build.log_state("created")
     await build.build_added()
     await build.set_building()
+    await build.log(f"I: rebuilding the build environments of base mirror {mirror.project.name}/{mirror.name} "
+                    f"(state {mirror.mirror_state}{', locked' if mirror.is_locked else ''}, "
+                    f"requested by {current_user.username})\n")
     await mirror.set_mirror_state("updating")
     db.commit()
 
