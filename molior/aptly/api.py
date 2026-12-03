@@ -332,13 +332,14 @@ class AptlyApi:
         return tasks
 
     async def mirror_delete(self, base_mirror, base_mirror_version, mirror, version, mirror_distribution, components,
-                            slash_workaround=False):
+                            slash_workaround=False, log=None):
         """
         Delete a mirror from aptly and DB.
 
         Args:
             mirror (str): The mirror's name.
             version (str): The mirror's version.
+            log: optional async function, gets the warnings for the build log
 
         Raises:
             molior.aptly.errors.AptlyError: If a known error occurs while
@@ -346,19 +347,24 @@ class AptlyApi:
         """
         name, publish_name = self.get_aptly_names(base_mirror, base_mirror_version, mirror, version, is_mirror=True)
 
+        async def warn(msg):
+            logger.warning(msg)
+            if log:
+                await log("W: %s\n" % msg)
+
         # remove publish (may fail)
         try:
             dist = self.publish_dist_url(mirror_distribution, slash_workaround)
             task = await self.DELETE(f"/publish/{publish_name}/{dist}")
             await self.wait_task(task["ID"])
         except Exception:
-            logger.warning("Error deleting mirror publish {} ({})".format(publish_name, mirror_distribution))
+            await warn("Error deleting mirror publish {} ({})".format(publish_name, mirror_distribution))
 
         # remove snapshots (may fail)
         try:
             await self.mirror_snapshot_delete(base_mirror, base_mirror_version, mirror, version, components)
         except Exception:
-            logger.warning("Error deleting mirror snapshot {}/{}".format(publish_name, mirror_distribution))
+            await warn("Error deleting mirror snapshot {}/{}".format(publish_name, mirror_distribution))
 
         # remove mirrors
         if components:
@@ -367,13 +373,13 @@ class AptlyApi:
                     task = await self.DELETE(f"/mirrors/{quote(name + '-' + component, safe='')}")
                     await self.wait_task(task["ID"])
                 except Exception:
-                    logger.warning("Error deleting mirror {}/{}".format(publish_name, mirror_distribution))
+                    await warn("Error deleting mirror {}/{} ({})".format(publish_name, mirror_distribution, component))
         else:  # flat mirror
             try:
                 task = await self.DELETE(f"/mirrors/{quote(name, safe='')}")
                 await self.wait_task(task["ID"])
             except Exception:
-                logger.warning("Error deleting mirror {}/{}".format(publish_name, mirror_distribution))
+                await warn("Error deleting mirror {}/{}".format(publish_name, mirror_distribution))
 
         return True
 

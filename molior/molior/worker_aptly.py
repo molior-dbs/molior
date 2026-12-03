@@ -1550,6 +1550,20 @@ class AptlyWorker:
     async def _delete_repository(self, args):
         projectversion_id = args[0]
         delete_build_id = args[1]
+
+        async def log(msg):
+            await buildlog(delete_build_id, msg)
+
+        try:
+            await self._delete_repository_do(projectversion_id, log)
+        except Exception as exc:
+            logger.exception(exc)
+            await log("E: deleting the projectversion failed: %s\n" % (str(exc) or type(exc).__name__))
+            await self._finish_build(delete_build_id, False)
+            return
+        await self._finish_build(delete_build_id, True)
+
+    async def _delete_repository_do(self, projectversion_id, log):
         basemirror_name = None
         basemirror_version = None
         project_name = None
@@ -1562,8 +1576,7 @@ class AptlyWorker:
             # remember configuration
             projectversion = get_projectversion_byid(projectversion_id, db)
             if not projectversion:
-                logger.error("delete projectversion: projectversion %d not found" % projectversion_id)
-                return
+                raise Exception("projectversion %d not found" % projectversion_id)
 
             basemirror_name = projectversion.basemirror.project.name
             basemirror_version = projectversion.basemirror.name
@@ -1574,6 +1587,9 @@ class AptlyWorker:
                 s3_endpoint = projectversion.s3_endpoint
                 s3_path = projectversion.s3_path
                 publish_s3 = f"{s3_endpoint}:{s3_path.replace('/', '_')}"  # on aptly, directory separatos is _ for publishing
+
+            await log("I: deleting projectversion %s/%s (base mirror %s/%s)\n"
+                      % (project_name, project_version, basemirror_name, basemirror_version))
 
             # delete deb builds and parents if needed
             todelete = []
@@ -1599,14 +1615,20 @@ class AptlyWorker:
                 build_ids.append(build.id)
                 db.delete(build)
 
+            counts = {}
             for build in todelete:
                 if build.buildtype == "source":
                     topbuild = build.parent
                     deletebuild(build)
+                    counts["source"] = counts.get("source", 0) + 1
                     if topbuild:
                         deletebuild(topbuild)
+                        counts["build"] = counts.get("build", 0) + 1
                 else:
                     deletebuild(build)
+                    counts[build.buildtype] = counts.get(build.buildtype, 0) + 1
+            await log("I: deleting %d deb, %d source and %d top builds (source builds of other projectversions are"
+                      " kept)\n" % (counts.get("deb", 0), counts.get("source", 0), counts.get("build", 0)))
 
             # delete hooks
             todelete = []
@@ -1618,17 +1640,22 @@ class AptlyWorker:
 
             for d in todelete:
                 db.delete(d)
+            await log("I: removing %d source repositories from the projectversion\n" % len(todelete))
 
             # delete references from copies and snapshots
             relatives = db.query(ProjectVersion).filter(ProjectVersion.baseprojectversion_id == projectversion_id).all()
             for relative in relatives:
                 relative.baseprojectversion_id = None
+            if relatives:
+                await log("I: unlinking copies and snapshots: %s\n"
+                          % ", ".join("%s/%s" % (r.project.name, r.name) for r in relatives))
 
             db.commit()
 
             # delete projectversion
             db.delete(projectversion)
             db.commit()
+            await log("I: deleted projectversion %s/%s from the database\n" % (project_name, project_version))
 
         # move to model build
         def remove_buildout():
@@ -1640,17 +1667,11 @@ class AptlyWorker:
                     pass
         loop = asyncio.get_event_loop()
         await loop.run_in_executor(self.threadexc, remove_buildout)
+        await log("I: removed the build output of %d builds\n" % len(build_ids))
 
         await DebianRepository(basemirror_name, basemirror_version, project_name, project_version,
-                               architectures, publish_s3=publish_s3).delete()
-
-        with Session() as db:
-            build = db.query(Build).filter(Build.id == delete_build_id).first()
-            if not build:
-                logger.error("delete projectversion: build %d not found" % delete_build_id)
-                return
-            await build.set_successful()
-            db.commit()
+                               architectures, publish_s3=publish_s3).delete(log=log)
+        await log("I: projectversion %s/%s deleted\n" % (project_name, project_version))
 
     async def _cleanup(self, args):
         with Session() as session:
@@ -1781,9 +1802,41 @@ class AptlyWorker:
         logger.info("aptly worker: weekly cleanup done, %d build(s) deleted", len(build_ids))
 
     async def _delete_mirror(self, args):
+        # [mirror id] or [mirror id, build id] (the build "Delete Mirror")
         mirror_id = args[0]
+        build_id = args[1] if len(args) > 1 else None
         aptly = get_aptly_connection()
 
+        async def log(msg):
+            if build_id:
+                await buildlog(build_id, msg)
+
+        try:
+            await self._delete_mirror_do(aptly, mirror_id, log)
+        except Exception as exc:
+            logger.exception(exc)
+            await log("E: deleting the mirror failed: %s\n" % (str(exc) or type(exc).__name__))
+            await self._finish_build(build_id, False)
+            return
+        await self._finish_build(build_id, True)
+
+    async def _finish_build(self, build_id, ok):
+        """Sets a build without parent (delete jobs) successful or failed and closes its log."""
+        if not build_id:
+            return
+        with Session() as session:
+            build = session.query(Build).filter(Build.id == build_id).first()
+            if not build:
+                logger.error("aptly worker: build %d not found", build_id)
+                return
+            if ok:
+                await build.set_successful()
+            else:
+                await build.set_failed()
+            session.commit()
+        await self._log_done(build_id, no_header_newline=False)
+
+    async def _delete_mirror_do(self, aptly, mirror_id, log):
         base_mirror = ""
         base_mirror_version = ""
         is_basemirror = False
@@ -1791,8 +1844,7 @@ class AptlyWorker:
             mirror = session.query(ProjectVersion).join(Project).filter(ProjectVersion.id == mirror_id,
                                                                         Project.is_mirror.is_(True)).first()
             if not mirror:
-                logger.error("aptly worker: mirror with id %d not found", mirror_id)
-                return
+                raise Exception("mirror with id %d not found" % mirror_id)
 
             if not mirror.is_basemirror:
                 base_mirror = mirror.basemirror.project.name
@@ -1806,29 +1858,35 @@ class AptlyWorker:
             mirror_slash_workaround = mirror.mirror_slash_workaround
             components = mirror_components(mirror)
 
+        await log("I: deleting %s mirror %s/%s\n" % ("base" if is_basemirror else "the", mirror_name, mirror_version))
+        await log("I: removing the publish point, snapshots and mirror from aptly\n")
         try:
             # FIXME: use altpy queue !
             await aptly.mirror_delete(base_mirror, base_mirror_version, mirror_name,
-                                      mirror_version, mirror_distribution, components, mirror_slash_workaround)
+                                      mirror_version, mirror_distribution, components, mirror_slash_workaround,
+                                      log=log)
         except Exception as exc:
             # mirror did not exist
             # FIXME: handle mirror has snapshots and cannot be deleted?
             logger.exception(exc)
+            await log("W: removing the mirror from aptly failed: %s\n" % (str(exc) or type(exc).__name__))
 
         if is_basemirror:
             archs = db2array(mirror_architectures)
             for arch in archs:
+                await log("I: removing the build environment for %s\n" % arch)
                 try:
-                    await DeleteBuildEnv(mirror_distribution, mirror_name, mirror_version, arch)
+                    if not await DeleteBuildEnv(mirror_distribution, mirror_name, mirror_version, arch):
+                        await log("W: removing the build environment for %s failed\n" % arch)
                 except Exception as exc:
                     logger.exception(exc)
+                    await log("W: removing the build environment for %s failed: %s\n" % (arch, exc))
 
         with Session() as session:
             mirror = session.query(ProjectVersion).join(Project).filter(ProjectVersion.id == mirror_id,
                                                                         Project.is_mirror.is_(True)).first()
             if not mirror:
-                logger.error("aptly worker: mirror with id %d not found", mirror_id)
-                return
+                raise Exception("mirror with id %d not found" % mirror_id)
 
             # remember for later
             project = mirror.project
@@ -1837,12 +1895,14 @@ class AptlyWorker:
                 chroots = session.query(Chroot).filter(Chroot.basemirror_id == mirror.id).all()
                 for chroot in chroots:
                     session.delete(chroot)
+                await log("I: deleted %d build environment entries\n" % len(chroots))
 
             # FIXME: should this be Build.basemirror_id ?
             builds = session.query(Build) .filter(Build.projectversion_id == mirror.id).all()
             for build in builds:
                 # FIXME: remove buildout dir
                 session.delete(build)
+            await log("I: deleted %d builds of the mirror\n" % len(builds))
 
             mirrorkey = session.query(MirrorKey).filter(MirrorKey.projectversion_id == mirror.id).first()
             if mirrorkey:
@@ -1853,11 +1913,13 @@ class AptlyWorker:
 
             session.delete(mirror)
             session.commit()
+            await log("I: deleted mirror %s/%s\n" % (mirror_name, mirror_version))
 
             # delete parent project if no mirror versions left
             if not project.projectversions:
                 session.query(Mirror).filter(Mirror.project_id == project.id).delete()
                 session.delete(project)
+                await log("I: deleted mirror project %s (no version left)\n" % mirror_name)
 
             session.commit()
 

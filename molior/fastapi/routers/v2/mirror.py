@@ -584,6 +584,19 @@ async def delete_mirror(
             )
 
     mirror.is_deleted = True
+
+    # not linked to the mirror (projectversion_id): the mirror and its builds are deleted
+    delete_build = Build(
+        version=mirror.name, git_ref=None, ci_branch=None, is_ci=False,
+        sourcename=f"Delete Mirror {mirror.project.name}/{mirror.name}",
+        buildstate="new", buildtype="mirror", title="Delete Mirror",
+        sourcerepository=None, maintainer=None,
+    )
+    db.add(delete_build)
     db.commit()
-    await enqueue_aptly({"delete_mirror": [mirror.id]})
+    await delete_build.build_added()
+    await delete_build.set_building()
+    db.commit()
+
+    await enqueue_aptly({"delete_mirror": [mirror.id, delete_build.id]})
     return f"Successfully deleted mirror: {mirrorname}"

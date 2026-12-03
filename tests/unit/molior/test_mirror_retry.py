@@ -96,7 +96,8 @@ def test_retry_of_a_locked_failed_mirror():
     build = mirror_build(chroot_states=(), is_locked=True)
     _, _, enqueue_aptly, _ = retry(build)
     enqueue_aptly.assert_called_once_with({"update_mirror": [30879, 100]})
-    db_build = SimpleNamespace(buildtype="mirror", buildstate="build_failed", projectversion=build.projectversion)
+    db_build = SimpleNamespace(buildtype="mirror", title="Update Mirror", buildstate="build_failed",
+                               projectversion=build.projectversion)
     assert Build.can_rebuild(db_build, None, None) is True
 
 
