@@ -251,12 +251,12 @@ def test_wait_task_first_poll_is_early(api_module):
     assert sleeps == [0.1]
 
 
-def test_wait_task_backs_off_to_two_seconds(api_module):
+def test_wait_task_backs_off_to_ten_seconds(api_module):
     running = api_module.TaskState.RUNNING.value
     ok = api_module.TaskState.SUCCESSFUL.value
-    result, sleeps = run_wait(api_module, [running] * 7 + [ok])
+    result, sleeps = run_wait(api_module, [running] * 9 + [ok])
     assert result is True
-    assert sleeps == [0.1, 0.2, 0.4, 0.8, 1.6, 2, 2, 2]
+    assert sleeps == [0.1, 0.2, 0.4, 0.8, 1.6, 3.2, 6.4, 10, 10, 10]
 
 
 def test_wait_task_failed_task(api_module):

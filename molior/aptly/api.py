@@ -28,9 +28,12 @@ class AptlyApi:
     # GPG passphrase file on aptly server machine
     PASSPHRASE_FILE = "/var/lib/aptly/gpg-pass"
 
-    # wait_task: first poll after this many seconds, doubled after each poll up to TASK_POLL_MAX
+    # wait_task: first poll after this many seconds, doubled after each poll up to TASK_POLL_MAX: most tasks end
+    # within a second and are noticed early, a long running task is polled every 10 s
     TASK_POLL_FIRST = 0.1
-    TASK_POLL_MAX = 2
+    TASK_POLL_MAX = 10
+    # db cleanup: runs up to hours, polled at most every minute
+    CLEANUP_POLL_MAX = 60
 
     def __init__(self, api_url, gpg_key, username=None, password=None):
         self.url = api_url
@@ -851,7 +854,7 @@ class AptlyApi:
 
         task_id = task.get("ID")
         if task_id:
-            if not await self.wait_task(task_id):
+            if not await self.wait_task(task_id, poll_max=self.CLEANUP_POLL_MAX):
                 logger.error("aptly: cleanup task failed")
                 return False
         logger.info("aptly: cleanup succeeded")
@@ -933,12 +936,13 @@ class AptlyApi:
 
         return True
 
-    async def wait_task(self, task_id):
+    async def wait_task(self, task_id, poll_max=None):
         """
         Waits for an aptly task to finish.
 
         Args:
             task_id(int): The task's id.
+            poll_max(float): longest wait between two polls in seconds (default TASK_POLL_MAX)
 
         Returns:
             bool: True if task was succesful, otherwise False.
@@ -946,11 +950,11 @@ class AptlyApi:
         if type(task_id) is not int:
             raise Exception("task_id '%s' must be int" % str(task_id))
 
-        # most tasks are done within a fraction of a second: poll early, then back off to every 2 s
+        # most tasks are done within a fraction of a second: poll early, then back off to poll_max
         delay = self.TASK_POLL_FIRST
         while True:
             await asyncio.sleep(delay)
-            delay = min(delay * 2, self.TASK_POLL_MAX)
+            delay = min(delay * 2, poll_max or self.TASK_POLL_MAX)
             try:
                 task_state = await self.get_task_state(task_id)
             except Exception as exc:
