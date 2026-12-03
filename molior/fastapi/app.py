@@ -70,7 +70,7 @@ async def lifespan(app: FastAPI):
         cleanup_time = session.query(MetaData).filter_by(name="cleanup_time").first()
 
         if cleanup_active and cleanup_weekdays and cleanup_time:
-            if cleanup_active.value.lower() != "false":
+            if cleanup_active.value.lower() == "true":
                 weekdays = set()
                 for weekday in cleanup_weekdays.value.split(","):
                     if weekday.strip() in WEEKDAYS:

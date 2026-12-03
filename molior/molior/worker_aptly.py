@@ -1539,6 +1539,12 @@ class AptlyWorker:
             db.commit()
 
     async def _cleanup(self, args):
+        with Session() as session:
+            active = session.query(MetaData).filter_by(name="cleanup_active").first()
+            if not active or active.value.lower() != "true":
+                logger.info("cleanup job disabled, skipping the run")
+                return
+
         logger.error("cleanup")
 
         # FIXME what are we doing with failed src/topbuild package builds
