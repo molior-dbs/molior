@@ -472,7 +472,7 @@ async def copy_projectversion(
     # the copy build first, then the builds of the latest versions
     copy_build = Build(
         version=body.name, git_ref=None, ci_branch=None, is_ci=False,
-        sourcename=f"copy {pv.project.name}/{pv.name}",
+        sourcename=f"Copy Project {pv.project.name}/{pv.name} to {pv.project.name}/{body.name}",
         buildstate="new", buildtype="copy_projectversion", title="Copy Projectversion",
         sourcerepository=None, maintainer=None,
     )
@@ -482,11 +482,33 @@ async def copy_projectversion(
     await copy_build.set_building()
     db.commit()
 
+    src, dst = f"{pv.project.name}/{pv.name}", f"{new_pv.project.name}/{new_pv.name}"
+    log = copy_build.log
+    await log(f"I: copying projectversion {src} to {dst}\n")
+    await log(f"I: base mirror: {new_pv.basemirror.project.name}/{new_pv.basemirror.name}\n")
+    await log(f"I: architectures: {', '.join(body.architectures)}\n")
+    if body.dependency_policy:
+        await log(f"I: dependency policy: {body.dependency_policy}\n")
+    deps = ", ".join(f"{d.project.name}/{d.name}" for d in new_pv.dependencies)
+    await log(f"I: dependencies: {deps or 'none'}\n")
+    skipped = [f"{d.project.name}/{d.name}" for d in pv.dependencies if d not in new_pv.dependencies]
+    if skipped:
+        await log(f"W: dependencies not copied (dependency policy of the other base mirror): {', '.join(skipped)}\n")
+    await log(f"I: source repositories: {len(new_pv.sourcerepositories)}\n")
+    for repo in new_pv.sourcerepositories:
+        await log(f"I:   {repo.name} ({repo.url})\n")
+    await log(f"I: CI builds: {'enabled' if body.cibuilds else 'disabled'}, retention: keep {retention_ok} successful"
+              f" versions, failed builds {retention_fail} days\n")
+
     trigger_builds = []
-    if body.buildlatest:
+    if not body.buildlatest:
+        await log("I: no rebuild of the latest versions requested, the new repository stays empty\n")
+    else:
+        await log("I: rebuilding the latest versions of the source repositories:\n")
         for latest_build in _latest_project_builds(db, pv.id):
             topbuild = latest_build.parent.parent
             if topbuild.sourcerepository is None:
+                await log(f"W:   {topbuild.sourcename} {topbuild.version}: uploaded build, not rebuilt\n")
                 continue
             if topbuild.sourcerepository not in new_pv.sourcerepositories:
                 continue
@@ -500,6 +522,9 @@ async def copy_projectversion(
             db.commit()
             await build.build_added()
             trigger_builds.append(build.id)
+            await log(f"I:   {topbuild.sourcename} {topbuild.version} (build #{build.id})\n")
+        if not trigger_builds:
+            await log("I:   no successful builds found\n")
 
     await enqueue_aptly({"init_repository": [
         bm.project.name, bm.name, pv.project.name, body.name,
@@ -708,7 +733,7 @@ async def delete_projectversion(
 
     delete_build = Build(
         version=pv.name, git_ref=None, ci_branch=None, is_ci=False,
-        sourcename=f"delete {pv.project.name}/{pv.name}",
+        sourcename=f"Delete Project {pv.project.name}/{pv.name}",
         buildstate="new", buildtype="delete_projectversion", title="Delete Projectversion",
         sourcerepository=None, maintainer=None,
     )

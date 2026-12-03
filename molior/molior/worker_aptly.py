@@ -1422,6 +1422,11 @@ class AptlyWorker:
             build_id = args[6]  # build id for copying projectversions
 
         error = None
+        if build_id:
+            await buildlog(build_id, "I: creating the repositories %s-%s-%s-%s-stable and -unstable on aptly"
+                           " (publish point %s_%s_repos_%s_%s)\n" % (basemirror_name, basemirror_version, project_name,
+                                                                     project_version, basemirror_name,
+                                                                     basemirror_version, project_name, project_version))
         try:
             if not await DebianRepository(
                     basemirror_name, basemirror_version, project_name, project_version, architectures).init():
@@ -1430,22 +1435,13 @@ class AptlyWorker:
             if not build_id:
                 raise
             logger.exception(exc)
-            error = str(exc)
+            error = str(exc) or type(exc).__name__
 
-        if build_id:
-            with Session() as session:
-                build = session.query(Build).filter(Build.id == build_id).first()
-                if build:
-                    if error:
-                        logger.error("init repository %s/%s: %s", project_name, project_version, error)
-                        await build.log(f"E: {error}\n")
-                        await build.set_failed()
-                        await build.logdone()
-                    else:
-                        await build.set_successful()
-                    session.commit()
-            if error:
-                return
+        if build_id and error:
+            logger.error("init repository %s/%s: %s", project_name, project_version, error)
+            await buildlog(build_id, f"E: {error}\n")
+            await self._finish_build(build_id, False)
+            return
 
         if len(trigger_builds) > 0:
             targets = [f"{project_name}/{project_version}"]
@@ -1454,6 +1450,13 @@ class AptlyWorker:
                 for build in builds:
                     args = {"build": [build.id, build.sourcerepository_id, f"v{build.version}", "", targets, False]}
                     await enqueue_task(args)
+            if build_id:
+                await buildlog(build_id, "I: started %d rebuilds, they are built and published as separate builds\n"
+                               % len(builds))
+
+        if build_id:
+            await buildlog(build_id, "I: projectversion %s/%s created\n" % (project_name, project_version))
+            await self._finish_build(build_id, True)
 
     async def _snapshot_repository(self, args):
         basemirror_name = args[0]
