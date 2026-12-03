@@ -1778,7 +1778,10 @@ class AptlyWorker:
             cleanup_build_id = cleanup_build.id
 
         async def log(msg):
-            await buildlog(cleanup_build_id, msg)
+            # every line with the time: the plan and the aptly db cleanup can take long
+            now = datetime.now().strftime("%H:%M:%S")
+            lines = msg.splitlines(keepends=True)
+            await buildlog(cleanup_build_id, "".join("%s %s" % (now, line) if line.strip() else line for line in lines))
 
         async def finish(ok):
             with Session() as session:
@@ -1796,13 +1799,16 @@ class AptlyWorker:
         if dryrun:
             await log("I: dry run: nothing is deleted, the log lists what a run would delete\n")
 
+        with Session() as session:
+            cleanup_max = CLEANUP_MAX_DEFAULT
+            t = session.query(MetaData).filter_by(name="cleanup_max").first()
+            if t:
+                cleanup_max = int(t.value)
+        await log("I: computing the cleanup plan (at most %d versions)\n" % cleanup_max)
+
         # the plan reads many builds: in a thread, the other requests of molior are not blocked meanwhile
         def plan():
             with Session() as session:
-                cleanup_max = CLEANUP_MAX_DEFAULT
-                t = session.query(MetaData).filter_by(name="cleanup_max").first()
-                if t:
-                    cleanup_max = int(t.value)
                 return cleanup_plan(session, datetime.now(timezone.utc), cleanup_max)
 
         try:
