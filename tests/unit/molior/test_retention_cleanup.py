@@ -1,5 +1,6 @@
 """
-Retention of successful versions in the publish of a deb build (retention_cleanup in molior/molior/worker_aptly.py).
+Retention of builds (molior/molior/worker_aptly.py): in the publish of a deb build (retention_cleanup) and in the
+weekly cleanup (weekly_cleanup_selection, AptlyWorker._cleanup).
 
 A version is successful if all its deb builds (all architectures) are successful. The newest
 retention_successful_builds successful versions of a source are kept in a projectversion, the older ones are deleted.
@@ -11,8 +12,9 @@ import asyncio
 import importlib
 import pkgutil
 
-from datetime import datetime, timezone
-from unittest.mock import AsyncMock, patch
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from sqlalchemy import create_engine
@@ -38,11 +40,16 @@ NOW = datetime.now(timezone.utc)  # SQLite needs a datetime (the column default 
 
 @pytest.fixture
 def db():
+    # the cleanup build is created without createdstamp, the column default is the SQL now() of PostgreSQL
+    column = Build.__table__.c.createdstamp
+    default = column.default
+    column.default = None
     engine = create_engine("sqlite://")
     Base.metadata.create_all(engine)
     session = sessionmaker(bind=engine)()
     yield session
     session.close()
+    column.default = default
 
 
 @pytest.fixture
@@ -53,16 +60,18 @@ def repo(db):
     return repo
 
 
-def projectversion(db, name, keep):
-    pv = ProjectVersion(name=name, project=Project(name="proj-" + name), retention_successful_builds=keep)
+def projectversion(db, name, keep, failed_days=7, locked=False):
+    pv = ProjectVersion(name=name, project=Project(name="proj-" + name), retention_successful_builds=keep,
+                        retention_failed_builds=failed_days, is_locked=locked)
     db.add(pv)
     db.commit()
     return pv
 
 
-def version(db, repo, ver, debs, is_ci=False):
+def version(db, repo, ver, debs, is_ci=False, days_ago=0):
     """A top build, its source build and the given deb builds, debs: list of (projectversion, arch, buildstate)."""
-    common = dict(createdstamp=NOW, sourcename="pkg", version=ver, sourcerepository=repo, is_ci=is_ci)
+    common = dict(createdstamp=NOW, endstamp=NOW - timedelta(days=days_ago), sourcename="pkg", version=ver,
+                  sourcerepository=repo, is_ci=is_ci)
     top = Build(buildtype="build", buildstate="successful", **common)
     src = Build(buildtype="source", buildstate="successful", parent=top,
                 debianpackages=[Debianpackage(name="pkg", suffix="dsc")], **common)
@@ -155,3 +164,133 @@ def test_unfinished_and_ci_builds_are_not_deleted(db, repo):
     new, = version(db, repo, "1.2", [(pv, "amd64", "publishing")])
     ids, _ = publish(db, new)
     assert ids == []
+
+
+# ---------------------------------------------------------------- weekly cleanup
+
+def selected(db, cleanup_max=100):
+    units = worker_aptly.weekly_cleanup_selection(db, NOW, cleanup_max)
+    return [(pv.name, version, sorted((d.architecture, d.buildstate) for d in debs)) for pv, _, version, debs in units]
+
+
+def test_weekly_keeps_newest_successful_versions(db, repo):
+    pv = projectversion(db, "1", keep=2)
+    for n in range(5):
+        version(db, repo, "1.%d" % n, [(pv, "amd64", "successful"), (pv, "arm64", "successful")])
+    ok = [("amd64", "successful"), ("arm64", "successful")]
+    assert selected(db) == [("1", "1.0", ok), ("1", "1.1", ok), ("1", "1.2", ok)]
+
+
+def test_weekly_partly_failed_version(db, repo):
+    pv = projectversion(db, "1", keep=1, failed_days=7)
+    version(db, repo, "1.0", [(pv, "amd64", "successful"), (pv, "arm64", "successful")])
+    version(db, repo, "1.1", [(pv, "amd64", "successful"), (pv, "arm64", "build_failed")], days_ago=30)
+    # 1.1 is not successful, 1.0 is the newest successful version; the failed build of 1.1 is not deleted while
+    # its successful amd64 build is left (1.1 would become successful)
+    assert selected(db) == []
+
+    version(db, repo, "1.2", [(pv, "amd64", "successful"), (pv, "arm64", "successful")])
+    # now 1.0 and 1.1 are old: the successful builds go, and the failed build of 1.1 with them (30 > 7 days)
+    assert selected(db) == [("1", "1.0", [("amd64", "successful"), ("arm64", "successful")]),
+                            ("1", "1.1", [("amd64", "successful"), ("arm64", "build_failed")])]
+
+
+def test_weekly_failed_builds_use_their_own_projectversion(db, repo):
+    short = projectversion(db, "1", keep=1, failed_days=3)
+    long = projectversion(db, "2", keep=1, failed_days=30)
+    version(db, repo, "1.0", [(short, "amd64", "build_failed"), (long, "amd64", "build_failed")], days_ago=10)
+    assert selected(db) == [("1", "1.0", [("amd64", "build_failed")])]
+
+
+def test_weekly_skips_locked_and_ci_and_zero_retention(db, repo):
+    locked = projectversion(db, "1", keep=1, locked=True)
+    zero = projectversion(db, "2", keep=0, failed_days=0)
+    ci = projectversion(db, "3", keep=1)
+    for n in range(3):
+        version(db, repo, "1.%d" % n, [(locked, "amd64", "successful"), (zero, "amd64", "successful")])
+        version(db, repo, "1.%d" % n, [(zero, "amd64", "build_failed")], days_ago=100)
+        version(db, repo, "1.%d+git1" % n, [(ci, "amd64", "successful")], is_ci=True)
+    assert selected(db) == []
+
+
+def test_weekly_cleanup_max_deletes_the_oldest(db, repo):
+    pv = projectversion(db, "1", keep=1)
+    for n in range(5):
+        version(db, repo, "1.%d" % n, [(pv, "amd64", "successful")])
+    assert [v for _, v, _ in selected(db, cleanup_max=2)] == ["1.0", "1.1"]
+
+
+@contextmanager
+def weekly_run(db, remove_ok=True):
+    """Runs AptlyWorker._cleanup on the test database, aptly is mocked."""
+    db.add(worker_aptly.MetaData(name="cleanup_active", value="true"))
+    db.commit()
+
+    class TestSession:
+        def __enter__(self):
+            return db
+
+        def __exit__(self, *args):
+            pass
+
+    repos = {}
+
+    def repository(base, base_version, project, project_version, archs, publish_s3=None):
+        repo = MagicMock(remove_packages=AsyncMock(return_value=remove_ok), republish=AsyncMock(return_value=True))
+        repos[project_version] = repo
+        return repo
+
+    aptly = MagicMock(cleanup=AsyncMock())
+    with patch.object(worker_aptly, "Session", TestSession), \
+         patch.object(worker_aptly, "DebianRepository", side_effect=repository), \
+         patch.object(worker_aptly, "get_aptly_connection", return_value=aptly), \
+         patch.object(worker_aptly, "buildlog", AsyncMock()), \
+         patch.object(worker_aptly, "buildlogtitle", AsyncMock()), \
+         patch.object(worker_aptly, "buildlogdone", AsyncMock()), \
+         patch("molior.model.build.buildlog_header"), patch("molior.model.build.notify", AsyncMock()), \
+         patch("molior.model.build.buildlog", AsyncMock()), patch("molior.model.build.buildlogtitle", AsyncMock()):
+        asyncio.run(worker_aptly.AptlyWorker()._cleanup([]))
+        yield repos, aptly
+
+
+def with_basemirror(db, *pvs):
+    base = ProjectVersion(name="13", project=Project(name="trixie", is_mirror=True), mirror_architectures="{amd64}")
+    for pv in pvs:
+        pv.basemirror = base
+        pv.mirror_architectures = "{amd64}"
+    db.commit()
+
+
+def test_weekly_cleanup_deletes_builds_and_packages(db, repo):
+    pv = projectversion(db, "1", keep=1)
+    other = projectversion(db, "2", keep=1)
+    with_basemirror(db, pv, other)
+    old, shared = version(db, repo, "1.0", [(pv, "amd64", "successful"), (other, "amd64", "successful")])
+    src_id = old.parent.id
+    version(db, repo, "1.1", [(pv, "amd64", "successful")])
+
+    with weekly_run(db) as (repos, aptly):
+        repos["1"].remove_packages.assert_awaited_once()
+        assert sorted(repos["1"].remove_packages.await_args.args[0]) == [("pkg", "1.0", "amd64"),
+                                                                         ("pkg", "1.0", "source")]
+        repos["1"].republish.assert_awaited_once()
+        assert "2" not in repos
+        aptly.cleanup.assert_awaited_once()
+    assert debs_of(db, pv) == {("1.1", "amd64", "successful")}
+    assert debs_of(db, other) == {("1.0", "amd64", "successful")}
+    assert db.get(Build, src_id) is not None  # still used by the other projectversion
+    cleanup = db.query(Build).filter(Build.buildtype == "cleanup").one()
+    assert cleanup.buildstate == "successful"
+
+
+def test_weekly_cleanup_keeps_builds_if_removing_packages_fails(db, repo):
+    pv = projectversion(db, "1", keep=1)
+    with_basemirror(db, pv)
+    version(db, repo, "1.0", [(pv, "amd64", "successful")])
+    version(db, repo, "1.1", [(pv, "amd64", "successful")])
+
+    with weekly_run(db, remove_ok=False):
+        pass
+    assert {v for v, _, _ in debs_of(db, pv)} == {"1.0", "1.1"}
+    cleanup = db.query(Build).filter(Build.buildtype == "cleanup").one()
+    assert cleanup.buildstate == "build_failed"
