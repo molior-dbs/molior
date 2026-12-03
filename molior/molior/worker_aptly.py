@@ -1823,10 +1823,16 @@ class AptlyWorker:
         for line in plan["lines"]:
             await log(line)
 
+        # a manual run may skip aptly db cleanup (the weekly job always runs it)
+        aptly_cleanup = not manual or manual.get("aptly_cleanup", True) is not False
+
         if dryrun:
             await log("I: dry run: %d build(s) would be deleted\n" % len(build_ids))
-            await log("I: dry run: a run would end with aptly db cleanup (can take hours, other aptly tasks wait "
-                      "meanwhile)\n")
+            if aptly_cleanup:
+                await log("I: dry run: a run would end with aptly db cleanup (can take hours, other aptly tasks wait "
+                          "meanwhile)\n")
+            else:
+                await log("I: dry run: a run would skip aptly db cleanup\n")
             await finish(True)
             logger.info("aptly worker: weekly cleanup dry run done, %d build(s) would be deleted", len(build_ids))
             return
@@ -1878,6 +1884,13 @@ class AptlyWorker:
             logger.exception(exc)
             await log("E: deleting the builds failed: %s\n" % exc)
             failed_pvs.add(None)
+
+        if not aptly_cleanup:
+            await log("I: aptly db cleanup skipped (started without it), the files of the removed packages stay in "
+                      "the aptly pool until the next aptly db cleanup\n")
+            await finish(not failed_pvs)
+            logger.info("aptly worker: cleanup done without aptly db cleanup, %d build(s) deleted", len(build_ids))
+            return
 
         # after the deletes: removes the files that are not used any more from the aptly pool
         await log("I: aptly db cleanup started at %s, it can take hours: publishing, mirror updates and the other "

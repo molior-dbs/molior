@@ -81,6 +81,7 @@ def set_cleanup(
 
 class CleanupRunBody(BaseModel):
     dryrun: bool = True
+    aptly_cleanup: bool = True   # run aptly db cleanup at the end (only manual runs can skip it)
 
 
 @router.post("/cleanup/run")
@@ -99,7 +100,8 @@ async def run_cleanup(
         if busy:
             raise HTTPException(status_code=400, detail=f"Mirror {busy.project.name}/{busy.name} is "
                                 f"{busy.mirror_state}, the cleanup cannot run now (a dry run can)")
-    await enqueue_aptly({"cleanup": {"dryrun": body.dryrun, "user": current_user.username}})
+    await enqueue_aptly({"cleanup": {"dryrun": body.dryrun, "aptly_cleanup": body.aptly_cleanup,
+                                     "user": current_user.username}})
     return "Cleanup started"
 
 
