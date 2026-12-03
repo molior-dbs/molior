@@ -788,18 +788,110 @@ async def create_chroots(mirror, build, mirror_project, mirror_version, session)
         await enqueue_task(args)
 
 
+# deb build states that are not final yet
+DEB_PENDING = ("new", "needs_build", "scheduled", "building", "needs_publish", "publishing")
+RETENTION_MAX_VERSIONS = 10
+
+
+def retention_old_versions(past_debbuilds, keep):
+    """
+    Selects the old versions of a source in one projectversion.
+
+    A version is successful if all its deb builds (all architectures) are successful. The newest `keep` successful
+    versions are kept, the current version (not in past_debbuilds) counts as the newest one. Versions newer than the
+    oldest kept one are not touched. Of the older versions, a version with a deb build that is not finished is skipped.
+
+    Args:
+        past_debbuilds: deb builds of the other versions, newest first
+        keep: number of successful versions to keep, the current one included
+
+    Returns:
+        list of lists of deb builds, one list per old version, oldest first, at most RETENTION_MAX_VERSIONS
+    """
+    versions = {}
+    for deb in past_debbuilds:
+        versions.setdefault(deb.version, []).append(deb)
+    successful = 1
+    old = []
+    for debs in versions.values():
+        if successful < keep:
+            if all(deb.buildstate == "successful" for deb in debs):
+                successful += 1
+            continue
+        if any(deb.buildstate in DEB_PENDING for deb in debs):
+            continue
+        old.append(debs)
+    old.reverse()
+    if len(old) > RETENTION_MAX_VERSIONS:
+        logger.warning("retention: deleting %d of %d old versions", RETENTION_MAX_VERSIONS, len(old))
+    return old[:RETENTION_MAX_VERSIONS]
+
+
+def retention_delete(projectversion_id, old_versions):
+    """
+    Selects what to delete for the old versions of a source in one projectversion.
+
+    - The successful deb builds of the old versions and their packages. Failed deb builds are left to the weekly
+      cleanup (retention_failed_builds).
+    - The source package from the repository of this projectversion, if no successful deb build of its source build
+      is left in this projectversion.
+    - The source build and its top build, if none of their children is left (a source build is shared by the
+      projectversions it was built for).
+
+    Returns:
+        (build ids, packages): build ids in the order debs, sources, top builds; packages as (name, version, suffix)
+    """
+    remove_build_ids = []
+    remove_packages = []
+    sources = []
+    for debs in old_versions:
+        for deb in debs:
+            if deb.buildstate != "successful":
+                continue
+            remove_build_ids.append(deb.id)
+            for f in deb.debianpackages:
+                remove_packages.append((f.name, deb.version, f.suffix))
+            if deb.parent and deb.parent not in sources:
+                sources.append(deb.parent)
+
+    deleted = set(remove_build_ids)
+    tops = []
+    for src in sources:
+        here = [c for c in src.children if c.projectversion_id == projectversion_id and c.buildstate == "successful"]
+        if all(c.id in deleted for c in here):
+            for f in src.debianpackages:
+                remove_packages.append((f.name, src.version, "source"))
+        if all(c.id in deleted for c in src.children):
+            remove_build_ids.append(src.id)
+            deleted.add(src.id)
+            if src.parent and src.parent not in tops:
+                tops.append(src.parent)
+    for top in tops:
+        if all(c.id in deleted for c in top.children):
+            remove_build_ids.append(top.id)
+    return remove_build_ids, remove_packages
+
+
 async def retention_cleanup(session, build):
+    """
+    Keeps the newest retention_successful_builds successful versions of the source of a deb build in its
+    projectversion and selects the older ones for deletion (retention_old_versions, retention_delete).
 
-    # the number of successful builds to retain per sourcerepository
-    max_successful_versions = build.projectversion.retention_successful_builds
+    Runs in the publish of each non-CI deb build. The current version counts as successful only if all its deb builds
+    in the projectversion are successful, so the publish of the last architecture does the cleanup.
 
-    # no cleanup_needed
-    if not max_successful_versions:
+    Returns:
+        (build ids, packages) to delete
+    """
+    keep = build.projectversion.retention_successful_builds
+    if not keep:
         return [], []
 
-    # how many successful builds are for the sourcerepository
+    siblings = [b for b in build.parent.children if b.projectversion_id == build.projectversion_id and b.id != build.id]
+    if any(b.buildstate != "successful" for b in siblings):
+        return [], []
+
     past_debbuilds = session.query(Build).filter(
-        Build.buildstate == "successful",
         Build.buildtype == "deb",
         Build.version != build.version,
         Build.is_ci.is_(False),
@@ -807,51 +899,14 @@ async def retention_cleanup(session, build):
         # different source repositories can build the same source name (None: uploaded builds)
         Build.sourcerepository_id == build.sourcerepository_id,
         Build.projectversion_id == build.projectversion_id).order_by(desc(Build.id)).all()
-    past_versions = []
-    for debbuild in past_debbuilds:
-        if debbuild.version not in past_versions:
-            past_versions.append(debbuild.version)
 
-    # count the current build as successful
-    version_count = len(past_versions) + 1
-    if version_count < max_successful_versions:
+    old_versions = retention_old_versions(past_debbuilds, keep)
+    if not old_versions:
         return [], []
 
-    # how many builds should be deleted
-    delete_count = version_count - max_successful_versions
-    if delete_count > 10:
-        delete_count = 10
-        logger.warning("deleting maximum of 10 successful_builds")
-    versions_to_delete = past_versions[-delete_count:]
-
-    debpkgs = []
-    for debbuild in past_debbuilds:
-        if debbuild.version in versions_to_delete:
-            debpkgs.append(debbuild)
-
-    await buildlog(build.parent.parent.id, "I: there is a total of %d build(s) that exceed the amount of retention \n"
-                   % delete_count)
-
-    remove_packages = []
-    remove_build_ids = []
-    srcpkgs = []
-    for debbuild_to_delete in debpkgs:
-        remove_build_ids.append(debbuild_to_delete.id)
-        # if the source package has no other deb packages, delete it and the toplevel package
-        if len(debbuild_to_delete.parent.children) == 1:
-            srcpkgs.append(debbuild_to_delete.parent)
-            remove_build_ids.append(debbuild_to_delete.parent.id)
-            remove_build_ids.append(debbuild_to_delete.parent.parent.id)
-
-    for src in srcpkgs:
-        for f in src.debianpackages:
-            remove_packages.append((f.name, src.version, "source"))
-
-    for deb in debpkgs:
-        for f in deb.debianpackages:
-            remove_packages.append((f.name, deb.version, f.suffix))
-
-    return remove_build_ids, remove_packages
+    await buildlog(build.parent.parent.id, "I: retention: deleting %d old version(s): %s\n"
+                   % (len(old_versions), ", ".join(debs[0].version for debs in old_versions)))
+    return retention_delete(build.projectversion_id, old_versions)
 
 
 class AptlyWorker:
