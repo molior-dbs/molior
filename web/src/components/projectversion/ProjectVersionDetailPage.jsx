@@ -18,7 +18,8 @@ import useSerialLoad from '../../lib/useSerialLoad';
 import ProjectVersionForm from '../project/ProjectVersionForm';
 import CopyProjectVersionForm from '../project/CopyProjectVersionForm';
 import { rules, fieldClass, fieldError } from '../../lib/validate';
-import { wsUrl, apiUrl } from '../../lib/base';
+import { apiUrl } from '../../lib/base';
+import { subscribe } from '../../lib/websocket';
 import { buildIcon } from '../../lib/buildUtils';
 import {
   fetchProjectVersion,
@@ -797,11 +798,7 @@ function ReposTab({ pv }) {
   function closeModal(reload) { setModal(null); if (reload) load(page); }
 
   // ── WebSocket: update last_build / last_successful_build on build events ─────────
-  useEffect(() => {
-    const ws = new WebSocket(wsUrl('/api/websocket'));
-    ws.onmessage = (evt) => {
-      let msg;
-      try { msg = JSON.parse(evt.data); } catch { return; }
+  useEffect(() => subscribe(msg => {
       if (msg.subject !== 7) return;                    // only build events
       const d = msg.data;
       if (!d?.sourcerepository_id) return;             // only source builds
@@ -821,9 +818,7 @@ function ReposTab({ pv }) {
         }
         return updated;
       }));
-    };
-    return () => ws.close();
-  }, []);
+    }), []);
 
   const addBtn = pv && !pv.is_locked ? (
     <button className="btn btn-sm border-0 p-0" style={{ color: 'white', fontSize: 20, lineHeight: 1 }}

@@ -22,7 +22,8 @@
 import React, { useEffect, useState } from 'react';
 import { Outlet, NavLink, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
-import { apiUrl, wsUrl } from '../../lib/base';
+import { apiUrl } from '../../lib/base';
+import { connect, disconnect, subscribe, subscribeStatus } from '../../lib/websocket';
 import moliorLogo from '../../assets/moliorlogo.png';
 
 const PRIMARY = '#571845';
@@ -62,51 +63,18 @@ export default function Layout() {
       .catch(() => {});
   }, []);
 
-  // WebSocket connection + status dot, with exponential-backoff reconnection.
+  // The one WebSocket connection of the tab (lib/websocket.js, reconnects with backoff) and its status dot.
   useEffect(() => {
     if (!currentUser) return;
-
-    let ws;
-    let retryTimer;
-    let delay = 1000;          // start at 1 s, double on each failure up to 30 s
-    let unmounted = false;
-
-    function connect() {
-      ws = new WebSocket(wsUrl('/api/websocket'));
-
-      ws.onopen = () => {
-        setWsColor('lightgreen');
-        delay = 1000;          // reset backoff on a successful connection
-      };
-
-      ws.onclose = () => {
-        setWsColor('red');
-        if (!unmounted) {
-          retryTimer = setTimeout(connect, delay);
-          delay = Math.min(delay * 2, 30000);
-        }
-      };
-
-      ws.onerror = () => {
-        ws.close(); // triggers onclose which handles the retry
-      };
-
-      ws.onmessage = (evt) => {
-        try {
-          const data = JSON.parse(evt.data);
-          // subject 1 = websocket, event 4 = connected
-          if (data.subject === 1 && data.event === 4) setWsColor('lightgreen');
-          if (data.status === 401) { handleLogout(); }
-        } catch {}
-      };
-    }
-
+    const unsubscribeStatus = subscribeStatus(ok => setWsColor(ok ? 'lightgreen' : 'red'));
+    const unsubscribe = subscribe(data => {
+      if (data.status === 401) handleLogout();
+    });
     connect();
-
     return () => {
-      unmounted = true;
-      clearTimeout(retryTimer);
-      ws?.close();
+      unsubscribe();
+      unsubscribeStatus();
+      disconnect();
     };
   }, [currentUser]);
 

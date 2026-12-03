@@ -9,6 +9,7 @@ later iterations.
 """
 
 import asyncio
+import logging
 import os
 from contextlib import asynccontextmanager, suppress
 
@@ -30,6 +31,24 @@ from ..molior.worker_aptly import AptlyWorker
 from ..molior.worker_backend import BackendWorker
 from ..molior.worker_notification import NotificationWorker
 from ..version import MOLIOR_VERSION
+
+
+class WebSocketAcceptedFilter(logging.Filter):
+    """Drops the INFO line of uvicorn for every accepted WebSocket ('... "WebSocket /api/websocket" [accepted]')."""
+
+    def filter(self, record):
+        return not (record.levelno == logging.INFO and record.getMessage().endswith("[accepted]"))
+
+
+def quiet_websocket_logs():
+    """
+    uvicorn logs every accepted WebSocket at INFO on "uvicorn.error" (not the access log), the websockets library
+    logs "connection open" and "connection closed". Errors stay visible; molior logs refused logins itself ("ws: ...").
+    """
+    uvicorn_error = logging.getLogger("uvicorn.error")
+    if not any(isinstance(f, WebSocketAcceptedFilter) for f in uvicorn_error.filters):
+        uvicorn_error.addFilter(WebSocketAcceptedFilter())
+    logging.getLogger("websockets").setLevel(logging.WARNING)
 
 
 class DebootstrapFiles(StaticFiles):
@@ -120,6 +139,7 @@ async def lifespan(app: FastAPI):
 
 
 def create_app() -> FastAPI:
+    quiet_websocket_logs()
     app = FastAPI(
         title="Molior REST API",
         description="Molior Debian build system REST API.",

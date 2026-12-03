@@ -20,7 +20,7 @@ import { useNavigate } from 'react-router-dom';
 import { fetchBuilds, deleteBuild, abortBuild, rebuildBuild, buildLatest } from '../../api/builds';
 import ContextMenu from '../common/ContextMenu';
 import Pagination from '../common/Pagination';
-import { wsUrl } from '../../lib/base';
+import { subscribe } from '../../lib/websocket';
 import useDebounce from '../../lib/useDebounce';
 import useSerialLoad from '../../lib/useSerialLoad';
 import {
@@ -109,12 +109,7 @@ export default function BuildTable({ projectversion, repository }) {
   }, [qSearch, qSearchProject, qMaintainer, qCommit, selectedStates]);
 
   // ── WebSocket live updates ─────────────────────────────────────────────────
-  useEffect(() => {
-    const ws = new WebSocket(wsUrl('/api/websocket'));
-
-    ws.onmessage = (evt) => {
-      let msg;
-      try { msg = JSON.parse(evt.data); } catch { return; }
+  useEffect(() => subscribe(msg => {
       // subject 7 = build
       if (msg.subject !== 7) return;
 
@@ -141,10 +136,7 @@ export default function BuildTable({ projectversion, repository }) {
         });
         setTotal(t => (t ?? 0) + 1);
       }
-    };
-
-    return () => ws.close();
-  }, [page, pageSize, projectversion, repository]);
+    }), [page, pageSize, projectversion, repository]);
 
   // ── Runtime ticker — re-renders every second when builds are in progress ──
   useEffect(() => {
