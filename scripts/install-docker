@@ -23,7 +23,7 @@ esac
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
-apt-get install -y --no-install-recommends docker.io docker-cli ca-certificates
+apt-get install -y --no-install-recommends docker.io docker-cli docker-buildx ca-certificates
 
 mkdir -p /etc/systemd/system/docker.service.d
 cat > /etc/systemd/system/docker.service.d/forward-accept.conf <<'CONF'
