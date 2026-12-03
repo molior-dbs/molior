@@ -882,6 +882,52 @@ def retention_delete(debs):
     return remove_build_ids, packages
 
 
+# versions deleted per cleanup run if the setting cleanup_max (admin page) is not set
+CLEANUP_MAX_DEFAULT = 100
+
+
+def cleanup_plan(session, now, cleanup_max):
+    """
+    Computes what a cleanup run deletes. The dry run logs this plan, a run executes it; both use the same object.
+
+    Returns:
+        dict:
+            build_ids: the builds to delete (deb, source, top builds) of retention_delete
+            packages: dict projectversion id -> [(name, version, suffix)] to remove from its repository
+            deb_pvs: dict deb build id -> projectversion id
+            lines: the plan for the build log: per projectversion the source versions with the source and binary
+                   packages removed from the repository and the builds deleted, every build id once
+    """
+    units = weekly_cleanup_selection(session, now, cleanup_max)
+    debs = [deb for unit in units for deb in unit[3]]
+    build_ids, packages = retention_delete(debs)
+    delete = set(build_ids)
+
+    lines = ["I: %d version(s) to delete (at most %d per run)\n" % (len(units), cleanup_max)]
+    shown = set()
+    by_pv = {}
+    for pv, sourcename, version, vdebs in units:
+        by_pv.setdefault(pv.id, (pv, []))[1].append((sourcename, version, vdebs))
+    for pv_id, (pv, entries) in sorted(by_pv.items(), key=lambda item: (item[1][0].project.name, item[1][0].name)):
+        lines.append("%s/%s: %d version(s)\n" % (pv.project.name, pv.name, len(entries)))
+        pkgs = packages.get(pv_id, [])
+        for sourcename, version, vdebs in sorted(entries, key=lambda entry: (entry[0], entry[1])):
+            ids = []
+            for deb in vdebs:
+                ids.append(deb.id)
+                for parent in (deb.parent, deb.parent.parent if deb.parent else None):
+                    if parent and parent.id in delete and parent.id not in shown and parent.id not in ids:
+                        ids.append(parent.id)
+            shown.update(ids)
+            source = sorted({name for name, pkg_version, suffix in pkgs if pkg_version == version and suffix == "source"})
+            binaries = sorted({name for name, pkg_version, suffix in pkgs if pkg_version == version and suffix != "source"})
+            lines.append("  %s %s: source %s, binary %s, %s %s\n" % (
+                sourcename, version, ", ".join(source) or "-", ", ".join(binaries) or "-",
+                "build" if len(ids) == 1 else "builds", ", ".join("#%d" % build_id for build_id in sorted(ids))))
+    return {"build_ids": build_ids, "packages": packages, "lines": lines,
+            "deb_pvs": {deb.id: deb.projectversion_id for deb in debs}}
+
+
 async def retention_cleanup(session, build):
     """
     Keeps the newest retention_successful_builds successful versions of the source of a deb build in its
@@ -1731,109 +1777,120 @@ class AptlyWorker:
             session.commit()
             cleanup_build_id = cleanup_build.id
 
-            cleanup_max = 100
-            t = session.query(MetaData).filter_by(name="cleanup_max").first()
-            if t:
-                cleanup_max = int(t.value)
+        async def log(msg):
+            await buildlog(cleanup_build_id, msg)
 
-            units = weekly_cleanup_selection(session, datetime.now(timezone.utc), cleanup_max)
-            if manual:
-                await buildlog(cleanup_build_id, "I: started on the admin page by %s\n" % manual.get("user"))
-            if dryrun:
-                await buildlog(cleanup_build_id, "I: dry run: nothing is deleted, the log lists what a run would delete\n")
-            await buildlog(cleanup_build_id, "I: %d version(s) to delete (at most %d per run)\n" % (len(units), cleanup_max))
-            for pv, sourcename, version, debs in units:
-                await buildlog(cleanup_build_id, "I: %s %s in %s/%s: %d deb build(s): %s\n" % (
-                    sourcename, version, pv.project.name, pv.name, len(debs),
-                    ", ".join("#%d %s %s" % (d.id, d.architecture, d.buildstate) for d in debs)))
-
-            debs = [deb for unit in units for deb in unit[3]]
-            build_ids, packages = retention_delete(debs)
-
-            deb_ids = {deb.id for deb in debs}
-            parents = [build_id for build_id in build_ids if build_id not in deb_ids]
-            if parents:
-                await buildlog(cleanup_build_id, "I: source and top builds to delete (no deb build left): %s\n"
-                               % ", ".join("#%d" % build_id for build_id in parents))
-            for pv_id, pkgs in packages.items():
-                pv = session.query(ProjectVersion).filter(ProjectVersion.id == pv_id).first()
-                await buildlog(cleanup_build_id, "I: packages to remove from %s/%s: %s\n" % (
-                    pv.project.name, pv.name, ", ".join("%s_%s_%s" % pkg for pkg in pkgs)))
-
-            if dryrun:
-                await buildlog(cleanup_build_id, "I: dry run: %d build(s) and %d package(s) would be deleted\n"
-                               % (len(build_ids), sum(len(pkgs) for pkgs in packages.values())))
-                await buildlog(cleanup_build_id, "I: dry run: a run would end with aptly db cleanup (can take hours, "
-                               "other aptly tasks wait meanwhile)\n")
-                await cleanup_build.set_successful()
+        async def finish(ok):
+            with Session() as session:
+                build = session.query(Build).filter(Build.id == cleanup_build_id).first()
+                if ok:
+                    await build.set_successful()
+                else:
+                    await build.set_failed()
                 session.commit()
-                await self._log_done(cleanup_build_id, no_header_newline=False)
-                logger.info("aptly worker: weekly cleanup dry run done, %d build(s) would be deleted", len(build_ids))
-                return
+            await self._log_done(cleanup_build_id, no_header_newline=False)
 
-            # remove the packages from the repositories; if this fails for a projectversion, its builds are kept
-            failed_pvs = set()
-            for pv_id, pkgs in packages.items():
+        loop = asyncio.get_event_loop()
+        if manual:
+            await log("I: started on the admin page by %s\n" % manual.get("user"))
+        if dryrun:
+            await log("I: dry run: nothing is deleted, the log lists what a run would delete\n")
+
+        # the plan reads many builds: in a thread, the other requests of molior are not blocked meanwhile
+        def plan():
+            with Session() as session:
+                cleanup_max = CLEANUP_MAX_DEFAULT
+                t = session.query(MetaData).filter_by(name="cleanup_max").first()
+                if t:
+                    cleanup_max = int(t.value)
+                return cleanup_plan(session, datetime.now(timezone.utc), cleanup_max)
+
+        try:
+            plan = await loop.run_in_executor(self.threadexc, plan)
+        except Exception as exc:
+            logger.exception(exc)
+            await log("E: computing the cleanup plan failed: %s\n" % exc)
+            await finish(False)
+            return
+        build_ids, packages, deb_pvs = plan["build_ids"], plan["packages"], plan["deb_pvs"]
+
+        for line in plan["lines"]:
+            await log(line)
+
+        if dryrun:
+            await log("I: dry run: %d build(s) would be deleted\n" % len(build_ids))
+            await log("I: dry run: a run would end with aptly db cleanup (can take hours, other aptly tasks wait "
+                      "meanwhile)\n")
+            await finish(True)
+            logger.info("aptly worker: weekly cleanup dry run done, %d build(s) would be deleted", len(build_ids))
+            return
+
+        # remove the packages from the repositories; if this fails for a projectversion, its builds are kept
+        failed_pvs = set()
+        for pv_id, pkgs in packages.items():
+            with Session() as session:
                 pv = session.query(ProjectVersion).filter(ProjectVersion.id == pv_id).first()
+                pv_name = f"{pv.project.name}/{pv.name}"
                 publish_s3 = None
                 if pv.publish_s3:
                     publish_s3 = f"{pv.s3_endpoint}:{pv.s3_path.replace('/', '_')}"
                 repo = DebianRepository(pv.basemirror.project.name, pv.basemirror.name, pv.project.name, pv.name,
                                         db2array(pv.mirror_architectures), publish_s3=publish_s3)
-                try:
-                    if not await repo.remove_packages(pkgs) or not await repo.republish():
-                        raise Exception("removing the packages failed")
-                except Exception as exc:
-                    logger.exception(exc)
-                    failed_pvs.add(pv_id)
-                    await buildlog(cleanup_build_id, "E: %s/%s: %s, its builds are kept\n" % (pv.project.name, pv.name, exc))
-            if failed_pvs:
-                debs = [deb for deb in debs if deb.projectversion_id not in failed_pvs]
-                build_ids, _ = retention_delete(debs)
-
-            def remove_buildout():
-                for build_id in build_ids:
-                    rmtree("/var/lib/molior/buildout/%d" % build_id, ignore_errors=True)
-            await asyncio.get_event_loop().run_in_executor(self.threadexc, remove_buildout)
-
-            for build_id in build_ids:
-                build = session.query(Build).filter(Build.id == build_id).first()
-                if not build:
-                    continue
-                build.debianpackages = []
-                if build.buildtask:
-                    session.delete(build.buildtask)
-                session.delete(build)
-            session.commit()
-            await buildlog(cleanup_build_id, "I: deleted %d build(s)\n" % len(build_ids))
-
-            # after the deletes: removes the files that are not used any more from the aptly pool
-            async def log(msg):
-                await buildlog(cleanup_build_id, msg)
-
-            await buildlog(cleanup_build_id, "I: aptly db cleanup started at %s, it can take hours: publishing, "
-                           "mirror updates and the other aptly tasks wait until it ends\n"
-                           % datetime.now(timezone.utc).strftime("%H:%M:%S UTC"))
-            start = time.monotonic()
+            await log("I: %s: removing %d package(s)\n" % (pv_name, len(pkgs)))
             try:
-                ok = await get_aptly_connection().cleanup(log=log)
+                if not await repo.remove_packages(pkgs) or not await repo.republish():
+                    raise Exception("removing the packages failed")
             except Exception as exc:
                 logger.exception(exc)
-                await buildlog(cleanup_build_id, "E: aptly db cleanup failed: %s\n" % exc)
-                ok = False
-            duration = timedelta(seconds=int(time.monotonic() - start))
-            if ok:
-                await buildlog(cleanup_build_id, "I: aptly db cleanup done after %s\n" % duration)
-            else:
-                await buildlog(cleanup_build_id, "E: aptly db cleanup failed after %s\n" % duration)
-                failed_pvs.add(None)
+                failed_pvs.add(pv_id)
+                await log("E: %s: %s, its builds are kept\n" % (pv_name, exc))
 
-            if failed_pvs:
-                await cleanup_build.set_failed()
-            else:
-                await cleanup_build.set_successful()
-            session.commit()
-        await self._log_done(cleanup_build_id, no_header_newline=False)
+        def delete_builds():
+            ids = build_ids
+            with Session() as session:
+                if failed_pvs:
+                    debs = session.query(Build).filter(Build.id.in_(
+                        [deb_id for deb_id, pv_id in deb_pvs.items() if pv_id not in failed_pvs])).all()
+                    ids, _ = retention_delete(debs)
+                for build_id in ids:
+                    rmtree("/var/lib/molior/buildout/%d" % build_id, ignore_errors=True)
+                for build_id in ids:
+                    build = session.query(Build).filter(Build.id == build_id).first()
+                    if not build:
+                        continue
+                    build.debianpackages = []
+                    if build.buildtask:
+                        session.delete(build.buildtask)
+                    session.delete(build)
+                session.commit()
+            return ids
+
+        try:
+            build_ids = await loop.run_in_executor(self.threadexc, delete_builds)
+            await log("I: deleted %d build(s)\n" % len(build_ids))
+        except Exception as exc:
+            logger.exception(exc)
+            await log("E: deleting the builds failed: %s\n" % exc)
+            failed_pvs.add(None)
+
+        # after the deletes: removes the files that are not used any more from the aptly pool
+        await log("I: aptly db cleanup started at %s, it can take hours: publishing, mirror updates and the other "
+                  "aptly tasks wait until it ends\n" % datetime.now(timezone.utc).strftime("%H:%M:%S UTC"))
+        start = time.monotonic()
+        try:
+            ok = await get_aptly_connection().cleanup(log=log)
+        except Exception as exc:
+            logger.exception(exc)
+            await log("E: aptly db cleanup failed: %s\n" % exc)
+            ok = False
+        duration = timedelta(seconds=int(time.monotonic() - start))
+        if ok:
+            await log("I: aptly db cleanup done after %s\n" % duration)
+        else:
+            await log("E: aptly db cleanup failed after %s\n" % duration)
+            failed_pvs.add(None)
+
+        await finish(not failed_pvs)
         logger.info("aptly worker: weekly cleanup done, %d build(s) deleted", len(build_ids))
 
     async def _delete_mirror(self, args):

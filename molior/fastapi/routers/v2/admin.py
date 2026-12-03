@@ -17,6 +17,7 @@ from ....model.metadata import MetaData
 from ....model.project import Project
 from ....model.projectversion import ProjectVersion
 from ....molior.queues import enqueue_aptly
+from ....molior.worker_aptly import CLEANUP_MAX_DEFAULT
 
 router = APIRouter(prefix="/api2", tags=["admin"])
 
@@ -38,6 +39,7 @@ class CleanupBody(BaseModel):
     cleanup_weekdays: Optional[str] = None
     cleanup_time: Optional[str] = None
     cleanup_dryrun: Optional[str] = None
+    cleanup_max: Optional[int] = None
 
 
 @router.get("/cleanup")
@@ -46,12 +48,15 @@ def get_cleanup(current_user: CurrentUser = Depends(require_admin), db: Session 
     time_ = db.query(MetaData).filter_by(name="cleanup_time").first()
     weekdays = db.query(MetaData).filter_by(name="cleanup_weekdays").first()
     dryrun = db.query(MetaData).filter_by(name="cleanup_dryrun").first()
+    cleanup_max = db.query(MetaData).filter_by(name="cleanup_max").first()
     return {
         "cleanup_active": active.value if active else None,
         "cleanup_time": time_.value if time_ else None,
         "cleanup_weekdays": weekdays.value.split(",") if weekdays else None,
         # missing: dry run, as in the cleanup job
         "cleanup_dryrun": dryrun.value if dryrun else "true",
+        # versions deleted per run
+        "cleanup_max": int(cleanup_max.value) if cleanup_max else CLEANUP_MAX_DEFAULT,
     }
 
 
@@ -66,6 +71,10 @@ def set_cleanup(
     _upsert(db, "cleanup_time", body.cleanup_time)
     if body.cleanup_dryrun is not None:
         _upsert(db, "cleanup_dryrun", body.cleanup_dryrun)
+    if body.cleanup_max is not None:
+        if body.cleanup_max < 1:
+            raise HTTPException(status_code=400, detail="Max versions per run must be at least 1")
+        _upsert(db, "cleanup_max", str(body.cleanup_max))
     db.commit()
     return "Cleanup job is being configured"
 

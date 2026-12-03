@@ -13,6 +13,7 @@ import importlib
 import pkgutil
 
 from contextlib import contextmanager
+from concurrent.futures import Executor, Future
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -220,6 +221,15 @@ def test_weekly_cleanup_max_deletes_the_oldest(db, repo):
     assert [v for _, v, _ in selected(db, cleanup_max=2)] == ["1.0", "1.1"]
 
 
+class InlineExecutor(Executor):
+    """runs the functions given to run_in_executor in the calling thread"""
+
+    def submit(self, fn, *args, **kwargs):
+        future = Future()
+        future.set_result(fn(*args, **kwargs))
+        return future
+
+
 @contextmanager
 def weekly_run(db, remove_ok=True, dryrun="false"):
     """Runs AptlyWorker._cleanup on the test database, aptly is mocked."""
@@ -251,7 +261,10 @@ def weekly_run(db, remove_ok=True, dryrun="false"):
          patch.object(worker_aptly, "buildlogdone", AsyncMock()), \
          patch("molior.model.build.buildlog_header"), patch("molior.model.build.notify", AsyncMock()), \
          patch("molior.model.build.buildlog", AsyncMock()), patch("molior.model.build.buildlogtitle", AsyncMock()):
-        asyncio.run(worker_aptly.AptlyWorker()._cleanup([]))
+        worker = worker_aptly.AptlyWorker()
+        # the selection and the deletes run in the thread pool of the worker; the test session is used in one thread
+        worker.threadexc = InlineExecutor()
+        asyncio.run(worker._cleanup([]))
         yield repos, aptly
 
 
@@ -310,7 +323,8 @@ def test_weekly_cleanup_dry_run_deletes_nothing(db, repo, dryrun):
         assert repos == {}
         aptly.cleanup.assert_not_awaited()
         logged = "".join(c.args[1] for c in worker_aptly.buildlog.await_args_list)
-    assert "dry run" in logged and "pkg 1.0 in proj-1/1" in logged
+    assert "dry run" in logged and "proj-1/1: 1 version(s)" in logged
+    assert "  pkg 1.0: source pkg, binary pkg, builds #" in logged
     assert db.query(Build).count() == builds + 1  # only the cleanup build
     cleanup = db.query(Build).filter(Build.buildtype == "cleanup").one()
     assert cleanup.buildstate == "successful"

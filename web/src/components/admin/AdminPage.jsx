@@ -67,6 +67,7 @@ function CleanupTab() {
             cleanupTime:     data.cleanup_time ?? '00:00',
             cleanupWeekdays: activeDays,
             cleanupDryrun:   data.cleanup_dryrun !== 'false',
+            cleanupMax:      data.cleanup_max ?? 100,
           }}
           onClose={saved => {
             setModal(false);
@@ -99,6 +100,10 @@ function CleanupTab() {
               <td className="py-1">
                 <i className={`bi ${data.cleanup_dryrun !== 'false' ? 'bi-check-lg text-success' : 'bi-dash text-muted'}`} />
               </td>
+            </tr>
+            <tr>
+              <td className="pe-4 py-1" style={{ whiteSpace: 'nowrap' }}><strong>Max Versions per Run</strong></td>
+              <td className="py-1">{data.cleanup_max ?? '—'}</td>
             </tr>
             <tr>
               <td className="pe-4 py-1"><strong>Time</strong></td>
@@ -198,6 +203,7 @@ function CleanupRunModal({ onClose }) {
 function CleanupModal({ initial, onClose }) {
   const [active,   setActive]   = useState(initial.cleanupActive);
   const [dryrun,   setDryrun]   = useState(initial.cleanupDryrun);
+  const [max,      setMax]      = useState(String(initial.cleanupMax));
   const [days,     setDays]     = useState(initial.cleanupWeekdays);
   const [hour,     setHour]     = useState(() => {
     const [h] = (initial.cleanupTime ?? '00:00').split(':').map(Number);
@@ -214,6 +220,8 @@ function CleanupModal({ initial, onClose }) {
     setDays(prev => prev.includes(day) ? prev.filter(d => d !== day) : [...prev, day]);
   }
 
+  const maxValid = /^[1-9][0-9]*$/.test(max.trim());
+
   async function handleSave() {
     setBusy(true); setError('');
     try {
@@ -222,6 +230,7 @@ function CleanupModal({ initial, onClose }) {
         cleanupWeekdays: days.join(','),
         cleanupTime:     `${pad(hour)}:${pad(minute)}`,
         cleanupDryrun:   dryrun,
+        cleanupMax:      Number(max.trim()),
       });
       onClose(true);
     } catch (e) {
@@ -273,6 +282,16 @@ function CleanupModal({ initial, onClose }) {
               </div>
             </div>
 
+            {/* Versions per run */}
+            <div className="mb-3">
+              <label className="form-label fw-semibold" htmlFor="cleanup-max">Max Versions per Run</label>
+              <input id="cleanup-max" type="number" min="1" className={`form-control w-auto${maxValid ? '' : ' is-invalid'}`}
+                     value={max} onChange={e => setMax(e.target.value)} />
+              <div className="form-text">
+                The oldest versions are deleted first, the rest in the next runs. Also used by "Cleanup Now".
+              </div>
+            </div>
+
             {/* Active toggle */}
             <div className="form-check">
               <input className="form-check-input" type="checkbox" id="cleanup-active"
@@ -292,7 +311,7 @@ function CleanupModal({ initial, onClose }) {
           </div>
           <div className="modal-footer">
             <button className="btn btn-secondary" onClick={() => onClose(false)} disabled={busy}>Cancel</button>
-            <button className="btn btn-primary" onClick={handleSave} disabled={busy}>
+            <button className="btn btn-primary" onClick={handleSave} disabled={busy || !maxValid}>
               {busy && <span className="spinner-border spinner-border-sm me-2" />}Save
             </button>
           </div>
