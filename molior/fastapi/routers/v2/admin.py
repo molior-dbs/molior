@@ -7,13 +7,16 @@ Fixed: original endpoints had no auth. Now protected with require_admin.
 
 from typing import Optional
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from ...auth import CurrentUser, require_admin
 from ...db import get_db
 from ....model.metadata import MetaData
+from ....model.project import Project
+from ....model.projectversion import ProjectVersion
+from ....molior.queues import enqueue_aptly
 
 router = APIRouter(prefix="/api2", tags=["admin"])
 
@@ -65,6 +68,30 @@ def set_cleanup(
         _upsert(db, "cleanup_dryrun", body.cleanup_dryrun)
     db.commit()
     return "Cleanup job is being configured"
+
+
+class CleanupRunBody(BaseModel):
+    dryrun: bool = True
+
+
+@router.post("/cleanup/run")
+async def run_cleanup(
+    body: CleanupRunBody,
+    current_user: CurrentUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """
+    Runs the cleanup job now (a cleanup build in the build list), also when the weekly job is not active. The dry run
+    deletes nothing, it logs what a run would delete.
+    """
+    if not body.dryrun:
+        busy = db.query(ProjectVersion).join(Project).filter(
+            Project.is_mirror.is_(True), ProjectVersion.mirror_state.in_(("updating", "publishing"))).first()
+        if busy:
+            raise HTTPException(status_code=400, detail=f"Mirror {busy.project.name}/{busy.name} is "
+                                f"{busy.mirror_state}, the cleanup cannot run now (a dry run can)")
+    await enqueue_aptly({"cleanup": {"dryrun": body.dryrun, "user": current_user.username}})
+    return "Cleanup started"
 
 
 # ---------------------------------------------------------------------------

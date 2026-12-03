@@ -12,7 +12,7 @@
 import React, { useState, useEffect } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import {
-  fetchCleanup,    saveCleanup,
+  fetchCleanup,    saveCleanup,    runCleanup,
   fetchRetention,  saveRetention,
   fetchMaintenance, saveMaintenance,
 } from '../../api/admin';
@@ -40,6 +40,8 @@ function CleanupTab() {
   const [data,    setData]    = useState(null);
   const [error,   setError]   = useState('');
   const [modal,   setModal]   = useState(false);
+  const [runModal, setRunModal] = useState(false);
+  const [started, setStarted] = useState('');
 
   function load() {
     setError('');
@@ -69,6 +71,15 @@ function CleanupTab() {
           onClose={saved => {
             setModal(false);
             if (saved) load();
+          }}
+        />
+      )}
+
+      {runModal && (
+        <CleanupRunModal
+          onClose={result => {
+            setRunModal(false);
+            if (result) setStarted(result);
           }}
         />
       )}
@@ -107,10 +118,80 @@ function CleanupTab() {
           </tbody>
         </table>
       </Card>
-      <button className="btn btn-primary" onClick={() => setModal(true)}>
-        <i className="bi bi-pencil me-2" />Edit Settings
-      </button>
+      <div className="d-flex gap-2">
+        <button className="btn btn-primary" onClick={() => setModal(true)}>
+          <i className="bi bi-pencil me-2" />Edit Settings
+        </button>
+        <button className="btn btn-outline-primary" onClick={() => { setStarted(''); setRunModal(true); }}>
+          <i className="bi bi-play-fill me-2" />Cleanup Now
+        </button>
+      </div>
+      {started && (
+        <div className="alert alert-success py-2 mt-3" style={{ maxWidth: 600 }}>
+          {started}, see the build list (<NavLink to="/builds">Builds</NavLink>).
+        </div>
+      )}
     </>
+  );
+}
+
+// "Cleanup Now": confirmation with the dry run (checked by default)
+function CleanupRunModal({ onClose }) {
+  const [dryrun, setDryrun] = useState(true);
+  const [busy,   setBusy]   = useState(false);
+  const [error,  setError]  = useState('');
+
+  async function handleRun() {
+    setBusy(true); setError('');
+    try {
+      await runCleanup(dryrun);
+      onClose(dryrun ? 'Cleanup (dry run) started' : 'Cleanup started');
+    } catch (e) {
+      setError(e.message);
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="modal fade show d-block" tabIndex="-1"
+         style={{ backgroundColor: 'rgba(0,0,0,.4)' }}>
+      <div className="modal-dialog modal-dialog-centered">
+        <div className="modal-content">
+          <div className="modal-header">
+            <h5 className="modal-title">Cleanup Now</h5>
+            <button className="btn-close" onClick={() => onClose(null)} disabled={busy} />
+          </div>
+          <div className="modal-body">
+            {error && <div className="alert alert-danger py-2">{error}</div>}
+            <p>
+              Runs the cleanup job now, also when the weekly job is not active: old versions and failed builds are
+              deleted as configured in the retention settings of the project versions.
+            </p>
+            <div className="form-check">
+              <input className="form-check-input" type="checkbox" id="cleanup-run-dryrun"
+                     checked={dryrun} onChange={e => setDryrun(e.target.checked)} />
+              <label className="form-check-label fw-semibold" htmlFor="cleanup-run-dryrun">Dry Run</label>
+              <div className="form-text">
+                Deletes nothing: the cleanup build only logs what a run would delete.
+              </div>
+            </div>
+            {!dryrun && (
+              <div className="alert alert-warning py-2 mt-3 mb-0">
+                Builds and packages are deleted, this cannot be undone. The run ends with aptly db cleanup, which can
+                take hours: publishing and mirror updates wait until it ends.
+              </div>
+            )}
+          </div>
+          <div className="modal-footer">
+            <button className="btn btn-secondary" onClick={() => onClose(null)} disabled={busy}>Cancel</button>
+            <button className={`btn ${dryrun ? 'btn-primary' : 'btn-danger'}`} onClick={handleRun} disabled={busy}>
+              {busy && <span className="spinner-border spinner-border-sm me-2" />}
+              {dryrun ? 'Start Dry Run' : 'Start Cleanup'}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
   );
 }
 

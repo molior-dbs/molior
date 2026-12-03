@@ -1686,15 +1686,21 @@ class AptlyWorker:
         await log("I: projectversion %s/%s deleted\n" % (project_name, project_version))
 
     async def _cleanup(self, args):
-        with Session() as session:
-            active = session.query(MetaData).filter_by(name="cleanup_active").first()
-            if not active or active.value.lower() != "true":
-                logger.info("cleanup job disabled, skipping the run")
-                return
+        # args: [] for the weekly job (settings cleanup_active, cleanup_dryrun), {"dryrun": bool, "user": str} for a
+        # run started on the admin page ("Cleanup Now", also when the weekly job is not active)
+        manual = args if isinstance(args, dict) else None
+        if manual:
+            dryrun = manual.get("dryrun", True) is not False
+        else:
+            with Session() as session:
+                active = session.query(MetaData).filter_by(name="cleanup_active").first()
+                if not active or active.value.lower() != "true":
+                    logger.info("cleanup job disabled, skipping the run")
+                    return
 
-            # missing or anything but "false": dry run (safe default)
-            dryrun = session.query(MetaData).filter_by(name="cleanup_dryrun").first()
-            dryrun = not dryrun or dryrun.value.lower() != "false"
+                # missing or anything but "false": dry run (safe default)
+                dryrun = session.query(MetaData).filter_by(name="cleanup_dryrun").first()
+                dryrun = not dryrun or dryrun.value.lower() != "false"
 
         if not dryrun:
             with Session() as session:
@@ -1731,6 +1737,8 @@ class AptlyWorker:
                 cleanup_max = int(t.value)
 
             units = weekly_cleanup_selection(session, datetime.now(timezone.utc), cleanup_max)
+            if manual:
+                await buildlog(cleanup_build_id, "I: started on the admin page by %s\n" % manual.get("user"))
             if dryrun:
                 await buildlog(cleanup_build_id, "I: dry run: nothing is deleted, the log lists what a run would delete\n")
             await buildlog(cleanup_build_id, "I: %d version(s) to delete (at most %d per run)\n" % (len(units), cleanup_max))
@@ -2316,7 +2324,7 @@ class AptlyWorker:
 
                 if not handled:
                     args = task.get("cleanup")
-                    if args == []:
+                    if args == [] or isinstance(args, dict):
                         handled = True
                         await self._cleanup(args)
 

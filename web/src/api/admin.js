@@ -23,6 +23,11 @@ export async function fetchCleanup() {
   return request('GET', apiUrl('/api2/cleanup'));
 }
 
+// runs the cleanup job now (a cleanup build in the build list), also when the weekly job is not active
+export async function runCleanup(dryrun) {
+  return request('POST', apiUrl('/api2/cleanup/run'), { dryrun });
+}
+
 export async function saveCleanup({ cleanupActive, cleanupWeekdays, cleanupTime, cleanupDryrun }) {
   return request('PUT', apiUrl('/api2/cleanup'), {
     cleanup_active:   String(cleanupActive),
