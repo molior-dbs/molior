@@ -382,6 +382,7 @@ def find_basemirror_or_baseproject(db, basemirror=None, baseproject=None):
     Finds the base mirror of a new project version, given as basemirror or baseproject ("name/version").
 
     Returns (error, baseproject, basemirror). error is None on success, else the error message (str).
+    The base mirror must be ready (not new, updating or failed), also the one of a baseproject.
     """
     if baseproject:
         baseproject_name, baseproject_version = baseproject.split("/")
@@ -392,6 +393,9 @@ def find_basemirror_or_baseproject(db, basemirror=None, baseproject=None):
         if not pv:
             return "Base project not found: {}/{}".format(baseproject_name, baseproject_version), None, None
         bm = pv.basemirror
+        if bm and bm.mirror_state != "ready":
+            return "Base mirror of {}/{} not ready: {} ({})".format(
+                baseproject_name, baseproject_version, bm.fullname, bm.mirror_state), None, None
         return None, pv, bm
     else:
         basemirror_name, basemirror_version = basemirror.split("/")
@@ -401,6 +405,8 @@ def find_basemirror_or_baseproject(db, basemirror=None, baseproject=None):
                 func.lower(ProjectVersion.name) == basemirror_version.lower()).first()
         if not bm:
             return "Base mirror not found: {}/{}".format(basemirror_name, basemirror_version), None, None
+        if bm.mirror_state != "ready":
+            return "Base mirror not ready: {} ({})".format(bm.fullname, bm.mirror_state), None, None
         return None, None, bm
 
 

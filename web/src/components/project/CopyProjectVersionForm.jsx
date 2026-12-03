@@ -12,9 +12,10 @@ import { apiUrl } from '../../lib/base';
 
 const DEPENDENCY_POLICIES = ['strict', 'distribution', 'any'];
 
+// base mirrors in state ready (the backend accepts only those)
 async function fetchBaseMirrors() {
   const res = await fetch(apiUrl('/api/mirrors?page_size=200&basemirror=true'), { credentials: 'same-origin' });
-  if (!res.ok) return [];
+  if (!res.ok) throw new Error(`base mirrors: ${res.status}`);
   const data = await res.json();
   return (data.results ?? []).map(m => ({
     label: `${m.name}/${m.version}`,
@@ -23,8 +24,8 @@ async function fetchBaseMirrors() {
 }
 
 async function fetchBaseProjects() {
-  const res = await fetch(apiUrl('/api2/projectversions?page_size=200'), { credentials: 'same-origin' });
-  if (!res.ok) return [];
+  const res = await fetch(apiUrl('/api/projectversions?page_size=200'), { credentials: 'same-origin' });
+  if (!res.ok) throw new Error(`base projects: ${res.status}`);
   const data = await res.json();
   return (data.results ?? []).map(pv => ({
     label: `${pv.project_name}/${pv.name}`,
@@ -54,7 +55,6 @@ export default function CopyProjectVersionForm({ projectName, projectVersion: pv
   // data
   const [basemirrors,   setBasemirrors]   = useState([]);
   const [baseprojects,  setBaseprojects]  = useState([]);
-  const [availArchs,    setAvailArchs]    = useState([]);
 
   const [busy,  setBusy]  = useState(false);
   const [error, setError] = useState('');
@@ -63,24 +63,20 @@ export default function CopyProjectVersionForm({ projectName, projectVersion: pv
   useEffect(() => {
     fetchBaseMirrors().then(ms => {
       setBasemirrors(ms);
-      // pre-select architectures from the source version's basemirror
-      const found = ms.find(m => m.label === (pv.basemirror ?? ''));
-      if (found) setAvailArchs(found.architectures);
-    });
-    fetchBaseProjects().then(setBaseprojects);
+      // the base mirror of the source version is not ready: no preselection
+      setBasemirror(bm => (ms.some(m => m.label === bm) ? bm : ''));
+    }).catch(e => setError(e.message));
+    fetchBaseProjects().then(setBaseprojects).catch(e => setError(e.message));
   }, []);
 
-  // ── update available archs when basemirror/baseproject changes ─────────────
-  useEffect(() => {
-    if (basetype === 'mirror') {
-      const found = basemirrors.find(m => m.label === basemirror);
-      setAvailArchs(found ? found.architectures : []);
-    } else {
-      const found = baseprojects.find(p => p.label === baseproject);
-      setAvailArchs(found ? found.architectures : []);
-    }
-    setSelArchs([]);
-  }, [basemirror, baseproject, basetype]);
+  // ── architectures of the selected base mirror / project ────────────────────
+  // selArchs keeps the selection (first the architectures of the source version) when the base changes, only the
+  // ones the base has are shown and sent.
+  const base       = basetype === 'mirror'
+    ? basemirrors.find(m => m.label === basemirror)
+    : baseprojects.find(p => p.label === baseproject);
+  const availArchs = base ? base.architectures : [];
+  const archs      = selArchs.filter(a => availArchs.includes(a));
 
   function toggleArch(arch) {
     setSelArchs(prev =>
@@ -91,7 +87,7 @@ export default function CopyProjectVersionForm({ projectName, projectVersion: pv
   // ── validation ─────────────────────────────────────────────────────────────
   const versionValid = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(version) && version.length >= 2;
   const baseOk       = basetype === 'mirror' ? !!basemirror : !!baseproject;
-  const canSave      = versionValid && baseOk && selArchs.length > 0;
+  const canSave      = versionValid && baseOk && archs.length > 0;
 
   // ── submit ─────────────────────────────────────────────────────────────────
   async function save() {
@@ -102,7 +98,7 @@ export default function CopyProjectVersionForm({ projectName, projectVersion: pv
         description: description.trim(),
         basemirror:  basetype === 'mirror'  ? basemirror  : undefined,
         baseproject: basetype === 'project' ? baseproject : undefined,
-        architectures: selArchs,
+        architectures: archs,
         dependency_policy: depPolicy,
         cibuilds: ciBuilds,
         buildlatest: buildLatest,
@@ -143,15 +139,6 @@ export default function CopyProjectVersionForm({ projectName, projectVersion: pv
               )}
             </div>
 
-            {/* Build latest */}
-            <div className="mb-3 form-check">
-              <input className="form-check-input" type="checkbox" id="buildlatest"
-                     checked={buildLatest} onChange={e => setBuildLatest(e.target.checked)} />
-              <label className="form-check-label" htmlFor="buildlatest">
-                Build last releases from {pv.name}
-              </label>
-            </div>
-
             {/* Description */}
             <div className="mb-3">
               <label className="form-label fw-semibold">Description</label>
@@ -187,6 +174,12 @@ export default function CopyProjectVersionForm({ projectName, projectVersion: pv
                   ))}
                 </select>
               )}
+              {basetype === 'mirror' && basemirrors.length > 0 && pv.basemirror
+                && !basemirrors.some(m => m.label === pv.basemirror) && (
+                <div className="form-text text-warning">
+                  Base mirror {pv.basemirror} of {pv.name} is not ready, select a ready base mirror.
+                </div>
+              )}
 
               {basetype === 'project' && (
                 <select className="form-select" value={baseproject}
@@ -212,7 +205,7 @@ export default function CopyProjectVersionForm({ projectName, projectVersion: pv
                       <div className="form-check" key={arch}>
                         <input className="form-check-input" type="checkbox"
                                id={`arch-${arch}`}
-                               checked={selArchs.includes(arch)}
+                               checked={archs.includes(arch)}
                                onChange={() => toggleArch(arch)} />
                         <label className="form-check-label" htmlFor={`arch-${arch}`}>{arch}</label>
                       </div>
@@ -270,6 +263,15 @@ export default function CopyProjectVersionForm({ projectName, projectVersion: pv
                 <input type="number" className="form-control form-control-sm" style={{ width: 90 }}
                        min={1} value={retFail} onChange={e => setRetFail(Number(e.target.value))} />
               )}
+            </div>
+
+            {/* Build latest */}
+            <div className="mb-3 form-check">
+              <input className="form-check-input" type="checkbox" id="buildlatest"
+                     checked={buildLatest} onChange={e => setBuildLatest(e.target.checked)} />
+              <label className="form-check-label" htmlFor="buildlatest">
+                Build last releases from {pv.name}
+              </label>
             </div>
           </div>
 
