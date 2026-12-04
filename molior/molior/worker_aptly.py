@@ -30,7 +30,7 @@ from ..model.mirror import Mirror, MirrorVersion, get_mirrorversion
 from ..model.mirrorkey import MirrorKey
 from ..model.buildtask import BuildTask
 from ..model.sourepprover import SouRepProVer
-from ..model.metadata import MetaData
+from ..model.metadata import MetaData, maintenance_active
 
 
 # startup_mirror: aptly may start after molior
@@ -1754,12 +1754,15 @@ class AptlyWorker:
 
     async def _cleanup(self, args):
         # args: [] for the weekly job (settings cleanup_active, cleanup_dryrun), {"dryrun": bool, "user": str} for a
-        # run started on the admin page ("Cleanup Now", also when the weekly job is not active)
+        # run started on the admin page ("Cleanup Now", also when the weekly job is not active or in maintenance mode)
         manual = args if isinstance(args, dict) else None
         if manual:
             dryrun = manual.get("dryrun", True) is not False
         else:
             with Session() as session:
+                # the weekly job does not run in maintenance mode, silently
+                if maintenance_active(session):
+                    return
                 active = session.query(MetaData).filter_by(name="cleanup_active").first()
                 if not active or active.value.lower() != "true":
                     logger.info("cleanup job disabled, skipping the run")

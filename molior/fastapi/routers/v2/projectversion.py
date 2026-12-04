@@ -24,7 +24,7 @@ from ...responses import PaginationParams
 from ._helpers import resolve_projectversion
 from ....logger import logger
 from ....model.build import Build
-from ....model.metadata import MetaData
+from ....model.metadata import MetaData, maintenance_active
 from ....model.project import Project
 from ....model.projectversion import (
     ProjectVersion, find_basemirror_or_baseproject,
@@ -1166,8 +1166,7 @@ async def publish_s3(
     if pv.is_locked:
         raise HTTPException(status_code=400, detail="Projectversion is locked")
 
-    maintenance = db.query(MetaData).filter_by(name="maintenance_mode").first()
-    if maintenance and maintenance.value == "true":
+    if maintenance_active(db):
         raise HTTPException(status_code=503, detail="Maintenance mode")
 
     old_publish = pv.publish_s3
@@ -1481,8 +1480,7 @@ async def extbuild(
     if pv.is_locked:
         raise HTTPException(status_code=400, detail="Projectversion is locked")
 
-    maintenance = db.query(MetaData).filter_by(name="maintenance_mode").first()
-    if maintenance and maintenance.value == "true":
+    if maintenance_active(db):
         raise HTTPException(status_code=503, detail="Maintenance mode")
 
     build = Build(

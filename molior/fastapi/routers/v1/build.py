@@ -17,6 +17,7 @@ from ...db import get_db
 from ...responses import PaginationParams
 from ....model.build import Build, BUILD_STATES
 from ....model.maintainer import Maintainer
+from ....model.metadata import maintenance_active
 from ....model.project import Project
 from ....model.projectversion import ProjectVersion
 from ....model.sourcerepository import SourceRepository
@@ -192,9 +193,7 @@ async def trigger_build(
     current_user: CurrentUser = Depends(authenticated),
     db: Session = Depends(get_db),
 ):
-    result = db.execute(text("SELECT value FROM metadata WHERE name = :k"), {"k": "maintenance_mode"})
-    row = result.fetchone()
-    if row and row[0] == "true":
+    if maintenance_active(db):
         raise HTTPException(status_code=503, detail="Maintenance Mode")
 
     repo = db.query(SourceRepository).filter(SourceRepository.url == body.repository).first()

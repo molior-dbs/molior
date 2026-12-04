@@ -7,7 +7,8 @@ automatically), daily (1440) at 03:00 local time. A check reads the Date of the 
 mirror source, as the update does, and starts a mirror update build if it differs from the last update.
 
 Only a ready rolling mirror (not locked) without a queued or running mirror build is updated. A mirror in an error
-state is not updated automatically.
+state and an external repository are not updated automatically. In maintenance mode the watchdog only sleeps (no
+mirror query, no check, no log); after it every mirror starts a new interval.
 """
 import asyncio
 
@@ -16,6 +17,7 @@ from datetime import datetime, timedelta
 from ..logger import logger
 from ..model.database import Session
 from ..model.build import Build
+from ..model.metadata import maintenance_active
 from ..model.mirror import MirrorVersion
 from ..model.projectversion import ProjectVersion
 from .mirror_update import start_mirror_update
@@ -47,9 +49,13 @@ def mirror_busy(session, mirror_id):
 
 
 def autoupdate_mirrors(session):
-    """dict mirror id -> update interval (minutes) of the mirrors that are updated automatically."""
-    rows = session.query(MirrorVersion.projectversion_id, MirrorVersion.update_interval).filter(
-        MirrorVersion.autoupdate.is_(True)).all()
+    """
+    dict mirror id -> update interval (minutes) of the mirrors that are updated automatically. External repositories
+    are not mirrored (nothing to update), they are ignored.
+    """
+    rows = session.query(MirrorVersion.projectversion_id, MirrorVersion.update_interval).join(
+        ProjectVersion, ProjectVersion.id == MirrorVersion.projectversion_id).filter(
+        MirrorVersion.autoupdate.is_(True), ProjectVersion.external_repo.isnot(True)).all()
     return {mirror_id: interval if interval in UPDATE_INTERVALS else UPDATE_INTERVAL_DEFAULT
             for mirror_id, interval in rows}
 
@@ -58,7 +64,7 @@ async def check_mirror(mirror_id):
     """Starts the update of the mirror if its source has a new release. Returns True if an update was started."""
     with Session() as session:
         mirror = session.query(ProjectVersion).filter(ProjectVersion.id == mirror_id).first()
-        if not mirror or not mirror.mirror_url or mirror.is_deleted:
+        if not mirror or not mirror.mirror_url or mirror.is_deleted or mirror.external_repo:
             return False
         name = "{}/{}".format(mirror.project.name, mirror.name)
         if mirror.is_locked or mirror.mirror_state != "ready" or mirror_busy(session, mirror_id):
@@ -96,7 +102,15 @@ async def run_mirror_watchdog(now=datetime.now, tick=TICK):
     while True:
         try:
             with Session() as session:
-                mirrors = autoupdate_mirrors(session)
+                if maintenance_active(session):
+                    mirrors = None
+                else:
+                    mirrors = autoupdate_mirrors(session)
+            if mirrors is None:
+                # maintenance mode: sleep, no mirror is checked; after it every mirror starts a new interval
+                due.clear()
+                await asyncio.sleep(tick)
+                continue
             current = now()
             for mirror_id in list(due):
                 if mirror_id not in mirrors:

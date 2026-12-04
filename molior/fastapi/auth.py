@@ -24,7 +24,7 @@ from typing import Optional
 
 from fastapi import Cookie, Depends, Header, HTTPException, status
 from sqlalchemy.orm import Session
-from sqlalchemy import func, text
+from sqlalchemy import func
 
 from .db import get_db
 from ..molior.configuration import Configuration
@@ -32,6 +32,7 @@ from ..model.user import User
 from ..model.project import Project
 from ..model.projectversion import ProjectVersion
 from ..model.authtoken import Authtoken
+from ..model.metadata import maintenance_active
 from ..model.authtoken_project import Authtoken_Project
 from ..model.userrole import UserRole
 from ..model.websession import WebSession
@@ -302,7 +303,5 @@ def check_maintenance(db: Session = Depends(get_db)) -> None:
     Use as a dependency on any write endpoint that should be blocked during
     maintenance (POST /api/build, extbuild, etc.).
     """
-    result = db.execute(text("SELECT value FROM metadata WHERE name = :k"), {"k": "maintenance_mode"})
-    row = result.fetchone()
-    if row and row[0] == "true":
+    if maintenance_active(db):
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Maintenance mode active")
