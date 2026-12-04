@@ -28,6 +28,7 @@ from ..molior.backend import Backend
 from ..molior.queues import enqueue_aptly
 from ..molior.worker import Worker
 from ..molior.worker_aptly import AptlyWorker
+from ..molior.mirror_watchdog import run_mirror_watchdog
 from ..molior.worker_backend import BackendWorker
 from ..molior.worker_notification import NotificationWorker
 from ..version import MOLIOR_VERSION
@@ -81,6 +82,8 @@ async def lifespan(app: FastAPI):
     task_backend = asyncio.ensure_future(BackendWorker().run())
     from .ws import broadcast
     task_notification = asyncio.ensure_future(NotificationWorker().run(broadcast))
+    # updates the mirrors that are updated automatically
+    task_watchdog = asyncio.ensure_future(run_mirror_watchdog())
 
     task_cron = None
     with Session() as session:
@@ -113,12 +116,12 @@ async def lifespan(app: FastAPI):
     yield  # ---- application is running ----
 
     logger.info("shutting down molior")
-    for task in [task_worker, task_aptly, task_backend, task_notification]:
+    for task in [task_worker, task_aptly, task_backend, task_notification, task_watchdog]:
         task.cancel()
     if task_cron:
         task_cron.cancel()
 
-    for task in [task_worker, task_aptly, task_backend, task_notification]:
+    for task in [task_worker, task_aptly, task_backend, task_notification, task_watchdog]:
         with suppress(asyncio.CancelledError):
             await task
     if task_cron:

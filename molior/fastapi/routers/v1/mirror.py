@@ -18,6 +18,7 @@ from ....model.mirrorkey import MirrorKey
 from ....model.project import Project
 from ....model.projectversion import ProjectVersion
 from ....molior.mirror_update import start_mirror_update
+from ....molior.mirror_watchdog import UPDATE_INTERVAL_DEFAULT
 from ....tools import db2array, escape_for_like
 
 router = APIRouter(tags=["mirrors"])
@@ -80,6 +81,7 @@ def _mirror_data(mirror, db):
         "mirrorfilter": mirror.mirror_filter,
         "mirrorfilterwithdeps": bool(mirror.mirror_filter_with_deps),
         "autoupdate": bool(mirrorversion and mirrorversion.autoupdate),
+        "update_interval": mirrorversion.update_interval if mirrorversion else UPDATE_INTERVAL_DEFAULT,
         "last_update": mirrorversion.last_update.isoformat() if mirrorversion and mirrorversion.last_update else None,
         "locked_dependents": locked_dependents,
     }

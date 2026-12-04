@@ -1,6 +1,7 @@
 import asyncio
 import aiohttp
 import operator
+import re
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -144,32 +145,52 @@ def mirror_resume_state(tasks, names):
     return None, []
 
 
-async def fetch_mirror_release_date(mirror_url, mirror_dist):
-    """Fetch the Date header from the mirror's Release file."""
-    import re
-    url = "{}/dists/{}/Release".format(mirror_url.rstrip("/"), mirror_dist)
+def release_file_urls(mirror_url, mirror_dist):
+    """
+    The URLs of the release files of a mirror, InRelease first (as apt and aptly check them): <url>/dists/<dist>/ for
+    a distribution, <url>/<dist>/ for a flat repository (distribution './' or './sub/').
+    """
+    base = mirror_url.rstrip("/")
+    if mirror_dist.startswith("."):
+        path = mirror_dist[1:].strip("/")
+        base = "{}/{}".format(base, path) if path else base
+    else:
+        base = "{}/dists/{}".format(base, mirror_dist.strip("/"))
+    return [base + "/InRelease", base + "/Release"]
+
+
+def parse_release_date(text):
+    """The Date field of a Release or InRelease file, None if missing or not readable."""
+    m = re.search(r'^Date:\s*(.+)$', text, re.MULTILINE)
+    if not m:
+        return None
+    date_str = m.group(1).strip()
+    for fmt in ("%a, %d %b %Y %H:%M:%S %z", "%a, %d %b %Y %H:%M:%S GMT"):
+        try:
+            return datetime.strptime(date_str, fmt).replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+    # 'UTC' is not taken by %z
     try:
-        async with aiohttp.ClientSession() as session:
-            async with session.get(url, timeout=aiohttp.ClientTimeout(total=30)) as r:
-                if r.status == 200:
-                    text = await r.text()
-                    m = re.search(r'^Date:\s*(.+)$', text, re.MULTILINE)
-                    if m:
-                        date_str = m.group(1).strip()
-                        # Parse common aptly Date formats
-                        for fmt in ("%a, %d %b %Y %H:%M:%S %z", "%a, %d %b %Y %H:%M:%S GMT"):
-                            try:
-                                return datetime.strptime(date_str, fmt).replace(tzinfo=timezone.utc)
-                            except ValueError:
-                                continue
-                        # Fallback: replace 'UTC' with '+0000' for %z parsing
-                        alt = date_str.replace(" UTC", " +0000")
-                        try:
-                            return datetime.strptime(alt, "%a, %d %b %Y %H:%M:%S %z").replace(tzinfo=timezone.utc)
-                        except ValueError:
-                            pass
-    except Exception as exc:
-        logger.warning("could not fetch Release date from %s: %s", url, exc)
+        return datetime.strptime(date_str.replace(" UTC", " +0000"), "%a, %d %b %Y %H:%M:%S %z").replace(
+            tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+async def fetch_mirror_release_date(mirror_url, mirror_dist):
+    """The Date of the mirror's InRelease file, or of its Release file; None if neither can be read."""
+    async with aiohttp.ClientSession() as session:
+        for url in release_file_urls(mirror_url, mirror_dist):
+            try:
+                async with session.get(url, timeout=aiohttp.ClientTimeout(total=30)) as r:
+                    if r.status != 200:
+                        continue
+                    date = parse_release_date(await r.text())
+                    if date:
+                        return date
+            except Exception as exc:
+                logger.warning("could not fetch the release date from %s: %s", url, exc)
     return None
 
 
