@@ -41,10 +41,9 @@ export default function MirrorListPage() {
   const { currentUser } = useAuth();
   const isAdmin = !!currentUser?.is_admin;
 
-  // modals: { type: 'create'|'edit'|'copy'|'rebuildbuildenv'|'delete', mirror? }
+  // modals: { type: 'create'|'edit'|'copy'|'update'|'rebuildbuildenv'|'delete', mirror? }
   const [modal, setModal] = useState(null);
   const [ctxMenu, setCtxMenu] = useState(null);
-  const [actionError, setActionError] = useState('');
 
   const load = useSerialLoad(async (pg = page) => {
     setError('');
@@ -72,11 +71,6 @@ export default function MirrorListPage() {
     setCtxMenu(null);
     if (type === 'details') {
       navigate(`/mirror/${mirror.name}/${mirror.version}`);
-    } else if (type === 'update') {
-      setActionError('');
-      updateMirror(mirror.id)
-        .then(() => load(page))
-        .catch(e => setActionError(`Update of ${mirror.name}/${mirror.version} failed: ${e.message}`));
     } else {
       setModal({ type, mirror });
     }
@@ -99,6 +93,14 @@ export default function MirrorListPage() {
           onClose={closeModal}
         />
       )}
+      {modal?.type === 'update' && (
+        <ConfirmModal
+          title="Update Mirror"
+          body={`${modal.mirror.name}/${modal.mirror.version} will be updated from its source, in a new build. This can take a long time.`}
+          onConfirm={() => updateMirror(modal.mirror.id)}
+          onClose={closeModal}
+        />
+      )}
       {modal?.type === 'rebuildbuildenv' && (
         <ConfirmModal
           title="Rebuild Environments"
@@ -113,8 +115,6 @@ export default function MirrorListPage() {
           <MirrorMenuItems mirror={ctxMenu.m} isAdmin={isAdmin} details onAction={type => onAction(type, ctxMenu.m)} />
         </ContextMenu>
       )}
-
-      {actionError && <div className="alert alert-danger py-2">{actionError}</div>}
 
       <h1 className="mb-3 d-flex align-items-center gap-2" style={{ fontSize: 24, fontWeight: 500 }}>
         <i className="bi bi-folder-symlink" />Mirrors

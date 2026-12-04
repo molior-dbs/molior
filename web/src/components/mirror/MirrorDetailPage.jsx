@@ -360,7 +360,6 @@ export default function MirrorDetailPage() {
   const [mirror,    setMirror]    = useState(null);
   const [loadError, setLoadError] = useState('');
   const [modal,     setModal]     = useState(null);
-  const [actionError, setActionError] = useState('');
 
   const base = `/mirror/${name}/${version}`;
 
@@ -381,14 +380,6 @@ export default function MirrorDetailPage() {
   }
 
   function onAction(type) {
-    if (type === 'update') {
-      if (!mirror) return;
-      setActionError('');
-      updateMirror(mirror.id)
-        .then(reload)
-        .catch(e => setActionError(`Update failed: ${e.message}`));
-      return;
-    }
     setModal({ type });
   }
 
@@ -405,6 +396,14 @@ export default function MirrorDetailPage() {
           // after copy navigate to mirror list so user can find the new mirror
           if (didChange) navigate('/mirrors');
         }} />
+      )}
+      {modal?.type === 'update' && mirror && (
+        <ConfirmModal
+          title="Update Mirror"
+          body={`${mirror.name}/${mirror.version} will be updated from its source, in a new build. This can take a long time.`}
+          onConfirm={() => updateMirror(mirror.id)}
+          onClose={closeModal}
+        />
       )}
       {modal?.type === 'rebuildbuildenv' && mirror && (
         <ConfirmModal
@@ -429,9 +428,6 @@ export default function MirrorDetailPage() {
       {/* ── Header ── */}
       {loadError && (
         <div className="alert alert-danger py-2">Failed to load mirror: {loadError}</div>
-      )}
-      {actionError && (
-        <div className="alert alert-danger py-2">{actionError}</div>
       )}
       <MirrorHeader mirror={mirror} name={name} version={version} onAction={onAction} isAdmin={!!currentUser?.is_admin} />
 
