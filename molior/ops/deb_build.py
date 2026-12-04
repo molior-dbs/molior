@@ -27,6 +27,7 @@ from ..model.chroot import Chroot
 from ..model.projectversion import ProjectVersion
 from ..molior.core import get_target_arch, get_targets, get_buildorder, get_apt_repos, get_apt_keys
 from ..molior.configuration import Configuration
+from ..molior.versions import older_version
 from ..molior.queues import enqueue_task, enqueue_aptly, enqueue_backend, buildlog, buildlogtitle, buildlogdone
 
 
@@ -581,22 +582,12 @@ async def CreateBuilds(session, parent, repo, info, git_ref, ci_branch, custom_t
                 ))
             continue
 
-        # prevent releasing older versions
-        previousbuild = session.query(Build).filter(Build.buildtype == "deb",
-                                                    Build.sourcerepository_id == repo.id,
-                                                    Build.projectversion_id == projectversion.id,
-                                                    ).order_by(Build.id.desc()).first()
-        if previousbuild:
-            cmd = f"dpkg --compare-versions '{info.version}' lt '{previousbuild.version}'"
-
-            async def outh(_):
-                pass
-            process = Launchy(cmd, outh, outh)
-            await process.launch()
-            ret = await process.wait()
-            if ret == 0:
+        # prevent releasing older versions (CI builds are not checked and do not count)
+        if not parent.is_ci:
+            existing = await older_version(session, info.version, projectversion.id, sourcerepository_id=repo.id)
+            if existing:
                 await parent.log(f"E: {projectversion.fullname}: version {info.version} is lower "
-                                 f"than existing {previousbuild.version}\n")
+                                 f"than existing {existing}\n")
                 fail = True
                 continue
 

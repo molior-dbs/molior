@@ -7,13 +7,17 @@ Fixed: original endpoints had no auth. Now protected with require_admin.
 
 from typing import Optional
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from ...auth import CurrentUser, require_admin
 from ...db import get_db
 from ....model.metadata import MetaData
+from ....model.project import Project
+from ....model.projectversion import ProjectVersion
+from ....molior.queues import enqueue_aptly
+from ....molior.worker_aptly import CLEANUP_MAX_DEFAULT
 
 router = APIRouter(prefix="/api2", tags=["admin"])
 
@@ -34,6 +38,8 @@ class CleanupBody(BaseModel):
     cleanup_active: Optional[str] = None
     cleanup_weekdays: Optional[str] = None
     cleanup_time: Optional[str] = None
+    cleanup_dryrun: Optional[str] = None
+    cleanup_max: Optional[int] = None
 
 
 @router.get("/cleanup")
@@ -41,10 +47,16 @@ def get_cleanup(current_user: CurrentUser = Depends(require_admin), db: Session 
     active = db.query(MetaData).filter_by(name="cleanup_active").first()
     time_ = db.query(MetaData).filter_by(name="cleanup_time").first()
     weekdays = db.query(MetaData).filter_by(name="cleanup_weekdays").first()
+    dryrun = db.query(MetaData).filter_by(name="cleanup_dryrun").first()
+    cleanup_max = db.query(MetaData).filter_by(name="cleanup_max").first()
     return {
         "cleanup_active": active.value if active else None,
         "cleanup_time": time_.value if time_ else None,
         "cleanup_weekdays": weekdays.value.split(",") if weekdays else None,
+        # missing: dry run, as in the cleanup job
+        "cleanup_dryrun": dryrun.value if dryrun else "true",
+        # versions deleted per run
+        "cleanup_max": int(cleanup_max.value) if cleanup_max else CLEANUP_MAX_DEFAULT,
     }
 
 
@@ -57,8 +69,38 @@ def set_cleanup(
     _upsert(db, "cleanup_active", body.cleanup_active)
     _upsert(db, "cleanup_weekdays", body.cleanup_weekdays)
     _upsert(db, "cleanup_time", body.cleanup_time)
+    if body.cleanup_dryrun is not None:
+        _upsert(db, "cleanup_dryrun", body.cleanup_dryrun)
+    if body.cleanup_max is not None:
+        if body.cleanup_max < 1:
+            raise HTTPException(status_code=400, detail="Max versions per run must be at least 1")
+        _upsert(db, "cleanup_max", str(body.cleanup_max))
     db.commit()
     return "Cleanup job is being configured"
+
+
+class CleanupRunBody(BaseModel):
+    dryrun: bool = True
+
+
+@router.post("/cleanup/run")
+async def run_cleanup(
+    body: CleanupRunBody,
+    current_user: CurrentUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """
+    Runs the cleanup job now (a cleanup build in the build list), also when the weekly job is not active. The dry run
+    deletes nothing, it logs what a run would delete.
+    """
+    if not body.dryrun:
+        busy = db.query(ProjectVersion).join(Project).filter(
+            Project.is_mirror.is_(True), ProjectVersion.mirror_state.in_(("updating", "publishing"))).first()
+        if busy:
+            raise HTTPException(status_code=400, detail=f"Mirror {busy.project.name}/{busy.name} is "
+                                f"{busy.mirror_state}, the cleanup cannot run now (a dry run can)")
+    await enqueue_aptly({"cleanup": {"dryrun": body.dryrun, "user": current_user.username}})
+    return "Cleanup started"
 
 
 # ---------------------------------------------------------------------------

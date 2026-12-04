@@ -56,7 +56,6 @@ _sse_queues: set = set()    # set[asyncio.Queue]  one per SSE client
 _ws_queues: set = set()     # set[asyncio.Queue]  one per WebSocket client
 
 _MSG_CONNECTED = json.dumps({"subject": Subject.websocket.value, "event": Event.connected.value})
-_MSG_BUILDLOG_DONE = json.dumps({"subject": Subject.buildlog.value, "event": Event.done.value})
 _MSG_UNAUTHORIZED = json.dumps({"status": 401})
 
 WS_CLOSE_UNAUTHORIZED = 4401
@@ -166,6 +165,8 @@ class _BuildLogger:
                                 "subject": Subject.buildlog.value,
                                 "event": Event.added.value,
                                 "data": chunk.decode("utf-8", errors="ignore"),
+                                # one connection per browser tab: the client ignores the data of a previous stream
+                                "build_id": self._build_id,
                             }
                             await self._send(json.dumps(msg))
                         ticks += 1
@@ -184,7 +185,8 @@ class _BuildLogger:
                 self.stop()
 
         with contextlib.suppress(Exception):
-            await self._send(_MSG_BUILDLOG_DONE)
+            await self._send(json.dumps({"subject": Subject.buildlog.value, "event": Event.done.value,
+                                         "build_id": self._build_id}))
 
 
 # ---------------------------------------------------------------------------

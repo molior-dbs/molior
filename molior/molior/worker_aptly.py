@@ -1,7 +1,8 @@
 import asyncio
 import aiohttp
 import operator
-from datetime import datetime, timezone
+import time
+from datetime import datetime, timedelta, timezone
 
 from os import mkdir
 from shutil import rmtree
@@ -706,8 +707,7 @@ async def finalize_mirror(build_id, base_mirror, base_mirror_version,
                     # the publish is done, the next update takes the published snapshot from aptly
                     logger.warning("mirror %s: cleanup of snapshot %s failed: %s", mirrorname, old, exc)
 
-            # a rolling base mirror keeps its build environments on an update, "Rebuild Build Environments" renews
-            # them
+            # a rolling base mirror keeps its build environments on an update, "Rebuild Environments" renews them
             if mirror.is_basemirror and not switch:
                 await create_chroots(mirror, build, mirror_project, mirror_version, session)
             else:
@@ -730,9 +730,11 @@ async def create_chroots(mirror, build, mirror_project, mirror_version, session)
     A base mirror has one chroot entry per architecture: an existing one is used for the new chroot build (further
     entries are removed), it is not ready until the build environment is built, the builds of the base mirror wait.
     """
-    for arch_name in db2array(mirror.mirror_architectures):
-        await build.log("I: starting chroot environments build\n")
-
+    archs = db2array(mirror.mirror_architectures)
+    await build.log(f"I: build environments of {mirror_project}/{mirror_version}: distribution "
+                    f"{mirror.mirror_distribution}, components {mirror.mirror_components}, "
+                    f"architectures {', '.join(archs)}\n")
+    for arch_name in archs:
         chroot_build = Build(
             version=mirror_version,
             git_ref=None,
@@ -773,6 +775,10 @@ async def create_chroots(mirror, build, mirror_project, mirror_version, session)
             session.add(chroot)
         session.commit()
 
+        await build.log(f"I: {arch_name}: build #{chroot_build.id} scheduled\n")
+        if len(chroots) > 1:
+            await build.log(f"W: {arch_name}: {len(chroots) - 1} more build environment entries removed\n")
+
         # create chroot build envs
         args = {"buildenv": [
                 chroot.id,
@@ -787,19 +793,162 @@ async def create_chroots(mirror, build, mirror_project, mirror_version, session)
                 ]}
         await enqueue_task(args)
 
+    await build.log(f"I: {len(archs)} build environments scheduled, the builds of {mirror_project}/{mirror_version} "
+                    "wait until they are built\n")
+
+
+# deb build states that are not final yet
+DEB_PENDING = ("new", "needs_build", "scheduled", "building", "needs_publish", "publishing")
+DEB_FAILED = ("build_failed", "publish_failed")
+RETENTION_MAX_VERSIONS = 10
+
+
+def retention_old_versions(versions, keep):
+    """
+    Selects the old versions of a source in one projectversion.
+
+    A version is successful if all its deb builds (all architectures) are successful. The newest `keep` successful
+    versions are kept, and the versions newer than the oldest kept one. Of the older versions, a version with a deb
+    build that is not finished is skipped.
+
+    Args:
+        versions: dict version -> deb builds of the version, newest version first
+        keep: number of successful versions to keep
+
+    Returns:
+        list of the old versions, newest first
+    """
+    successful = 0
+    old = []
+    for version, debs in versions.items():
+        if successful < keep:
+            if all(deb.buildstate == "successful" for deb in debs):
+                successful += 1
+            continue
+        if any(deb.buildstate in DEB_PENDING for deb in debs):
+            continue
+        old.append(version)
+    return old
+
+
+def group_versions(debbuilds):
+    """dict version -> deb builds, in the order of debbuilds (newest first)"""
+    versions = {}
+    for deb in debbuilds:
+        versions.setdefault(deb.version, []).append(deb)
+    return versions
+
+
+def retention_delete(debs):
+    """
+    Selects what to delete with the given deb builds.
+
+    - The deb builds and their packages in the repository of their projectversion.
+    - The source package from the repository of a projectversion, if no successful deb build of its source build is
+      left in that projectversion. It stays published in the other projectversions.
+    - The source build and its top build, if none of their children is left (a source build is shared by the
+      projectversions it was built for).
+
+    Returns:
+        (build ids, packages): build ids in the order debs, sources, top builds (foreign key parent_id);
+        packages: dict projectversion id -> [(name, version, suffix)]
+    """
+    remove_build_ids = []
+    packages = {}
+    sources = []
+    for deb in debs:
+        remove_build_ids.append(deb.id)
+        for f in deb.debianpackages:
+            packages.setdefault(deb.projectversion_id, []).append((f.name, deb.version, f.suffix))
+        if deb.parent and deb.parent not in sources:
+            sources.append(deb.parent)
+
+    deleted = set(remove_build_ids)
+    tops = []
+    for src in sources:
+        for pv_id in {deb.projectversion_id for deb in debs if deb.parent is src}:
+            if not any(c.projectversion_id == pv_id and c.buildstate == "successful" and c.id not in deleted
+                       for c in src.children):
+                for f in src.debianpackages:
+                    packages.setdefault(pv_id, []).append((f.name, src.version, "source"))
+        if all(c.id in deleted for c in src.children):
+            remove_build_ids.append(src.id)
+            deleted.add(src.id)
+            if src.parent and src.parent not in tops:
+                tops.append(src.parent)
+    for top in tops:
+        if all(c.id in deleted for c in top.children):
+            remove_build_ids.append(top.id)
+    return remove_build_ids, packages
+
+
+# versions deleted per cleanup run if the setting cleanup_max (admin page) is not set
+CLEANUP_MAX_DEFAULT = 100
+
+
+def cleanup_plan(session, now, cleanup_max):
+    """
+    Computes what a cleanup run deletes. The dry run logs this plan, a run executes it; both use the same object.
+
+    Returns:
+        dict:
+            build_ids: the builds to delete (deb, source, top builds) of retention_delete
+            packages: dict projectversion id -> [(name, version, suffix)] to remove from its repository
+            deb_pvs: dict deb build id -> projectversion id
+            lines: the plan for the build log: per projectversion the source versions with the source and binary
+                   packages removed from the repository and the builds deleted, every build id once
+    """
+    units = weekly_cleanup_selection(session, now, cleanup_max)
+    debs = [deb for unit in units for deb in unit[3]]
+    build_ids, packages = retention_delete(debs)
+    delete = set(build_ids)
+
+    lines = ["I: %d version(s) to delete (at most %d per run)\n" % (len(units), cleanup_max)]
+    shown = set()
+    by_pv = {}
+    for pv, sourcename, version, vdebs in units:
+        by_pv.setdefault(pv.id, (pv, []))[1].append((sourcename, version, vdebs))
+    for pv_id, (pv, entries) in sorted(by_pv.items(), key=lambda item: (item[1][0].project.name, item[1][0].name)):
+        lines.append("%s/%s: %d version(s)\n" % (pv.project.name, pv.name, len(entries)))
+        pkgs = packages.get(pv_id, [])
+        for sourcename, version, vdebs in sorted(entries, key=lambda entry: (entry[0], entry[1])):
+            ids = []
+            for deb in vdebs:
+                ids.append(deb.id)
+                for parent in (deb.parent, deb.parent.parent if deb.parent else None):
+                    if parent and parent.id in delete and parent.id not in shown and parent.id not in ids:
+                        ids.append(parent.id)
+            shown.update(ids)
+            source = sorted({name for name, pkg_version, suffix in pkgs if pkg_version == version and suffix == "source"})
+            binaries = sorted({name for name, pkg_version, suffix in pkgs if pkg_version == version and suffix != "source"})
+            lines.append("  %s %s: source %s, binary %s, %s %s\n" % (
+                sourcename, version, ", ".join(source) or "-", ", ".join(binaries) or "-",
+                "build" if len(ids) == 1 else "builds", ", ".join("#%d" % build_id for build_id in sorted(ids))))
+    return {"build_ids": build_ids, "packages": packages, "lines": lines,
+            "deb_pvs": {deb.id: deb.projectversion_id for deb in debs}}
+
 
 async def retention_cleanup(session, build):
+    """
+    Keeps the newest retention_successful_builds successful versions of the source of a deb build in its
+    projectversion and selects the successful deb builds of the older versions for deletion. Failed deb builds are
+    left to the weekly cleanup (retention_failed_builds).
 
-    # the number of successful builds to retain per sourcerepository
-    max_successful_versions = build.projectversion.retention_successful_builds
+    Runs in the publish of each non-CI deb build. The current version counts as successful only if all its deb builds
+    in the projectversion are successful, so the publish of the last architecture does the cleanup.
 
-    # no cleanup_needed
-    if not max_successful_versions:
+    Returns:
+        (build ids, packages of the projectversion) to delete, see retention_delete
+    """
+    keep = build.projectversion.retention_successful_builds
+    if not keep:
         return [], []
 
-    # how many successful builds are for the sourcerepository
+    siblings = [b for b in build.parent.children if b.projectversion_id == build.projectversion_id and b.id != build.id]
+    if any(b.buildstate != "successful" for b in siblings):
+        return [], []
+
     past_debbuilds = session.query(Build).filter(
-        Build.buildstate == "successful",
         Build.buildtype == "deb",
         Build.version != build.version,
         Build.is_ci.is_(False),
@@ -807,51 +956,71 @@ async def retention_cleanup(session, build):
         # different source repositories can build the same source name (None: uploaded builds)
         Build.sourcerepository_id == build.sourcerepository_id,
         Build.projectversion_id == build.projectversion_id).order_by(desc(Build.id)).all()
-    past_versions = []
-    for debbuild in past_debbuilds:
-        if debbuild.version not in past_versions:
-            past_versions.append(debbuild.version)
 
-    # count the current build as successful
-    version_count = len(past_versions) + 1
-    if version_count < max_successful_versions:
+    versions = group_versions(past_debbuilds)
+    old = retention_old_versions(versions, keep - 1)  # the current version is the newest successful one
+    if len(old) > RETENTION_MAX_VERSIONS:
+        logger.warning("retention: deleting %d of %d old versions", RETENTION_MAX_VERSIONS, len(old))
+        old = old[-RETENTION_MAX_VERSIONS:]  # the oldest
+    debs = [deb for version in old for deb in versions[version] if deb.buildstate == "successful"]
+    if not debs:
         return [], []
 
-    # how many builds should be deleted
-    delete_count = version_count - max_successful_versions
-    if delete_count > 10:
-        delete_count = 10
-        logger.warning("deleting maximum of 10 successful_builds")
-    versions_to_delete = past_versions[-delete_count:]
+    await buildlog(build.parent.parent.id, "I: retention: deleting %d old version(s): %s\n"
+                   % (len(old), ", ".join(reversed(old))))
+    build_ids, packages = retention_delete(debs)
+    return build_ids, packages.get(build.projectversion_id, [])
 
-    debpkgs = []
-    for debbuild in past_debbuilds:
-        if debbuild.version in versions_to_delete:
-            debpkgs.append(debbuild)
 
-    await buildlog(build.parent.parent.id, "I: there is a total of %d build(s) that exceed the amount of retention \n"
-                   % delete_count)
+def _ended_days_ago(build, now):
+    end = build.endstamp
+    if end is None:
+        return None
+    if end.tzinfo is None:  # SQLite returns naive datetimes
+        end = end.replace(tzinfo=timezone.utc)
+    return (now - end).total_seconds() / 86400
 
-    remove_packages = []
-    remove_build_ids = []
-    srcpkgs = []
-    for debbuild_to_delete in debpkgs:
-        remove_build_ids.append(debbuild_to_delete.id)
-        # if the source package has no other deb packages, delete it and the toplevel package
-        if len(debbuild_to_delete.parent.children) == 1:
-            srcpkgs.append(debbuild_to_delete.parent)
-            remove_build_ids.append(debbuild_to_delete.parent.id)
-            remove_build_ids.append(debbuild_to_delete.parent.parent.id)
 
-    for src in srcpkgs:
-        for f in src.debianpackages:
-            remove_packages.append((f.name, src.version, "source"))
+def weekly_cleanup_selection(session, now, cleanup_max):
+    """
+    Selects the deb builds the weekly cleanup deletes, in the unlocked projectversions that are not mirrors.
 
-    for deb in debpkgs:
-        for f in deb.debianpackages:
-            remove_packages.append((f.name, deb.version, f.suffix))
+    - Successful deb builds of the versions older than the newest retention_successful_builds successful versions of
+      each source (retention_old_versions). Only release builds; CI packages are removed by packages_ttl.
+    - Failed deb builds that ended more than retention_failed_builds days ago, if no successful or unfinished deb build
+      of their version is left (so that a version that failed in one architecture does not become successful).
 
-    return remove_build_ids, remove_packages
+    0 or empty retention settings delete nothing.
+
+    Returns:
+        list of (projectversion, sourcename, version, [deb builds]), the oldest versions first, at most cleanup_max
+    """
+    units = []
+    projectversions = session.query(ProjectVersion).join(Project).filter(
+        Project.is_mirror.is_(False), ProjectVersion.is_locked.is_(False)).all()
+    for pv in projectversions:
+        debbuilds = session.query(Build).filter(Build.buildtype == "deb", Build.projectversion_id == pv.id
+                                                ).order_by(desc(Build.id)).all()
+        sources = {}
+        for deb in debbuilds:
+            sources.setdefault((deb.sourcerepository_id, deb.sourcename, bool(deb.is_ci)), []).append(deb)
+        for (_, sourcename, is_ci), debs in sources.items():
+            versions = group_versions(debs)
+            old = set()
+            if not is_ci and pv.retention_successful_builds:
+                old = set(retention_old_versions(versions, pv.retention_successful_builds))
+            for version, vdebs in versions.items():
+                delete = [d for d in vdebs if version in old and d.buildstate == "successful"]
+                left = [d for d in vdebs if d not in delete and (d.buildstate == "successful" or d.buildstate in DEB_PENDING)]
+                if not left and pv.retention_failed_builds:
+                    for d in vdebs:
+                        days = _ended_days_ago(d, now)
+                        if d.buildstate in DEB_FAILED and days is not None and days > pv.retention_failed_builds:
+                            delete.append(d)
+                if delete:
+                    units.append((vdebs[0].id, pv, sourcename, version, delete))
+    units.sort(key=lambda u: u[0])
+    return [u[1:] for u in units[:cleanup_max]]
 
 
 class AptlyWorker:
@@ -1308,6 +1477,11 @@ class AptlyWorker:
             build_id = args[6]  # build id for copying projectversions
 
         error = None
+        if build_id:
+            await buildlog(build_id, "I: creating the repositories %s-%s-%s-%s-stable and -unstable on aptly"
+                           " (publish point %s_%s_repos_%s_%s)\n" % (basemirror_name, basemirror_version, project_name,
+                                                                     project_version, basemirror_name,
+                                                                     basemirror_version, project_name, project_version))
         try:
             if not await DebianRepository(
                     basemirror_name, basemirror_version, project_name, project_version, architectures).init():
@@ -1316,22 +1490,13 @@ class AptlyWorker:
             if not build_id:
                 raise
             logger.exception(exc)
-            error = str(exc)
+            error = str(exc) or type(exc).__name__
 
-        if build_id:
-            with Session() as session:
-                build = session.query(Build).filter(Build.id == build_id).first()
-                if build:
-                    if error:
-                        logger.error("init repository %s/%s: %s", project_name, project_version, error)
-                        await build.log(f"E: {error}\n")
-                        await build.set_failed()
-                        await build.logdone()
-                    else:
-                        await build.set_successful()
-                    session.commit()
-            if error:
-                return
+        if build_id and error:
+            logger.error("init repository %s/%s: %s", project_name, project_version, error)
+            await buildlog(build_id, f"E: {error}\n")
+            await self._finish_build(build_id, False)
+            return
 
         if len(trigger_builds) > 0:
             targets = [f"{project_name}/{project_version}"]
@@ -1340,6 +1505,13 @@ class AptlyWorker:
                 for build in builds:
                     args = {"build": [build.id, build.sourcerepository_id, f"v{build.version}", "", targets, False]}
                     await enqueue_task(args)
+            if build_id:
+                await buildlog(build_id, "I: started %d rebuilds, they are built and published as separate builds\n"
+                               % len(builds))
+
+        if build_id:
+            await buildlog(build_id, "I: projectversion %s/%s created\n" % (project_name, project_version))
+            await self._finish_build(build_id, True)
 
     async def _snapshot_repository(self, args):
         basemirror_name = args[0]
@@ -1436,6 +1608,20 @@ class AptlyWorker:
     async def _delete_repository(self, args):
         projectversion_id = args[0]
         delete_build_id = args[1]
+
+        async def log(msg):
+            await buildlog(delete_build_id, msg)
+
+        try:
+            await self._delete_repository_do(projectversion_id, log)
+        except Exception as exc:
+            logger.exception(exc)
+            await log("E: deleting the projectversion failed: %s\n" % (str(exc) or type(exc).__name__))
+            await self._finish_build(delete_build_id, False)
+            return
+        await self._finish_build(delete_build_id, True)
+
+    async def _delete_repository_do(self, projectversion_id, log):
         basemirror_name = None
         basemirror_version = None
         project_name = None
@@ -1448,8 +1634,7 @@ class AptlyWorker:
             # remember configuration
             projectversion = get_projectversion_byid(projectversion_id, db)
             if not projectversion:
-                logger.error("delete projectversion: projectversion %d not found" % projectversion_id)
-                return
+                raise Exception("projectversion %d not found" % projectversion_id)
 
             basemirror_name = projectversion.basemirror.project.name
             basemirror_version = projectversion.basemirror.name
@@ -1460,6 +1645,9 @@ class AptlyWorker:
                 s3_endpoint = projectversion.s3_endpoint
                 s3_path = projectversion.s3_path
                 publish_s3 = f"{s3_endpoint}:{s3_path.replace('/', '_')}"  # on aptly, directory separatos is _ for publishing
+
+            await log("I: deleting projectversion %s/%s (base mirror %s/%s)\n"
+                      % (project_name, project_version, basemirror_name, basemirror_version))
 
             # delete deb builds and parents if needed
             todelete = []
@@ -1485,14 +1673,20 @@ class AptlyWorker:
                 build_ids.append(build.id)
                 db.delete(build)
 
+            counts = {}
             for build in todelete:
                 if build.buildtype == "source":
                     topbuild = build.parent
                     deletebuild(build)
+                    counts["source"] = counts.get("source", 0) + 1
                     if topbuild:
                         deletebuild(topbuild)
+                        counts["build"] = counts.get("build", 0) + 1
                 else:
                     deletebuild(build)
+                    counts[build.buildtype] = counts.get(build.buildtype, 0) + 1
+            await log("I: deleting %d deb, %d source and %d top builds (source builds of other projectversions are"
+                      " kept)\n" % (counts.get("deb", 0), counts.get("source", 0), counts.get("build", 0)))
 
             # delete hooks
             todelete = []
@@ -1504,17 +1698,22 @@ class AptlyWorker:
 
             for d in todelete:
                 db.delete(d)
+            await log("I: removing %d source repositories from the projectversion\n" % len(todelete))
 
             # delete references from copies and snapshots
             relatives = db.query(ProjectVersion).filter(ProjectVersion.baseprojectversion_id == projectversion_id).all()
             for relative in relatives:
                 relative.baseprojectversion_id = None
+            if relatives:
+                await log("I: unlinking copies and snapshots: %s\n"
+                          % ", ".join("%s/%s" % (r.project.name, r.name) for r in relatives))
 
             db.commit()
 
             # delete projectversion
             db.delete(projectversion)
             db.commit()
+            await log("I: deleted projectversion %s/%s from the database\n" % (project_name, project_version))
 
         # move to model build
         def remove_buildout():
@@ -1526,41 +1725,40 @@ class AptlyWorker:
                     pass
         loop = asyncio.get_event_loop()
         await loop.run_in_executor(self.threadexc, remove_buildout)
+        await log("I: removed the build output of %d builds\n" % len(build_ids))
 
         await DebianRepository(basemirror_name, basemirror_version, project_name, project_version,
-                               architectures, publish_s3=publish_s3).delete()
-
-        with Session() as db:
-            build = db.query(Build).filter(Build.id == delete_build_id).first()
-            if not build:
-                logger.error("delete projectversion: build %d not found" % delete_build_id)
-                return
-            await build.set_successful()
-            db.commit()
+                               architectures, publish_s3=publish_s3).delete(log=log)
+        await log("I: projectversion %s/%s deleted\n" % (project_name, project_version))
 
     async def _cleanup(self, args):
-        logger.error("cleanup")
-
-        # FIXME what are we doing with failed src/topbuild package builds
-        # FIXME what about failed mirror builds
-        logger.info("checking for obsolete builds")
-        logger.info("in _scheduled_cleanupin worker_aptly")
-
-        with Session() as session:
-            mirrors = session.query(ProjectVersion).join(Project).filter(Project.is_mirror).all()
-            for mirror in mirrors:
-                if mirror.mirror_state in ["updating", "publishing"]:
-                    # FIXME: postpone if mirroring is active
-                    logger.error("aptly cleanup: cannot start, mirroring is active for mirror with id %d", mirror.id)
+        # args: [] for the weekly job (settings cleanup_active, cleanup_dryrun), {"dryrun": bool, "user": str} for a
+        # run started on the admin page ("Cleanup Now", also when the weekly job is not active)
+        manual = args if isinstance(args, dict) else None
+        if manual:
+            dryrun = manual.get("dryrun", True) is not False
+        else:
+            with Session() as session:
+                active = session.query(MetaData).filter_by(name="cleanup_active").first()
+                if not active or active.value.lower() != "true":
+                    logger.info("cleanup job disabled, skipping the run")
                     return
 
-        with Session() as session:
-            projectversions = session.query(ProjectVersion).join(Project).filter(
-                Project.is_mirror.is_(False),
-                ProjectVersion.is_locked.is_(False)
-            ).order_by(ProjectVersion.id.desc()).all()
+                # missing or anything but "false": dry run (safe default)
+                dryrun = session.query(MetaData).filter_by(name="cleanup_dryrun").first()
+                dryrun = not dryrun or dryrun.value.lower() != "false"
 
-            # create cleanup build
+        if not dryrun:
+            with Session() as session:
+                mirrors = session.query(ProjectVersion).join(Project).filter(Project.is_mirror).all()
+                for mirror in mirrors:
+                    if mirror.mirror_state in ["updating", "publishing"]:
+                        # FIXME: postpone if mirroring is active
+                        logger.error("aptly cleanup: cannot start, mirroring is active for mirror with id %d", mirror.id)
+                        return
+
+        logger.info("aptly worker: running weekly cleanup%s", " (dry run)" if dryrun else "")
+        with Session() as session:
             cleanup_build = Build(
                 version=None,
                 git_ref=None,
@@ -1569,155 +1767,174 @@ class AptlyWorker:
                 sourcename="Cleanup",
                 buildstate="scheduled",
                 buildtype="cleanup",
-                title="Cleanup",
+                title="Cleanup (dry run)" if dryrun else "Cleanup",
                 sourcerepository=None,
                 maintainer=None,
             )
-
             session.add(cleanup_build)
             await cleanup_build.build_added()
-
             await cleanup_build.set_building()
             session.commit()
+            cleanup_build_id = cleanup_build.id
 
-            cleanup_max = 100
+        async def log(msg):
+            # every line with the time: the plan and the aptly db cleanup can take long
+            now = datetime.now().strftime("%H:%M:%S")
+            lines = msg.splitlines(keepends=True)
+            await buildlog(cleanup_build_id, "".join("%s %s" % (now, line) if line.strip() else line for line in lines))
+
+        async def finish(ok):
+            with Session() as session:
+                build = session.query(Build).filter(Build.id == cleanup_build_id).first()
+                if ok:
+                    await build.set_successful()
+                else:
+                    await build.set_failed()
+                session.commit()
+            await self._log_done(cleanup_build_id, no_header_newline=False)
+
+        loop = asyncio.get_event_loop()
+        if manual:
+            await log("I: started on the admin page by %s\n" % manual.get("user"))
+        if dryrun:
+            await log("I: dry run: nothing is deleted, the log lists what a run would delete\n")
+
+        with Session() as session:
+            cleanup_max = CLEANUP_MAX_DEFAULT
             t = session.query(MetaData).filter_by(name="cleanup_max").first()
             if t:
                 cleanup_max = int(t.value)
+        await log("I: computing the cleanup plan (at most %d versions)\n" % cleanup_max)
 
-            builds_to_delete = []
-            successful_builds_to_delete = []
-            failed_builds_to_delete = []
+        # the plan reads many builds: in a thread, the other requests of molior are not blocked meanwhile
+        def plan():
+            with Session() as session:
+                return cleanup_plan(session, datetime.now(timezone.utc), cleanup_max)
 
-            successful_complete = False
-            failed_complete = False
-            for projectversion in projectversions:
-                if successful_complete and failed_complete:
-                    break
-                if not failed_complete:
-                    failed_builds = session.query(Build).filter(
-                        Build.projectversion_id == projectversion.id,
-                        Build.buildtype == "deb",
-                        ProjectVersion.retention_failed_builds <= func.extract('epoch', datetime.now() - Build.endstamp) / 86400,
-                        or_(Build.buildstate == "build_failed",
-                            Build.buildstate == "publish_failed",
-                            )
-                    ).order_by(Build.id.desc()).all()
+        try:
+            plan = await loop.run_in_executor(self.threadexc, plan)
+        except Exception as exc:
+            logger.exception(exc)
+            await log("E: computing the cleanup plan failed: %s\n" % exc)
+            await finish(False)
+            return
+        build_ids, packages, deb_pvs = plan["build_ids"], plan["packages"], plan["deb_pvs"]
 
-                    logger.info("lenght of failed_builds: %d", len(failed_builds))
+        for line in plan["lines"]:
+            await log(line)
 
-                    for build in failed_builds:
-                        failed_builds_to_delete.append(build)
-                        if len(failed_builds_to_delete) == cleanup_max:
-                            failed_complete = True
-                            break
+        if dryrun:
+            await log("I: dry run: %d build(s) would be deleted\n" % len(build_ids))
+            await log("I: dry run: a run would end with aptly db cleanup (can take hours, other aptly tasks wait "
+                      "meanwhile)\n")
+            await finish(True)
+            logger.info("aptly worker: weekly cleanup dry run done, %d build(s) would be deleted", len(build_ids))
+            return
 
-                if not successful_complete:
-                    successful_builds = session.query(Build).filter(
-                        Build.projectversion_id == projectversion.id,
-                        Build.buildtype == "deb",
-                        Build.buildstate == "successful"
-                    ).order_by(Build.id.desc()).all()
+        # remove the packages from the repositories; if this fails for a projectversion, its builds are kept
+        failed_pvs = set()
+        for pv_id, pkgs in packages.items():
+            with Session() as session:
+                pv = session.query(ProjectVersion).filter(ProjectVersion.id == pv_id).first()
+                pv_name = f"{pv.project.name}/{pv.name}"
+                publish_s3 = None
+                if pv.publish_s3:
+                    publish_s3 = f"{pv.s3_endpoint}:{pv.s3_path.replace('/', '_')}"
+                repo = DebianRepository(pv.basemirror.project.name, pv.basemirror.name, pv.project.name, pv.name,
+                                        db2array(pv.mirror_architectures), publish_s3=publish_s3)
+            await log("I: %s: removing %d package(s)\n" % (pv_name, len(pkgs)))
+            try:
+                if not await repo.remove_packages(pkgs) or not await repo.republish():
+                    raise Exception("removing the packages failed")
+            except Exception as exc:
+                logger.exception(exc)
+                failed_pvs.add(pv_id)
+                await log("E: %s: %s, its builds are kept\n" % (pv_name, exc))
 
-                    successful_delete_candidates = {}
+        def delete_builds():
+            ids = build_ids
+            with Session() as session:
+                if failed_pvs:
+                    debs = session.query(Build).filter(Build.id.in_(
+                        [deb_id for deb_id, pv_id in deb_pvs.items() if pv_id not in failed_pvs])).all()
+                    ids, _ = retention_delete(debs)
+                for build_id in ids:
+                    rmtree("/var/lib/molior/buildout/%d" % build_id, ignore_errors=True)
+                for build_id in ids:
+                    build = session.query(Build).filter(Build.id == build_id).first()
+                    if not build:
+                        continue
+                    build.debianpackages = []
+                    if build.buildtask:
+                        session.delete(build.buildtask)
+                    session.delete(build)
+                session.commit()
+            return ids
 
-                    for build in successful_builds:
-                        if build.sourcename not in successful_delete_candidates:
-                            successful_delete_candidates[build.sourcename] = []
-                        successful_delete_candidates[build.sourcename].append(build)
+        try:
+            build_ids = await loop.run_in_executor(self.threadexc, delete_builds)
+            await log("I: deleted %d build(s)\n" % len(build_ids))
+        except Exception as exc:
+            logger.exception(exc)
+            await log("E: deleting the builds failed: %s\n" % exc)
+            failed_pvs.add(None)
 
-                    # FIXME logic could be part of the sqlalchemy query
-                    for sourcename in successful_delete_candidates:
-                        if successful_complete:
-                            break
-                        amount_successful_builds = len(successful_delete_candidates[sourcename])
-                        retention_successful_builds = projectversion.retention_successful_builds
-                        amount_exceeded = amount_successful_builds - retention_successful_builds
+        # after the deletes: removes the files that are not used any more from the aptly pool
+        await log("I: aptly db cleanup started at %s, it can take hours: publishing, mirror updates and the other "
+                  "aptly tasks wait until it ends\n" % datetime.now(timezone.utc).strftime("%H:%M:%S UTC"))
+        start = time.monotonic()
+        try:
+            ok = await get_aptly_connection().cleanup(log=log)
+        except Exception as exc:
+            logger.exception(exc)
+            await log("E: aptly db cleanup failed: %s\n" % exc)
+            ok = False
+        duration = timedelta(seconds=int(time.monotonic() - start))
+        if ok:
+            await log("I: aptly db cleanup done after %s\n" % duration)
+        else:
+            await log("E: aptly db cleanup failed after %s\n" % duration)
+            failed_pvs.add(None)
 
-                        if amount_exceeded > 0:
-                            for build in successful_delete_candidates[sourcename][:-amount_exceeded]:
-                                successful_builds_to_delete.append(build)
-                                if len(successful_builds_to_delete) == cleanup_max:
-                                    successful_complete = True
-                                    break
-            logger.info("length of failed builds: %d", len(failed_builds_to_delete))
-            logger.info("length of succ builds: %d", len(successful_builds_to_delete))
-
-            if len(failed_builds_to_delete) < cleanup_max:
-                if len(successful_builds_to_delete) > 0:
-                    builds_to_delete = failed_builds_to_delete + \
-                                       successful_builds_to_delete[:-(cleanup_max-len(failed_builds_to_delete))]
-                else:
-                    builds_to_delete = failed_builds_to_delete
-            elif len(successful_builds_to_delete) < cleanup_max:
-                if len(failed_builds_to_delete) > 0:
-                    builds_to_delete = successful_builds_to_delete + \
-                                       failed_builds_to_delete[:-(cleanup_max-len(successful_builds_to_delete))]
-                else:
-                    builds_to_delete = successful_builds_to_delete
-            else:
-                if len(failed_builds_to_delete) > 0 and len(successful_builds_to_delete) > 0:
-                    builds_to_delete = failed_builds_to_delete[:-int(len(failed_builds_to_delete)*0.5)] + \
-                                       successful_builds_to_delete[:-int(len(successful_builds_to_delete)*0.5)]
-                elif len(failed_builds_to_delete) > 0:
-                    builds_to_delete = failed_builds_to_delete
-                else:
-                    builds_to_delete = successful_builds_to_delete
-
-            i = 0
-            logger.info("length of builds_to_delete: %d", len(builds_to_delete))
-            for build in builds_to_delete:
-                i += 1
-                logger.info(f"deleting build {i} of {len(builds_to_delete)}")
-                logger.info("build id: %d", build.id)
-                logger.info("buildstate: %s", build.buildstate)
-
-            cleanup_build_id = cleanup_build.id
-
-            logger.info("cleanup_build_id: %s", cleanup_build_id)
-
-            i = 0
-            for build in builds_to_delete:
-                i = i + 1
-
-                await buildlog(cleanup_build_id, "I: deleting build %s of %s\n" % (i, cleanup_max))
-
-                logger.info(f"deleting build {i} of {cleanup_max}")
-
-                siblings = 0
-                if build.parent:
-                    siblings = len(build.parent.children)
-
-                if siblings == 1:
-                    sourcename = build.parent.parent.sourcename
-                    start_stamp = build.parent.parent.startstamp
-                    topbuild_id = build.parent.parent.id
-                    logger.info(f"Sourcename: {sourcename}, Start stamp: {start_stamp}, Build ID: {topbuild_id}")
-                    await buildlog(cleanup_build_id, "I: deleting debian, source and topbuild of %s-%s\n" % (sourcename,
-                                   build.version))
-                    await enqueue_aptly({"delete_build": [topbuild_id]})
-                else:
-                    sourcename = build.sourcename
-                    start_stamp = build.startstamp
-                    oldest_build_id = build.id
-                    logger.info(f"Sourcename: {sourcename}, Start stamp: {start_stamp}, Build ID: {oldest_build_id}")
-                    await buildlog(cleanup_build_id, "I: deleting debian package %s-%s\n" % (sourcename, build.version))
-                    await enqueue_aptly({"delete_deb_build": [oldest_build_id]})
-
-            logger.info("aptly worker: running weekly cleanup")
-
-            aptly = get_aptly_connection()
-            await aptly.cleanup()
-
-            await cleanup_build.set_successful()
-            session.commit()
-
-        logger.info("end of cleanup function")
+        await finish(not failed_pvs)
+        logger.info("aptly worker: weekly cleanup done, %d build(s) deleted", len(build_ids))
 
     async def _delete_mirror(self, args):
+        # [mirror id] or [mirror id, build id] (the build "Delete Mirror")
         mirror_id = args[0]
+        build_id = args[1] if len(args) > 1 else None
         aptly = get_aptly_connection()
 
+        async def log(msg):
+            if build_id:
+                await buildlog(build_id, msg)
+
+        try:
+            await self._delete_mirror_do(aptly, mirror_id, log)
+        except Exception as exc:
+            logger.exception(exc)
+            await log("E: deleting the mirror failed: %s\n" % (str(exc) or type(exc).__name__))
+            await self._finish_build(build_id, False)
+            return
+        await self._finish_build(build_id, True)
+
+    async def _finish_build(self, build_id, ok):
+        """Sets a build without parent (delete jobs) successful or failed and closes its log."""
+        if not build_id:
+            return
+        with Session() as session:
+            build = session.query(Build).filter(Build.id == build_id).first()
+            if not build:
+                logger.error("aptly worker: build %d not found", build_id)
+                return
+            if ok:
+                await build.set_successful()
+            else:
+                await build.set_failed()
+            session.commit()
+        await self._log_done(build_id, no_header_newline=False)
+
+    async def _delete_mirror_do(self, aptly, mirror_id, log):
         base_mirror = ""
         base_mirror_version = ""
         is_basemirror = False
@@ -1725,8 +1942,7 @@ class AptlyWorker:
             mirror = session.query(ProjectVersion).join(Project).filter(ProjectVersion.id == mirror_id,
                                                                         Project.is_mirror.is_(True)).first()
             if not mirror:
-                logger.error("aptly worker: mirror with id %d not found", mirror_id)
-                return
+                raise Exception("mirror with id %d not found" % mirror_id)
 
             if not mirror.is_basemirror:
                 base_mirror = mirror.basemirror.project.name
@@ -1740,29 +1956,35 @@ class AptlyWorker:
             mirror_slash_workaround = mirror.mirror_slash_workaround
             components = mirror_components(mirror)
 
+        await log("I: deleting %s mirror %s/%s\n" % ("base" if is_basemirror else "the", mirror_name, mirror_version))
+        await log("I: removing the publish point, snapshots and mirror from aptly\n")
         try:
             # FIXME: use altpy queue !
             await aptly.mirror_delete(base_mirror, base_mirror_version, mirror_name,
-                                      mirror_version, mirror_distribution, components, mirror_slash_workaround)
+                                      mirror_version, mirror_distribution, components, mirror_slash_workaround,
+                                      log=log)
         except Exception as exc:
             # mirror did not exist
             # FIXME: handle mirror has snapshots and cannot be deleted?
             logger.exception(exc)
+            await log("W: removing the mirror from aptly failed: %s\n" % (str(exc) or type(exc).__name__))
 
         if is_basemirror:
             archs = db2array(mirror_architectures)
             for arch in archs:
+                await log("I: removing the build environment for %s\n" % arch)
                 try:
-                    await DeleteBuildEnv(mirror_distribution, mirror_name, mirror_version, arch)
+                    if not await DeleteBuildEnv(mirror_distribution, mirror_name, mirror_version, arch):
+                        await log("W: removing the build environment for %s failed\n" % arch)
                 except Exception as exc:
                     logger.exception(exc)
+                    await log("W: removing the build environment for %s failed: %s\n" % (arch, exc))
 
         with Session() as session:
             mirror = session.query(ProjectVersion).join(Project).filter(ProjectVersion.id == mirror_id,
                                                                         Project.is_mirror.is_(True)).first()
             if not mirror:
-                logger.error("aptly worker: mirror with id %d not found", mirror_id)
-                return
+                raise Exception("mirror with id %d not found" % mirror_id)
 
             # remember for later
             project = mirror.project
@@ -1771,12 +1993,14 @@ class AptlyWorker:
                 chroots = session.query(Chroot).filter(Chroot.basemirror_id == mirror.id).all()
                 for chroot in chroots:
                     session.delete(chroot)
+                await log("I: deleted %d build environment entries\n" % len(chroots))
 
             # FIXME: should this be Build.basemirror_id ?
             builds = session.query(Build) .filter(Build.projectversion_id == mirror.id).all()
             for build in builds:
                 # FIXME: remove buildout dir
                 session.delete(build)
+            await log("I: deleted %d builds of the mirror\n" % len(builds))
 
             mirrorkey = session.query(MirrorKey).filter(MirrorKey.projectversion_id == mirror.id).first()
             if mirrorkey:
@@ -1787,11 +2011,13 @@ class AptlyWorker:
 
             session.delete(mirror)
             session.commit()
+            await log("I: deleted mirror %s/%s\n" % (mirror_name, mirror_version))
 
             # delete parent project if no mirror versions left
             if not project.projectversions:
                 session.query(Mirror).filter(Mirror.project_id == project.id).delete()
                 session.delete(project)
+                await log("I: deleted mirror project %s (no version left)\n" % mirror_name)
 
             session.commit()
 
@@ -1922,92 +2148,6 @@ class AptlyWorker:
             session.commit()
 
         logger.info("aptly worker: build %d deleted" % build_id)
-
-    async def _delete_deb_build(self, args):
-        build_id = args[0]
-        logger.info("aptly worker: deleting Debian packages for build %d" % build_id)
-
-        build_ids = [build_id]
-        to_delete = {}
-        with Session() as session:
-            topbuild = session.query(Build).filter(Build.id == build_id).first()
-            if not topbuild:
-                logger.error("aptly worker: build %d not found" % build_id)
-                return
-
-            dist = "stable"
-            if topbuild.is_ci:
-                dist = "unstable"
-
-            debpkgs = []
-            for src in topbuild.children:
-                for deb in src.children:
-                    build_ids.append(deb.id)
-                    debpkgs.append(deb)
-
-            projectversions = {}
-            for deb in debpkgs:
-                if deb.buildstate != "successful":  # only successful deb builds have packages to delete
-                    continue
-                for f in deb.debianpackages:
-                    projectversion = deb.projectversion
-                    repo_name = "%s-%s-%s-%s-%s" % (projectversion.basemirror.project.name, projectversion.basemirror.name,
-                                                    projectversion.project.name, projectversion.name, dist)
-                    if repo_name not in to_delete:
-                        to_delete[repo_name] = []
-                    to_delete[repo_name].append((f.name, deb.version, f.suffix))
-
-        aptly = get_aptly_connection()
-        aptly_delete = {}
-        for repo_name in to_delete:
-            for package in to_delete[repo_name]:
-                # logger.error("delete %s %s" % (repo_name, pkgname))
-                pkgs = await aptly.repo_packages_get(repo_name, "%s (= %s) {%s}" % (package[0],   # package name
-                                                                                    package[1],   # version
-                                                                                    package[2]))  # arch
-                if repo_name not in aptly_delete:
-                    aptly_delete[repo_name] = []
-                aptly_delete[repo_name].extend(pkgs)
-
-        for repo_name in aptly_delete:
-            logger.info("REPONAME" + aptly_delete[repo_name])
-            task_id = await aptly.repo_packages_delete(repo_name, aptly_delete[repo_name])
-            await aptly.wait_task(task_id)
-
-        for pv in projectversions:
-            await aptly.republish(dist, projectversions[pv][0], projectversions[pv][1])
-
-        def remove_buildout():
-            for build_id in build_ids:
-                buildout = "/var/lib/molior/buildout/%d" % build_id
-                try:
-                    rmtree(buildout)
-                except Exception:
-                    pass
-        loop = asyncio.get_event_loop()
-        await loop.run_in_executor(self.threadexc, remove_buildout)
-
-        with Session() as session:
-            top = session.query(Build).filter(Build.id == build_id).first()
-            if not top:
-                logger.error("aptly worker: build %d not found" % build_id)
-                return
-
-            to_delete = []
-            for src in top.children:
-                for deb in src.children:
-                    to_delete.append(deb)
-                to_delete.append(src)
-            to_delete.append(top)
-
-            for build in to_delete:
-                build.debianpackages = []
-                if build.buildtask:
-                    session.delete(build.buildtask)
-                session.delete(build)
-            session.commit()
-
-        logger.info("aptly worker: Debian packages for build %d deleted" % build_id)
 
     async def _abort(self, args):
         """
@@ -2222,12 +2362,6 @@ class AptlyWorker:
                         await self._delete_build(args)
 
                 if not handled:
-                    args = task.get("delete_deb_build")
-                    if args:
-                        handled = True
-                        await self._delete_deb_build(args)
-
-                if not handled:
                     args = task.get("abort")
                     if args:
                         handled = True
@@ -2253,7 +2387,7 @@ class AptlyWorker:
 
                 if not handled:
                     args = task.get("cleanup")
-                    if args == []:
+                    if args == [] or isinstance(args, dict):
                         handled = True
                         await self._cleanup(args)
 

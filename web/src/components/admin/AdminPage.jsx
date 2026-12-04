@@ -12,7 +12,7 @@
 import React, { useState, useEffect } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import {
-  fetchCleanup,    saveCleanup,
+  fetchCleanup,    saveCleanup,    runCleanup,
   fetchRetention,  saveRetention,
   fetchMaintenance, saveMaintenance,
 } from '../../api/admin';
@@ -40,6 +40,8 @@ function CleanupTab() {
   const [data,    setData]    = useState(null);
   const [error,   setError]   = useState('');
   const [modal,   setModal]   = useState(false);
+  const [runModal, setRunModal] = useState(false);
+  const [started, setStarted] = useState('');
 
   function load() {
     setError('');
@@ -64,10 +66,21 @@ function CleanupTab() {
             cleanupActive:   data.cleanup_active === 'true' || data.cleanup_active === true,
             cleanupTime:     data.cleanup_time ?? '00:00',
             cleanupWeekdays: activeDays,
+            cleanupDryrun:   data.cleanup_dryrun !== 'false',
+            cleanupMax:      data.cleanup_max ?? 100,
           }}
           onClose={saved => {
             setModal(false);
             if (saved) load();
+          }}
+        />
+      )}
+
+      {runModal && (
+        <CleanupRunModal
+          onClose={result => {
+            setRunModal(false);
+            if (result) setStarted(result);
           }}
         />
       )}
@@ -81,6 +94,16 @@ function CleanupTab() {
               <td className="py-1">
                 <i className={`bi ${data.cleanup_active === 'true' || data.cleanup_active === true ? 'bi-check-lg text-success' : 'bi-dash text-muted'}`} />
               </td>
+            </tr>
+            <tr>
+              <td className="pe-4 py-1" style={{ whiteSpace: 'nowrap' }}><strong>Dry Run</strong></td>
+              <td className="py-1">
+                <i className={`bi ${data.cleanup_dryrun !== 'false' ? 'bi-check-lg text-success' : 'bi-dash text-muted'}`} />
+              </td>
+            </tr>
+            <tr>
+              <td className="pe-4 py-1" style={{ whiteSpace: 'nowrap' }}><strong>Max Versions per Run</strong></td>
+              <td className="py-1">{data.cleanup_max ?? '—'}</td>
             </tr>
             <tr>
               <td className="pe-4 py-1"><strong>Time</strong></td>
@@ -100,15 +123,87 @@ function CleanupTab() {
           </tbody>
         </table>
       </Card>
-      <button className="btn btn-primary" onClick={() => setModal(true)}>
-        <i className="bi bi-pencil me-2" />Edit Settings
-      </button>
+      <div className="d-flex gap-2">
+        <button className="btn btn-primary" onClick={() => setModal(true)}>
+          <i className="bi bi-pencil me-2" />Edit Settings
+        </button>
+        <button className="btn btn-outline-primary" onClick={() => { setStarted(''); setRunModal(true); }}>
+          <i className="bi bi-play-fill me-2" />Cleanup Now
+        </button>
+      </div>
+      {started && (
+        <div className="alert alert-success py-2 mt-3" style={{ maxWidth: 600 }}>
+          {started}, see the build list (<NavLink to="/builds">Builds</NavLink>).
+        </div>
+      )}
     </>
+  );
+}
+
+// "Cleanup Now": confirmation with the dry run (checked by default)
+function CleanupRunModal({ onClose }) {
+  const [dryrun, setDryrun] = useState(true);
+  const [busy,   setBusy]   = useState(false);
+  const [error,  setError]  = useState('');
+
+  async function handleRun() {
+    setBusy(true); setError('');
+    try {
+      await runCleanup(dryrun);
+      onClose(dryrun ? 'Cleanup (dry run) started' : 'Cleanup started');
+    } catch (e) {
+      setError(e.message);
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="modal fade show d-block" tabIndex="-1"
+         style={{ backgroundColor: 'rgba(0,0,0,.4)' }}>
+      <div className="modal-dialog modal-dialog-centered">
+        <div className="modal-content">
+          <div className="modal-header">
+            <h5 className="modal-title">Cleanup Now</h5>
+            <button className="btn-close" onClick={() => onClose(null)} disabled={busy} />
+          </div>
+          <div className="modal-body">
+            {error && <div className="alert alert-danger py-2">{error}</div>}
+            <p>
+              Runs the cleanup job now, also when the weekly job is not active: old versions and failed builds are
+              deleted as configured in the retention settings of the project versions.
+            </p>
+            <div className="form-check">
+              <input className="form-check-input" type="checkbox" id="cleanup-run-dryrun"
+                     checked={dryrun} onChange={e => setDryrun(e.target.checked)} />
+              <label className="form-check-label fw-semibold" htmlFor="cleanup-run-dryrun">Dry Run</label>
+              <div className="form-text">
+                Deletes nothing: the cleanup build only logs what a run would delete.
+              </div>
+            </div>
+            {!dryrun && (
+              <div className="alert alert-warning py-2 mt-3 mb-0">
+                Builds and packages are deleted, this cannot be undone. The run ends with aptly db cleanup, which can
+                take hours: publishing and mirror updates wait until it ends.
+              </div>
+            )}
+          </div>
+          <div className="modal-footer">
+            <button className="btn btn-secondary" onClick={() => onClose(null)} disabled={busy}>Cancel</button>
+            <button className={`btn ${dryrun ? 'btn-primary' : 'btn-danger'}`} onClick={handleRun} disabled={busy}>
+              {busy && <span className="spinner-border spinner-border-sm me-2" />}
+              {dryrun ? 'Start Dry Run' : 'Start Cleanup'}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
   );
 }
 
 function CleanupModal({ initial, onClose }) {
   const [active,   setActive]   = useState(initial.cleanupActive);
+  const [dryrun,   setDryrun]   = useState(initial.cleanupDryrun);
+  const [max,      setMax]      = useState(String(initial.cleanupMax));
   const [days,     setDays]     = useState(initial.cleanupWeekdays);
   const [hour,     setHour]     = useState(() => {
     const [h] = (initial.cleanupTime ?? '00:00').split(':').map(Number);
@@ -125,6 +220,8 @@ function CleanupModal({ initial, onClose }) {
     setDays(prev => prev.includes(day) ? prev.filter(d => d !== day) : [...prev, day]);
   }
 
+  const maxValid = /^[1-9][0-9]*$/.test(max.trim());
+
   async function handleSave() {
     setBusy(true); setError('');
     try {
@@ -132,6 +229,8 @@ function CleanupModal({ initial, onClose }) {
         cleanupActive:   active,
         cleanupWeekdays: days.join(','),
         cleanupTime:     `${pad(hour)}:${pad(minute)}`,
+        cleanupDryrun:   dryrun,
+        cleanupMax:      Number(max.trim()),
       });
       onClose(true);
     } catch (e) {
@@ -183,16 +282,36 @@ function CleanupModal({ initial, onClose }) {
               </div>
             </div>
 
+            {/* Versions per run */}
+            <div className="mb-3">
+              <label className="form-label fw-semibold" htmlFor="cleanup-max">Max Versions per Run</label>
+              <input id="cleanup-max" type="number" min="1" className={`form-control w-auto${maxValid ? '' : ' is-invalid'}`}
+                     value={max} onChange={e => setMax(e.target.value)} />
+              <div className="form-text">
+                The oldest versions are deleted first, the rest in the next runs. Also used by "Cleanup Now".
+              </div>
+            </div>
+
             {/* Active toggle */}
             <div className="form-check">
               <input className="form-check-input" type="checkbox" id="cleanup-active"
                      checked={active} onChange={e => setActive(e.target.checked)} />
               <label className="form-check-label fw-semibold" htmlFor="cleanup-active">Cleanup Active</label>
             </div>
+            {active && (
+              <div className="form-check ms-4 mt-1">
+                <input className="form-check-input" type="checkbox" id="cleanup-dryrun"
+                       checked={dryrun} onChange={e => setDryrun(e.target.checked)} />
+                <label className="form-check-label" htmlFor="cleanup-dryrun">Dry Run</label>
+                <div className="form-text">
+                  Deletes nothing: the cleanup build only logs what a run would delete.
+                </div>
+              </div>
+            )}
           </div>
           <div className="modal-footer">
             <button className="btn btn-secondary" onClick={() => onClose(false)} disabled={busy}>Cancel</button>
-            <button className="btn btn-primary" onClick={handleSave} disabled={busy}>
+            <button className="btn btn-primary" onClick={handleSave} disabled={busy || !maxValid}>
               {busy && <span className="spinner-border spinner-border-sm me-2" />}Save
             </button>
           </div>

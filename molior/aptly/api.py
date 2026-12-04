@@ -28,9 +28,18 @@ class AptlyApi:
     # GPG passphrase file on aptly server machine
     PASSPHRASE_FILE = "/var/lib/aptly/gpg-pass"
 
-    # wait_task: first poll after this many seconds, doubled after each poll up to TASK_POLL_MAX
+    # wait_task: first poll after this many seconds, doubled after each poll up to TASK_POLL_MAX: most tasks end
+    # within a second and are noticed early, a long running task is polled every 10 s
     TASK_POLL_FIRST = 0.1
-    TASK_POLL_MAX = 2
+    TASK_POLL_MAX = 10
+    # db cleanup: runs up to hours, polled at most every minute
+    CLEANUP_POLL_MAX = 60
+    # wait_task: a failed poll (aptly or its nginx restarting, network) is retried, after at least TASK_RETRY_WAIT
+    # seconds, the task fails after TASK_POLL_RETRIES failed polls in a row
+    TASK_POLL_RETRIES = 5
+    TASK_RETRY_WAIT = 10
+    # wait_task with a log: a line "still running" every TASK_LOG_INTERVAL seconds
+    TASK_LOG_INTERVAL = 600
 
     def __init__(self, api_url, gpg_key, username=None, password=None):
         self.url = api_url
@@ -332,13 +341,14 @@ class AptlyApi:
         return tasks
 
     async def mirror_delete(self, base_mirror, base_mirror_version, mirror, version, mirror_distribution, components,
-                            slash_workaround=False):
+                            slash_workaround=False, log=None):
         """
         Delete a mirror from aptly and DB.
 
         Args:
             mirror (str): The mirror's name.
             version (str): The mirror's version.
+            log: optional async function, gets the warnings for the build log
 
         Raises:
             molior.aptly.errors.AptlyError: If a known error occurs while
@@ -346,19 +356,24 @@ class AptlyApi:
         """
         name, publish_name = self.get_aptly_names(base_mirror, base_mirror_version, mirror, version, is_mirror=True)
 
+        async def warn(msg):
+            logger.warning(msg)
+            if log:
+                await log("W: %s\n" % msg)
+
         # remove publish (may fail)
         try:
             dist = self.publish_dist_url(mirror_distribution, slash_workaround)
             task = await self.DELETE(f"/publish/{publish_name}/{dist}")
             await self.wait_task(task["ID"])
         except Exception:
-            logger.warning("Error deleting mirror publish {} ({})".format(publish_name, mirror_distribution))
+            await warn("Error deleting mirror publish {} ({})".format(publish_name, mirror_distribution))
 
         # remove snapshots (may fail)
         try:
             await self.mirror_snapshot_delete(base_mirror, base_mirror_version, mirror, version, components)
         except Exception:
-            logger.warning("Error deleting mirror snapshot {}/{}".format(publish_name, mirror_distribution))
+            await warn("Error deleting mirror snapshot {}/{}".format(publish_name, mirror_distribution))
 
         # remove mirrors
         if components:
@@ -367,13 +382,13 @@ class AptlyApi:
                     task = await self.DELETE(f"/mirrors/{quote(name + '-' + component, safe='')}")
                     await self.wait_task(task["ID"])
                 except Exception:
-                    logger.warning("Error deleting mirror {}/{}".format(publish_name, mirror_distribution))
+                    await warn("Error deleting mirror {}/{} ({})".format(publish_name, mirror_distribution, component))
         else:  # flat mirror
             try:
                 task = await self.DELETE(f"/mirrors/{quote(name, safe='')}")
                 await self.wait_task(task["ID"])
             except Exception:
-                logger.warning("Error deleting mirror {}/{}".format(publish_name, mirror_distribution))
+                await warn("Error deleting mirror {}/{}".format(publish_name, mirror_distribution))
 
         return True
 
@@ -833,19 +848,23 @@ class AptlyApi:
         task = await self.DELETE(f"/publish/{publish_name}/{distribution}")
         return task["ID"]
 
-    async def cleanup(self):
+    async def cleanup(self, log=None):
         """
-        Aptly DB Cleanup
+        aptly db cleanup: removes the packages not referenced by a repository, mirror or snapshot, and their files
+        in the pool. It can run for hours on a large pool; aptly locks all its resources meanwhile, other aptly tasks
+        wait until it ends.
 
         Args:
+            log (coroutine function): optional, gets the progress and the output of aptly, line by line
 
         Returns:
+            bool: True if the cleanup succeeded
         """
         task = await self.POST("/db/cleanup")
 
         task_id = task.get("ID")
         if task_id:
-            if not await self.wait_task(task_id):
+            if not await self.wait_task(task_id, poll_max=self.CLEANUP_POLL_MAX, log=log):
                 logger.error("aptly: cleanup task failed")
                 return False
         logger.info("aptly: cleanup succeeded")
@@ -927,12 +946,15 @@ class AptlyApi:
 
         return True
 
-    async def wait_task(self, task_id):
+    async def wait_task(self, task_id, poll_max=None, log=None):
         """
         Waits for an aptly task to finish.
 
         Args:
             task_id(int): The task's id.
+            poll_max(float): longest wait between two polls in seconds (default TASK_POLL_MAX)
+            log (coroutine function): optional, gets a line every TASK_LOG_INTERVAL seconds while the task runs, the
+                failed polls and at the end the output of the aptly task
 
         Returns:
             bool: True if task was succesful, otherwise False.
@@ -940,26 +962,60 @@ class AptlyApi:
         if type(task_id) is not int:
             raise Exception("task_id '%s' must be int" % str(task_id))
 
-        # most tasks are done within a fraction of a second: poll early, then back off to every 2 s
+        poll_max = poll_max or self.TASK_POLL_MAX
+        loop = asyncio.get_event_loop()
+        start = loop.time()
+        next_log = start + self.TASK_LOG_INTERVAL
+        failed_polls = 0
+
+        # most tasks are done within a fraction of a second: poll early, then back off to poll_max
         delay = self.TASK_POLL_FIRST
         while True:
             await asyncio.sleep(delay)
-            delay = min(delay * 2, self.TASK_POLL_MAX)
+            delay = min(delay * 2, poll_max)
             try:
                 task_state = await self.get_task_state(task_id)
             except Exception as exc:
-                logger.exception(exc)
-                return False
+                failed_polls += 1
+                msg = "state of aptly task %d not available (%d/%d): %s" % (
+                    task_id, failed_polls, self.TASK_POLL_RETRIES, str(exc).splitlines()[0] if str(exc) else repr(exc))
+                if failed_polls >= self.TASK_POLL_RETRIES:
+                    logger.error(msg)
+                    if log:
+                        await log("E: %s, giving up (the task may still run on aptly)\n" % msg)
+                    return False
+                logger.warning(msg)
+                if log:
+                    await log("W: %s\n" % msg)
+                delay = max(delay, self.TASK_RETRY_WAIT)
+                continue
+            failed_polls = 0
 
-            if task_state.get("State") == TaskState.SUCCESSFUL.value:
-                await self.delete_task(task_id)
-                return True
+            state = task_state.get("State")
+            if state in (TaskState.SUCCESSFUL.value, TaskState.FAILED.value):
+                ok = state == TaskState.SUCCESSFUL.value
+                output = None
+                if log or not ok:
+                    try:
+                        output = await self.GET(f"/tasks/{task_id}/output")
+                    except Exception as exc:
+                        logger.warning("output of aptly task %d not available: %s", task_id, exc)
+                if not ok:
+                    logger.error(f"aptly task failed: {output}")
+                if log:
+                    for line in str(output or "").splitlines():
+                        if line.strip():
+                            await log("  %s\n" % line.strip())
+                try:
+                    await self.delete_task(task_id)
+                except Exception as exc:
+                    # the task has ended, its result counts
+                    logger.warning("deleting aptly task %d failed: %s", task_id, exc)
+                return ok
 
-            if task_state.get("State") == TaskState.FAILED.value:
-                output = await self.GET(f"/tasks/{task_id}/output")
-                logger.error(f"aptly task failed: {output}")
-                await self.delete_task(task_id)
-                return False
+            if log and loop.time() >= next_log:
+                next_log += self.TASK_LOG_INTERVAL
+                await log("I: still running (%d min)\n" % ((loop.time() - start) // 60))
 
     async def version(self):
         """

@@ -22,7 +22,7 @@ export default function MirrorMenuItems({ mirror, isAdmin, onAction, details = f
       {item('edit', 'bi-pencil', 'Edit')}
       {item('copy', 'bi-copy', 'Copy')}
       {canUpdateMirror(mirror) && item('update', 'bi-arrow-clockwise', 'Update')}
-      {isAdmin && mirror.is_basemirror && item('rebuildbuildenv', 'bi-hammer', 'Rebuild Build Environments')}
+      {isAdmin && mirror.is_basemirror && item('rebuildbuildenv', 'bi-hammer', 'Rebuild Environments')}
       {item('delete', 'bi-trash', 'Delete', 'text-danger')}
     </>
   );

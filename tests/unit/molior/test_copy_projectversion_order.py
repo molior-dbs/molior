@@ -51,7 +51,8 @@ def db():
 
 def test_copy_build_is_created_before_the_rebuilds(db):
     trixie = Project(name="trixie", is_mirror=True)
-    base = ProjectVersion(name="13", project=trixie, mirror_architectures="{amd64}")
+    base = ProjectVersion(name="13", project=trixie, mirror_architectures="{amd64}",
+                          mirror_state="ready")
     db.add(MirrorVersion(mirror=Mirror(project=trixie), projectversion=base, is_basemirror=True))
     repos = [SourceRepository(name="pkg%d" % n, url="https://git.example.com/pkg%d.git" % n) for n in range(2)]
     pv = ProjectVersion(name="1", project=Project(name="proj"), basemirror=base, mirror_architectures="{amd64}",

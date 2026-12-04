@@ -182,10 +182,6 @@ class Build(Base):
         self.endstamp = now
         await self.build_changed()
 
-        if self.buildtype == "cleanup":
-            await self.logtitle("Done", no_footer_newline=True, no_header_newline=False)
-            await self.logdone()
-
         if self.buildtype == "deb":
             # update (grand) parent build
             all_ok = True
@@ -234,6 +230,12 @@ class Build(Base):
         """
         is_failed = self.buildstate in ("build_failed", "publish_failed")
         if not is_failed:
+            return False
+
+        # copy and delete jobs and the cleanup cannot be retried (a retry would queue a rebuild)
+        if self.buildtype in ("copy_projectversion", "delete_projectversion", "cleanup"):
+            return False
+        if self.buildtype == "mirror" and self.title == "Delete Mirror":
             return False
 
         if self.buildtype == "mirror":

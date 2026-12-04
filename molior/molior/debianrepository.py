@@ -125,36 +125,48 @@ class DebianRepository:
         task_id = await self.aptly.snapshot_publish(snapshot_name, "main", archs, dist, publish_name)
         await self.aptly.wait_task(task_id)
 
-    async def delete(self):
+    async def delete(self, log=None):
         """
         Delete a repository including publish point amd snapshots
+
+        Args:
+            log: optional async function, gets the steps and warnings for the build log
         """
+        async def warn(msg):
+            logger.warning(msg)
+            if log:
+                await log("W: %s\n" % msg)
+
         for dist in self.DISTS:
             repo_name = self.name + "-%s" % dist
+            if log:
+                await log("I: removing %s from aptly (publish point, snapshot, repo)\n" % repo_name)
             _, publish_name = self.aptly.get_aptly_names(self.basemirror_name, self.basemirror_version,
                                                          self.project_name, self.project_version)
             try:
                 task_id = await self.aptly.publish_drop(publish_name, dist)
                 await self.aptly.wait_task(task_id)
             except Exception:
-                logger.warning("Error deleting publish point of repo '%s'" % repo_name)
+                await warn("Error deleting publish point of repo '%s'" % repo_name)
 
             if dist == "stable" and self.publish_s3:
                 logger.info(f"Deleting S3 endpoint {self.publish_s3}")
+                if log:
+                    await log(f"I: removing the S3 publish point {self.publish_s3}\n")
                 aptly = get_aptly_connection()
                 try:
                     task_id = await self.aptly.publish_drop(f"s3:{self.publish_s3}", "stable")
                     if not await aptly.wait_task(task_id):
-                        logger.error(f"Error deleting S3 endpoint {self.publish_s3}")
+                        await warn(f"Error deleting S3 endpoint {self.publish_s3}")
                 except Exception:
-                    logger.error(f"Error deleting S3 endpoint {self.publish_s3}")
+                    await warn(f"Error deleting S3 endpoint {self.publish_s3}")
 
             snapshot_name = get_snapshot_name(self.publish_name, dist)
             try:
                 task_id = await self.aptly.snapshot_delete(snapshot_name)
                 await self.aptly.wait_task(task_id)
             except Exception:
-                logger.warning("Error deleting snapshot '%s'" % snapshot_name)
+                await warn("Error deleting snapshot '%s'" % snapshot_name)
 
             # delete leftover tmp snapshot
             snapshot_name = get_snapshot_name(self.publish_name, dist, temporary=True)
@@ -168,7 +180,7 @@ class DebianRepository:
                 task_id = await self.aptly.repo_delete(repo_name)
                 await self.aptly.wait_task(task_id)
             except Exception:
-                logger.warning("Error deleting repo '%s'" % repo_name)
+                await warn("Error deleting repo '%s'" % repo_name)
 
     # FIXME obosolete
     async def __remove_old_packages(self, packages):

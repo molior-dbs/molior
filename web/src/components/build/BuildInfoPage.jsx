@@ -22,7 +22,7 @@ import { useParams, useNavigate, useLocation, Link } from 'react-router-dom';
 import AnsiUp from 'ansi_up';
 import { fetchBuild, deleteBuild, rebuildBuild, buildLatest } from '../../api/builds';
 import { buildIcon, buildTypeLabel, formatDuration, formatStartTime } from '../../lib/buildUtils';
-import { wsUrl } from '../../lib/base';
+import { subscribe, startBuildLog, stopBuildLog } from '../../lib/websocket';
 import ConfirmModal from './ConfirmModal';
 
 // ---------------------------------------------------------------------------
@@ -109,7 +109,7 @@ export default function BuildInfoPage() {
   const buildstartLineRef = useRef(-1);
   const lintianLineRef    = useRef(-1);
   const lastRowRef        = useRef(null);
-  const wsRef             = useRef(null);
+  const stopLogRef        = useRef(null);  // stops the log stream of the shown build
   const aliveRef          = useRef(false);    // component mounted
 
   // ── Error finder ──────────────────────────────────────────────────────────
@@ -359,60 +359,53 @@ export default function BuildInfoPage() {
   // fetchLogs — starts WS stream, mirrors fetchLogs() + ngOnInit()
   // ---------------------------------------------------------------------------
   const fetchLogs = useCallback((bid, buildObj) => {
-    // Clear log DOM
-    const tbody = tbodyRef.current;
-    if (tbody) tbody.innerHTML = '';
-    loglinesRef.current   = 0;
-    setLogLineCount(0);
-    incompleteRef.current = '';
+    // Clears the log view (also before the stream starts again after a reconnect of the WebSocket)
+    function resetLog() {
+      const tbody = tbodyRef.current;
+      if (tbody) tbody.innerHTML = '';
+      loglinesRef.current   = 0;
+      setLogLineCount(0);
+      incompleteRef.current = '';
+      buildstartLineRef.current = -1;
+      lintianLineRef.current    = -1;
+      currentErrRef.current = 0;
+      setTotalErr(0); setCurrentErr(0);
+      setTotalSearch(0); setCurrentSearch(0);
+      searchCurrentRef.current = 0;
+
+      // Add blinking cursor immediately if build is active
+      if (tbody && ACTIVE_STATES.has(buildObj.buildstate)) {
+        const cursor = document.createElement('tr');
+        cursor.id = 'row-cursor';
+        cursor.insertCell(0).className = 'build-lognr';
+        const logCell = cursor.insertCell(1);
+        logCell.className = 'build-logline build-blinking-cursor';
+        logCell.innerHTML = '█';
+        tbody.appendChild(cursor);
+      }
+    }
+
+    // Stop the previous stream if any
+    if (stopLogRef.current) {
+      stopLogRef.current();
+      stopLogRef.current = null;
+    }
+
+    resetLog();
     followRef.current     = true;
     setFollowState(true);
-    buildstartLineRef.current = -1;
-    lintianLineRef.current    = -1;
-    currentErrRef.current = 0;
-    setTotalErr(0); setCurrentErr(0);
-    setTotalSearch(0); setCurrentSearch(0);
-    searchCurrentRef.current = 0;
 
-    // Close previous WS if any
-    if (wsRef.current) {
-      try { wsRef.current.close(); } catch {}
-      wsRef.current = null;
-    }
-
-    // Add blinking cursor immediately if build is active
-    if (tbody && ACTIVE_STATES.has(buildObj.buildstate)) {
-      const cursor = document.createElement('tr');
-      cursor.id = 'row-cursor';
-      cursor.insertCell(0).className = 'build-lognr';
-      const logCell = cursor.insertCell(1);
-      logCell.className = 'build-logline build-blinking-cursor';
-      logCell.innerHTML = '█';
-      tbody.appendChild(cursor);
-    }
-
-
-
-    // Open WS
-    const ws = new WebSocket(wsUrl('/api/websocket'));
-    wsRef.current = ws;
-
-    ws.onopen = () => {
-      ws.send(JSON.stringify({ subject: 8, action: 4, data: { build_id: bid } }));
-    };
-
-    ws.onmessage = (evt) => {
-      let msg;
-      try { msg = JSON.parse(evt.data); } catch { return; }
-
+    // the one WebSocket connection of the tab (lib/websocket.js)
+    const unsubscribe = subscribe(msg => {
       // Build change events (subject 7 = build)
       if (msg.subject === 7 && msg.event === 2 && msg.data?.id === bid) {
         setBuild(prev => prev ? { ...prev, ...msg.data } : prev);
         return;
       }
 
-      // Buildlog events (subject 8)
+      // Buildlog events (subject 8) of this build; older servers do not send the build_id
       if (msg.subject !== 8) return;
+      if (msg.build_id !== undefined && msg.build_id !== bid) return;
 
       // done (event 5)
       if (msg.event === 5) {
@@ -458,6 +451,11 @@ export default function BuildInfoPage() {
           updateVisRange();
         }
       }
+    });
+    startBuildLog(bid, resetLog);
+    stopLogRef.current = () => {
+      unsubscribe();
+      stopBuildLog(bid);
     };
   }, []);
 
@@ -480,12 +478,9 @@ export default function BuildInfoPage() {
 
     return () => {
       aliveRef.current = false;
-      if (wsRef.current) {
-        try {
-          wsRef.current.send(JSON.stringify({ subject: 8, action: 5 }));
-          wsRef.current.close();
-        } catch {}
-        wsRef.current = null;
+      if (stopLogRef.current) {
+        stopLogRef.current();  // unsubscribes and stops the log stream
+        stopLogRef.current = null;
       }
     };
   }, [buildId]);

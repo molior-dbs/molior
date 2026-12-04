@@ -131,6 +131,7 @@ def run(tmp_path, filenames, architectures):
             patch.object(pv_router, "buildlog", buildlog), \
             patch.object(pv_router, "buildlogtitle", AsyncMock()), \
             patch.object(pv_router, "buildlogdone", AsyncMock()), \
+            patch.object(pv_router, "older_version", AsyncMock(return_value=None)), \
             patch.object(pv_router, "enqueue_aptly", enqueue_aptly):
         ok = asyncio.run(pv_router._finalize_extbuild(BUILD_ID, PV_ID, SRCBUILD_ID, files, architectures))
     return ok, logs, files, enqueue_aptly
