@@ -931,7 +931,7 @@ def cleanup_plan(session, now, cleanup_max):
         by_pv.setdefault(pv.id, (pv, []))[1].append((sourcename, version, vdebs))
     for pv_id, (pv, entries) in sorted(by_pv.items(), key=lambda item: (item[1][0].project.name, item[1][0].name)):
         lines.append("%s/%s: %d version(s)\n" % (pv.project.name, pv.name, len(entries)))
-        pkgs = packages.get(pv_id, [])
+        pkgs = set(packages.get(pv_id, []))
         for sourcename, version, vdebs in sorted(entries, key=lambda entry: (entry[0], entry[1])):
             ids = []
             for deb in vdebs:
@@ -940,10 +940,18 @@ def cleanup_plan(session, now, cleanup_max):
                     if parent and parent.id in delete and parent.id not in shown and parent.id not in ids:
                         ids.append(parent.id)
             shown.update(ids)
-            source = sorted({name for name, pkg_version, suffix in pkgs if pkg_version == version and suffix == "source"})
-            binaries = sorted({name for name, pkg_version, suffix in pkgs if pkg_version == version and suffix != "source"})
+            # only the packages of the builds of this line: sources with the same version in the projectversion
+            # must not show each other's packages
+            source, binaries = set(), set()
+            for deb in vdebs:
+                for f in deb.debianpackages:
+                    (source if f.suffix == "source" else binaries).add(f.name)
+                if deb.parent:
+                    # the source package stays published while other deb builds of the source build are left
+                    source.update(f.name for f in deb.parent.debianpackages
+                                  if (f.name, deb.parent.version, "source") in pkgs)
             lines.append("  %s %s: source %s, binary %s, %s %s\n" % (
-                sourcename, version, ", ".join(source) or "-", ", ".join(binaries) or "-",
+                sourcename, version, ", ".join(sorted(source)) or "-", ", ".join(sorted(binaries)) or "-",
                 "build" if len(ids) == 1 else "builds", ", ".join("#%d" % build_id for build_id in sorted(ids))))
     return {"build_ids": build_ids, "packages": packages, "lines": lines,
             "deb_pvs": {deb.id: deb.projectversion_id for deb in debs}}
