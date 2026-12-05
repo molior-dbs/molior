@@ -20,12 +20,9 @@ from fastapi.staticfiles import StaticFiles
 from launchy import Launchy
 
 from ..auth.auth import Auth
-from ..cron import WEEKDAYS, parse_time, run_weekly
 from ..logger import logger
-from ..model.database import Session
-from ..model.metadata import MetaData
 from ..molior.backend import Backend
-from ..molior.queues import enqueue_aptly
+from ..molior.cleanup_job import schedule_cleanup, stop_cleanup
 from ..molior.worker import Worker
 from ..molior.worker_aptly import AptlyWorker
 from ..molior.mirror_watchdog import run_mirror_watchdog
@@ -85,48 +82,18 @@ async def lifespan(app: FastAPI):
     # updates the mirrors that are updated automatically
     task_watchdog = asyncio.ensure_future(run_mirror_watchdog())
 
-    task_cron = None
-    with Session() as session:
-        cleanup_active = session.query(MetaData).filter_by(name="cleanup_active").first()
-        cleanup_weekdays = session.query(MetaData).filter_by(name="cleanup_weekdays").first()
-        cleanup_time = session.query(MetaData).filter_by(name="cleanup_time").first()
-
-        if cleanup_active and cleanup_weekdays and cleanup_time:
-            if cleanup_active.value.lower() == "true":
-                weekdays = set()
-                for weekday in cleanup_weekdays.value.split(","):
-                    if weekday.strip() in WEEKDAYS:
-                        weekdays.add(WEEKDAYS[weekday.strip()])
-                    else:
-                        logger.error("cleanup job: unknown weekday '%s'", weekday)
-                try:
-                    at = parse_time(cleanup_time.value)
-                except ValueError as exc:
-                    logger.error("cleanup job: %s", exc)
-                    weekdays = set()
-                if weekdays:
-                    logger.info("cleanup job: every %s at %s", cleanup_weekdays.value, cleanup_time.value)
-                    task_cron = asyncio.ensure_future(run_weekly(
-                        weekdays, at, lambda: asyncio.ensure_future(enqueue_aptly({"cleanup": []}))))
-            else:
-                logger.info("cleanup job disabled")
-        else:
-            logger.error("cleanup job metadata not set")
+    schedule_cleanup()
 
     yield  # ---- application is running ----
 
     logger.info("shutting down molior")
     for task in [task_worker, task_aptly, task_backend, task_notification, task_watchdog]:
         task.cancel()
-    if task_cron:
-        task_cron.cancel()
+    stop_cleanup()
 
     for task in [task_worker, task_aptly, task_backend, task_notification, task_watchdog]:
         with suppress(asyncio.CancelledError):
             await task
-    if task_cron:
-        with suppress(asyncio.CancelledError):
-            await task_cron
 
     try:
         await backend.stop()

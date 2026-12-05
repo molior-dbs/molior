@@ -16,6 +16,7 @@ from ...db import get_db
 from ....model.metadata import MetaData
 from ....model.project import Project
 from ....model.projectversion import ProjectVersion
+from ....molior.cleanup_job import schedule_cleanup
 from ....molior.queues import enqueue_aptly
 from ....molior.worker_aptly import CLEANUP_MAX_DEFAULT
 
@@ -61,7 +62,7 @@ def get_cleanup(current_user: CurrentUser = Depends(require_admin), db: Session 
 
 
 @router.put("/cleanup")
-def set_cleanup(
+async def set_cleanup(
     body: CleanupBody,
     current_user: CurrentUser = Depends(require_admin),
     db: Session = Depends(get_db),
@@ -76,6 +77,8 @@ def set_cleanup(
             raise HTTPException(status_code=400, detail="Max versions per run must be at least 1")
         _upsert(db, "cleanup_max", str(body.cleanup_max))
     db.commit()
+    # the weekly job uses the new active flag, weekdays and time without a restart
+    schedule_cleanup()
     return "Cleanup job is being configured"
 
 
