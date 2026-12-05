@@ -1,0 +1,11 @@
+#!/bin/sh
+
+# The build environments of molior 1.4 do not work with molior 1.5 (other build image and build script).
+# All of them are set to not ready: the deb builds of a base mirror wait until an admin rebuilds its build
+# environments ("Rebuild Build Environments").
+
+psql -v ON_ERROR_STOP=1 molior <<EOSQL
+
+UPDATE chroot SET ready = false;
+
+EOSQL

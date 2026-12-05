@@ -9,6 +9,7 @@
 - daily/weekly cleanup: remove older package builds with configureable retention criteria
 - the weekly cleanup is disabled after the upgrade; an admin enables it on the Admin page
 - the weekly cleanup has a dry run (on by default): it only logs in the cleanup build what it would delete
+- the build environments of 1.4 are not ready after the upgrade; an admin rebuilds them per base mirror (Rebuild Build Environments), the builds of a base mirror wait until then
 - support configureable git tag version prefixes (v1.0.0, release/1.0.0)
 - use upstream aptly version
 - build for bookworm
