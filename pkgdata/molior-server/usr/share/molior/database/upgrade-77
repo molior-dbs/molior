@@ -1,0 +1,10 @@
+#!/bin/sh
+
+# The users without a password in molior (e.g. the LDAP users of molior 1.4) log in through the auth proxy: they are
+# external. admin logs in with the password in the configuration, the users with a password in molior keep it.
+
+psql -v ON_ERROR_STOP=1 molior <<EOSQL
+
+UPDATE molioruser SET is_external = true WHERE username <> 'admin' AND (password IS NULL OR password = '');
+
+EOSQL

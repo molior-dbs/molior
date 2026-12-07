@@ -47,6 +47,18 @@ data:
     admin: {}
 
     auth_backend: 'db'
+{{- with .Values.molior.authProxy }}
+{{- if or .sidecar.image .url }}
+
+    auth_proxy:
+{{- if .sidecar.image }}
+        url: 'http://localhost:{{ .sidecar.port }}{{ .sidecar.path }}'
+{{- else }}
+        url: '{{ .url }}'
+{{- end }}
+        timeout: {{ .timeout }}
+{{- end }}
+{{- end }}
 
     backend: '{{ .Values.molior.backend }}'
 

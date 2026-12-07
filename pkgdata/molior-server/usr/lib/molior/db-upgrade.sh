@@ -34,7 +34,7 @@ do
     fi
 
     if [ -f "$DB_DIR/upgrade-$db_version" ]; then
-        echo "Upgrating to DB version $new_version"
+        echo "Upgrading to DB version $new_version"
         found=1
         su postgres -c "$DB_DIR/upgrade-$db_version" >/dev/null
     fi

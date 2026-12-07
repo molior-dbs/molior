@@ -15,6 +15,11 @@ spec:
     metadata:
       labels:
         app: molior
+{{- if .Values.molior.authProxy.sidecar.image }}
+      annotations:
+        # a new auth proxy configuration restarts the pod (the sidecar reads it at the start)
+        checksum/molior-auth-config: {{ toYaml .Values.molior.authProxy.sidecar.config | sha256sum }}
+{{- end }}
 
     spec:
       serviceAccountName: molior-serviceaccount
@@ -24,6 +29,45 @@ spec:
 {{- end }}
 
       initContainers:
+{{- with .Values.molior.authProxy.sidecar }}
+{{- if .image }}
+
+        # auth proxy (auth_proxy in molior.yml): a native sidecar, starts before and stops after the containers
+        - name: molior-auth
+          image: {{ .image }}
+          imagePullPolicy: {{ .imagePullPolicy }}
+          restartPolicy: Always
+{{- with .command }}
+          command: {{ toJson . }}
+{{- end }}
+{{- with .args }}
+          args: {{ toJson . }}
+{{- end }}
+          env:
+            - name: MOLIOR_AUTH_PORT
+              value: {{ .port | quote }}
+            - name: MOLIOR_AUTH_CONFIG
+              value: /etc/molior-auth/config.yml
+{{- with .env }}
+{{ toYaml . | indent 12 }}
+{{- end }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+{{- with .resources }}
+          resources:
+{{ toYaml . | indent 12 }}
+{{- end }}
+          volumeMounts:
+            - mountPath: /etc/molior-auth
+              name: molior-auth-config
+              readOnly: true
+{{- with .volumeMounts }}
+{{ toYaml . | indent 12 }}
+{{- end }}
+{{- end }}
+{{- end }}
 
         - name: init-postgres
           image: {{ .Values.registry.host }}{{ with .Values.registry.port }}:{{ . }}{{ end }}/molior-postgres:{{ .Values.molior.version }}
@@ -182,4 +226,12 @@ spec:
           emptyDir:
             medium: Memory
             sizeLimit: 1Gi
+{{- if .Values.molior.authProxy.sidecar.image }}
+        - name: molior-auth-config
+          configMap:
+            name: molior-auth-config
+{{- with .Values.molior.authProxy.sidecar.volumes }}
+{{ toYaml . | indent 8 }}
+{{- end }}
+{{- end }}
 

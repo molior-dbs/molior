@@ -26,6 +26,11 @@ admin:
 
 auth_backend: 'db'
 
+# Auth proxy: users without a password in molior log in through it (e.g. LDAP outside of molior)
+# auth_proxy:
+#     url: 'http://localhost:8080/login'
+#     timeout: 10
+
 backend: 'http'
 
 backend_http:

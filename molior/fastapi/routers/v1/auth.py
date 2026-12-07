@@ -13,6 +13,7 @@ from ...db import get_db
 from ...ws import close_user_connections
 from ....auth.auth import Auth
 from ....model.user import User
+from ....molior.auth_proxy import auth_proxy_url, proxy_login, save_proxy_user
 from ....molior.configuration import Configuration
 
 # Set MOLIOR_DEV=1 in development to allow the cookie over plain HTTP.
@@ -32,14 +33,28 @@ async def login(request: Request, response: Response, db: Session = Depends(get_
     username = (data.get("username") or "").lower().strip()
     password = data.get("password") or ""
 
-    # Admin auth
+    if not username or not password:
+        raise HTTPException(status_code=400, detail="Login failed")
+
+    # admin: the password in the configuration, never the auth proxy
     if username == "admin":
         cfg = Configuration()
         admin_pass = cfg.admin.get("admin_password") or cfg.admin.get("pass")
         if not admin_pass or password != admin_pass:
             raise HTTPException(status_code=400, detail="Login failed")
     else:
-        if not Auth().login(username, password):
+        # a user with a password in molior logs in with it; a user without one (or not known yet) through the auth
+        # proxy, if there is one
+        user = db.query(User).filter(User.username == username).first()
+        if user and user.password:
+            if not Auth().login(username, password):
+                raise HTTPException(status_code=400, detail="Login failed")
+        elif auth_proxy_url():
+            info = await proxy_login(username, password)
+            if info is None:
+                raise HTTPException(status_code=400, detail="Login failed")
+            save_proxy_user(db, username, info)
+        else:
             raise HTTPException(status_code=400, detail="Login failed")
 
     cookie = create_session(db, username)

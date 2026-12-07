@@ -1,9 +1,10 @@
 /** Users API — mirrors UserService from the Angular app. */
 import { apiUrl } from '../lib/base';
 
-export async function fetchUsers({ name = '', email = '', admin = false, page = 1, page_size = 25 } = {}) {
+export async function fetchUsers({ name = '', fullname = '', email = '', admin = false, page = 1, page_size = 25 } = {}) {
   const params = new URLSearchParams({ page, page_size });
   if (name)  params.set('name', name);
+  if (fullname) params.set('fullname', fullname);
   if (email) params.set('email', email);
   if (admin) params.set('admin', 'true');
   const res = await fetch(apiUrl(`/api/users?${params}`), { credentials: 'same-origin' });

@@ -21,6 +21,18 @@ def test_login_fails_with_wrong_password(public):
     assert r.status_code == 400
 
 
+def test_login_through_the_auth_proxy(public, admin):
+    """A user without a password in molior logs in through the auth proxy (the test proxy tests/auth-proxy as the
+    sidecar of the molior pod); molior keeps the user with the name of the proxy, not the password."""
+    r = public.post("/api/login", json={"username": "proxyuser", "password": "wrong"})
+    assert r.status_code == 400
+    public.login("proxyuser", "proxy-test-password")
+    assert public.get("/api/userinfo").json()["username"] == "proxyuser"
+    user = admin.get("/api2/user/proxyuser").json()
+    assert (user["firstname"], user["lastname"], user["email"]) == ("Proxy", "User", "proxyuser@example.com")
+    assert user["is_external"] is True and user["is_admin"] is False
+
+
 def test_api_needs_login(public):
     r = public.get("/api/userinfo")
     assert r.status_code == 200 and r.json() is None  # null when not logged in (no 401 on the login page)

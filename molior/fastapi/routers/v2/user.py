@@ -27,4 +27,7 @@ def get_user(
         "email": user.email,
         "id": user.id,
         "is_admin": user.is_admin,
+        "firstname": user.firstname,
+        "lastname": user.lastname,
+        "is_external": user.is_external,
     }

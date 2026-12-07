@@ -1,0 +1,22 @@
+# Test auth proxy as the sidecar of the molior pod (see README.md): the molior image runs tests/auth-proxy/molior-auth.py
+# from the ConfigMap molior-auth-test (make auth-proxy-test), the users are its configuration. Use it as a second values file:
+#   helm upgrade ... -f <instance values> -f tests/auth-proxy/values.yaml --set molior.authProxy.sidecar.image=<molior image>
+molior:
+  authProxy:
+    sidecar:
+      command: ["python3", "/opt/molior-auth-test/molior-auth.py"]
+      config:
+        users:
+          proxyuser:
+            password: proxy-test-password
+            firstname: Proxy
+            lastname: User
+            email: proxyuser@example.com
+      volumes:
+        - name: molior-auth-test
+          configMap:
+            name: molior-auth-test
+      volumeMounts:
+        - name: molior-auth-test
+          mountPath: /opt/molior-auth-test
+          readOnly: true

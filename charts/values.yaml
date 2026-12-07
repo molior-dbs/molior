@@ -28,6 +28,30 @@ molior:
   # source builds running at the same time inside the molior pod (git, dpkg-buildpackage -S, download); 0: no limit
   maxParallelSourceBuilds: 4
   terminationGracePeriodSeconds: 300
+  # Auth proxy: users without a password in molior log in through it (e.g. LDAP outside of molior).
+  # POST {"username", "password"}; 200 with {"firstname", "lastname", "email"}: ok, 401/403: refused
+  authProxy:
+    timeout: 10
+    # A sidecar container in the molior pod (preferred: the passwords stay on the loopback, no Service). Set
+    # sidecar.image to enable it; molior then uses http://localhost:<sidecar.port><sidecar.path>.
+    sidecar:
+      image: ""
+      imagePullPolicy: IfNotPresent
+      port: 8080
+      path: /login
+      command: []
+      args: []
+      # the configuration of the auth proxy (e.g. the LDAP settings): ConfigMap molior-auth-config, in the sidecar
+      # /etc/molior-auth/config.yml (MOLIOR_AUTH_CONFIG); a change restarts the molior pod. No secrets here.
+      config: {}
+      # e.g. a password: [{name: LDAP_PASSWORD, valueFrom: {secretKeyRef: {name: ..., key: ...}}}]
+      env: []
+      resources: {}
+      # extra volumes of the pod and their mounts in the sidecar (configuration, secrets)
+      volumes: []
+      volumeMounts: []
+    # Fallback without a sidecar: the URL of an auth proxy outside of the pod; empty: no auth proxy.
+    url: ""
 
 aptly:
   # Group id of the data volume (pod securityContext.fsGroup), unset by default
