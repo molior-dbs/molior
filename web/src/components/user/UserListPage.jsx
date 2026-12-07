@@ -17,6 +17,7 @@ import ContextMenu from '../common/ContextMenu';
 import Pagination from '../common/Pagination';
 import useDebounce from '../../lib/useDebounce';
 import useSerialLoad from '../../lib/useSerialLoad';
+import { useAuth } from '../../context/AuthContext';
 
 const PRIMARY  = '#571845';
 const TH       = { backgroundColor: PRIMARY, color: 'white' };
@@ -39,6 +40,11 @@ export default function UserListPage() {
   const [filterAdmin, setFilterAdmin] = useState(false);
 
   const [modal, setModal] = useState(null); // { type: 'create'|'edit'|'delete', user? }
+  const { currentUser } = useAuth();
+  const isAdmin = !!currentUser?.is_admin;
+  // admins edit all users, a user the own name; the built-in admin is in the config, not editable
+  const canEdit = u => u.username !== 'admin' && (isAdmin || u.username === currentUser?.username);
+  const canDelete = u => u.username !== 'admin' && isAdmin;
   const [ctxMenu, setCtxMenu] = useState(null);
 
   const load = useSerialLoad(async (pg = page) => {
@@ -83,8 +89,8 @@ export default function UserListPage() {
       {ctxMenu && (
         <ContextMenu x={ctxMenu.x} y={ctxMenu.y} onClose={() => setCtxMenu(null)}>
           <li><button className="dropdown-item" onClick={() => { navigate(`/users/${ctxMenu.u.username}`); setCtxMenu(null); }}><i className="bi bi-list me-2" />Details</button></li>
-          {ctxMenu.u.username !== 'admin' && <li><button className="dropdown-item" onClick={() => { setModal({ type: 'edit', user: ctxMenu.u }); setCtxMenu(null); }}><i className="bi bi-pencil me-2" />Edit</button></li>}
-          {ctxMenu.u.username !== 'admin' && <li><button className="dropdown-item text-danger" onClick={() => { setModal({ type: 'delete', user: ctxMenu.u }); setCtxMenu(null); }}><i className="bi bi-trash me-2" />Delete</button></li>}
+          {canEdit(ctxMenu.u) && <li><button className="dropdown-item" onClick={() => { setModal({ type: 'edit', user: ctxMenu.u }); setCtxMenu(null); }}><i className="bi bi-pencil me-2" />Edit</button></li>}
+          {canDelete(ctxMenu.u) && <li><button className="dropdown-item text-danger" onClick={() => { setModal({ type: 'delete', user: ctxMenu.u }); setCtxMenu(null); }}><i className="bi bi-trash me-2" />Delete</button></li>}
         </ContextMenu>
       )}
 
@@ -158,14 +164,14 @@ export default function UserListPage() {
               <th style={{ ...TH, width: 44 }} title="Logs in through the auth proxy">Ext</th>
               {/* Create button */}
               <th style={{ ...TH, textAlign: 'right' }}>
-                <button
+                {isAdmin && <button
                   className="btn btn-sm border-0 p-0"
                   style={{ color: 'white', fontSize: 20, lineHeight: 1 }}
                   title="Create user"
                   onClick={() => setModal({ type: 'create' })}
                 >
                   <i className="bi bi-person-plus" style={{ fontSize: 18 }} />
-                </button>
+                </button>}
               </th>
             </tr>
           </thead>
@@ -206,7 +212,7 @@ export default function UserListPage() {
                           <i className="bi bi-list me-2" />Details
                         </button>
                       </li>
-                      {u.username !== 'admin' && (
+                      {canEdit(u) && (
                         <li>
                           <button className="dropdown-item"
                                   onClick={() => setModal({ type: 'edit', user: u })}>
@@ -214,7 +220,7 @@ export default function UserListPage() {
                           </button>
                         </li>
                       )}
-                      {u.username !== 'admin' && (
+                      {canDelete(u) && (
                         <li>
                           <button className="dropdown-item text-danger"
                                   onClick={() => setModal({ type: 'delete', user: u })}>

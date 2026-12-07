@@ -18,19 +18,23 @@ export async function fetchUser(username) {
   return res.json(); // { id, username, email, is_admin }
 }
 
-export async function createUser({ name, email, password, is_admin = false }) {
+export async function createUser({ name, email, password, is_admin = false, firstname, lastname }) {
   const res = await fetch(apiUrl('/api/users'), {
     method: 'POST', credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name, email, password, is_admin }),
+    body: JSON.stringify({ name, email, password, is_admin, firstname, lastname }),
   });
   if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.detail || res.status); }
 }
 
-export async function editUser(id, { email, password, is_admin }) {
-  const body = { is_admin };
-  if (email)    body.email    = email;
-  if (password) body.password = password;
+/** Changes the given fields of a user (undefined: unchanged). A user who is not an admin may only change the own name. */
+export async function editUser(id, { email, password, is_admin, firstname, lastname }) {
+  const body = {};
+  if (is_admin !== undefined)  body.is_admin  = is_admin;
+  if (email !== undefined)     body.email     = email;
+  if (password)                body.password  = password;
+  if (firstname !== undefined) body.firstname = firstname;
+  if (lastname !== undefined)  body.lastname  = lastname;
   const res = await fetch(apiUrl(`/api/users/${id}`), {
     method: 'PUT', credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },

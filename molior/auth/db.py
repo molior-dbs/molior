@@ -17,7 +17,7 @@ class AuthBackend:
                 return True
         return False
 
-    def add_user(self, username, password, email, is_admin):
+    def add_user(self, username, password, email, is_admin, firstname=None, lastname=None):
         with Session() as session:
             user = session.query(User).filter(User.username == username.lower()).first()
             if user:
@@ -25,11 +25,14 @@ class AuthBackend:
             user = User(username=username.lower(),
                         password=func.crypt(password, func.gen_salt('bf', 8)),
                         email=email,
-                        is_admin=is_admin)
+                        is_admin=is_admin,
+                        firstname=firstname,
+                        lastname=lastname)
             session.add(user)
             session.commit()
 
-    def edit_user(self, user_id, password, email, is_admin):
+    def edit_user(self, user_id, password, email, is_admin, firstname=None, lastname=None):
+        """Changes the given fields of a user, None leaves a field unchanged."""
         with Session() as session:
             user = session.query(User).filter_by(id=user_id).first()
             if not user:
@@ -38,8 +41,14 @@ class AuthBackend:
             if user.username == "admin":
                 return False
 
-            user.is_admin = is_admin
-            user.email = email
+            if is_admin is not None:
+                user.is_admin = is_admin
+            if email is not None:
+                user.email = email
+            if firstname is not None:
+                user.firstname = firstname
+            if lastname is not None:
+                user.lastname = lastname
             if password:
                 user.password = func.crypt(password, func.gen_salt('bf', 8))
             session.commit()

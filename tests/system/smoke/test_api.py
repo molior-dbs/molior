@@ -49,8 +49,29 @@ def test_admin_login_and_logout(admin):
 
 
 def create_user(admin, name):
-    r = admin.post("/api/users", json={"name": name, "email": f"{name}@example.com", "password": "pw-" + name})
+    r = admin.post("/api/users", json={"name": name, "email": f"{name}@example.com", "password": "pw-" + name,
+                                       "firstname": "Test", "lastname": "User"})
     assert r.status_code == 200, r.text
+
+
+def test_user_edits_the_own_name(admin, unique):
+    """An admin sets the name of a user, the user changes the own name, but not the admin flag or other users."""
+    name = unique("user")
+    create_user(admin, name)
+    user = Api().login(name, "pw-" + name)
+    user_id = user.get("/api/userinfo").json()["user_id"]
+    info = admin.get(f"/api2/user/{name}").json()
+    assert (info["firstname"], info["lastname"], info["email"]) == ("Test", "User", f"{name}@example.com")
+
+    assert user.put(f"/api/users/{user_id}", json={"firstname": "Ann", "lastname": "Smith"}).status_code == 200
+    info = admin.get(f"/api2/user/{name}").json()
+    assert (info["firstname"], info["lastname"], info["email"]) == ("Ann", "Smith", f"{name}@example.com")
+
+    assert user.put(f"/api/users/{user_id}", json={"is_admin": True}).status_code == 403
+    other = unique("user")
+    create_user(admin, other)
+    other_id = Api().login(other, "pw-" + other).get("/api/userinfo").json()["user_id"]
+    assert user.put(f"/api/users/{other_id}", json={"firstname": "X"}).status_code == 403
 
 
 def copy_of(api):

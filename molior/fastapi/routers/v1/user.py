@@ -58,6 +58,17 @@ class CreateUserBody(BaseModel):
     email: str
     password: str
     is_admin: Optional[bool] = False
+    firstname: Optional[str] = None
+    lastname: Optional[str] = None
+
+
+def _name(value: Optional[str], field: str) -> Optional[str]:
+    """A first or last name: trimmed; None if not given; an empty name is refused."""
+    if value is None:
+        return None
+    if not value.strip():
+        raise HTTPException(status_code=400, detail=f"Invalid {field}")
+    return value.strip()
 
 
 @router.post("/api/users")
@@ -72,17 +83,22 @@ def create_user(
         raise HTTPException(status_code=400, detail="Invalid email")
     if not body.password:
         raise HTTPException(status_code=400, detail="Invalid password")
+    firstname = _name(body.firstname, "first name")
+    lastname = _name(body.lastname, "last name")
     try:
-        Auth().add_user(body.name, body.password, body.email, body.is_admin)
+        Auth().add_user(body.name, body.password, body.email, body.is_admin, firstname, lastname)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return {}
 
 
 class EditUserBody(BaseModel):
+    """The fields to change, a missing field stays unchanged."""
     is_admin: Optional[bool] = None
     email: Optional[str] = None
     password: Optional[str] = None
+    firstname: Optional[str] = None
+    lastname: Optional[str] = None
 
 
 def _end_sessions(db: Session, username: Optional[str]):
@@ -102,14 +118,29 @@ def _username(db: Session, user_id: int) -> Optional[str]:
 def update_user(
     user_id: int,
     body: EditUserBody,
-    _: CurrentUser = Depends(require_admin),
+    current_user: CurrentUser = Depends(authenticated),
     db: Session = Depends(get_db),
 ):
-    if not Auth().edit_user(user_id, body.password, body.email, body.is_admin):
+    user = db.query(User).filter_by(id=user_id).first()
+    if not user:
+        raise HTTPException(status_code=400, detail="Error modifying user")
+    # a user may change the own name, everything else needs an admin
+    if not current_user.is_admin:
+        if current_user.auth_token or current_user.username != user.username:
+            raise HTTPException(status_code=403, detail="Admin privileges required")
+        if body.is_admin is not None or body.email is not None or body.password:
+            raise HTTPException(status_code=403, detail="Admin privileges required")
+    firstname = _name(body.firstname, "first name")
+    lastname = _name(body.lastname, "last name")
+    if user.is_external and (firstname is not None or lastname is not None):
+        # the auth proxy sets the names of an external user at every login
+        raise HTTPException(status_code=400, detail="The name of an external user comes from the auth proxy")
+    username = user.username
+    if not Auth().edit_user(user_id, body.password, body.email, body.is_admin, firstname, lastname):
         raise HTTPException(status_code=400, detail="Error modifying user")
     if body.password:
         # a new password ends the logins with the old one
-        _end_sessions(db, _username(db, user_id))
+        _end_sessions(db, username)
     return {}
 
 
