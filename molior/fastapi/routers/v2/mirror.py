@@ -248,6 +248,7 @@ class CreateMirrorBody(BaseModel):
     rolling: Optional[bool] = False
     autoupdate: Optional[bool] = False
     update_interval: Optional[int] = UPDATE_INTERVAL_DEFAULT  # minutes, see UPDATE_INTERVALS
+    copy_from: Optional[str] = ""  # "<mirror>/<version>": the mirror is a copy of it (the title of the mirror build)
 
 
 @router.post("/mirror")
@@ -284,6 +285,17 @@ async def create_mirror(
             status_code=400,
             detail=f"Mirror {mirrorname}/{mirrorversion} already exists",
         )
+
+    copy_source = None
+    if body.copy_from and body.copy_from.strip():
+        copy_name, _, copy_version = body.copy_from.strip().partition("/")
+        copy_source = db.query(ProjectVersion).join(Project).filter(
+            Project.is_mirror.is_(True),
+            func.lower(Project.name) == copy_name.lower(),
+            func.lower(ProjectVersion.name) == copy_version.lower(),
+        ).first()
+        if not copy_source:
+            raise HTTPException(status_code=404, detail=f"Mirror not found {body.copy_from.strip()}")
 
     basemirror_id = None
     if mirrortype == "2":
@@ -366,15 +378,23 @@ async def create_mirror(
     )
     db.add(mirrorkey)
 
+    # a copy is created as a new mirror from the same source, its build is named as the copy of a projectversion
+    if copy_source:
+        title = "Copy Mirror"
+        sourcename = "Copy Mirror {}/{} to {}/{}".format(copy_source.project.name, copy_source.name, mirrorname,
+                                                         mirrorversion)
+    else:
+        title = "Create Mirror"
+        sourcename = "Create Mirror {}/{}".format(mirrorname, mirrorversion)
     build = Build(
         version=mirrorversion,
         git_ref=None,
         ci_branch=None,
         is_ci=False,
-        sourcename="Create Mirror {}/{}".format(mirrorname, mirrorversion),
+        sourcename=sourcename,
         buildstate="new",
         buildtype="mirror",
-        title="Create Mirror",
+        title=title,
         sourcerepository=None,
         maintainer=None,
         projectversion_id=mirror.id,

@@ -48,8 +48,8 @@ async def start_mirror_update(db, mirror, build=None, init_states=("new", "init_
         build.log_state("created")
         await build.build_added()
     else:
-        # Reusing an existing failed/interrupted build: new log with the title of the task, reset timestamps
-        build.title = title
+        # Reusing an existing failed/interrupted build: new log with the title of the build (it keeps its title, e.g.
+        # "Copy Mirror"), reset timestamps
         await build.reset_log()
         build.startstamp = None
         build.endstamp = None

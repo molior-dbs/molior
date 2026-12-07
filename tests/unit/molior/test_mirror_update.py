@@ -82,14 +82,14 @@ def test_update_of_a_ready_mirror_creates_a_build():
 @pytest.mark.parametrize("state,task", [("error", "update_mirror"), ("init_error", "init_mirror"),
                                         ("new", "init_mirror")])
 def test_failed_mirror_reuses_its_build(state, task):
-    old = FakeBuild(id=100, startstamp="start", endstamp="end")
+    old = FakeBuild(id=100, startstamp="start", endstamp="end", title="Copy Mirror")
     build_id, db, enqueue_aptly = start(state, reusable=old)
     assert build_id == 100
     db.add.assert_not_called()
     assert (old.startstamp, old.endstamp, old.states) == (None, None, ["resumed"])
     enqueue_aptly.assert_called_once_with({task: [7, 100]})
-    # the new log has the title of the task
-    assert old.title == ("Create Mirror" if task == "init_mirror" else "Update Mirror")
+    # the retry keeps the title of the build (the header of the new log)
+    assert old.title == "Copy Mirror"
 
 
 def test_failed_mirror_without_a_build_gets_one():
