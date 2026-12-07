@@ -4,6 +4,7 @@ import operator
 import re
 import time
 from datetime import datetime, timedelta, timezone
+from urllib.parse import quote
 
 from os import mkdir
 from shutil import rmtree
@@ -393,7 +394,7 @@ async def update_mirror(build_id, base_mirror, base_mirror_version, mirror, vers
             continue
         try:
             if await aptly.snapshot_exists(name):
-                task = await aptly.DELETE(f"/snapshots/{name}")
+                task = await aptly.DELETE(f"/snapshots/{quote(name, safe='')}")
                 await aptly.wait_task(task["ID"])
         except Exception as exc:
             logger.warning("mirror update: could not delete old snapshot %s: %s", name, exc)
@@ -593,7 +594,7 @@ async def finalize_mirror(build_id, base_mirror, base_mirror_version,
                         task_ids = []
                         for _, aptly_mirror, _, new in switch:
                             if await aptly.snapshot_exists(new):  # left from an interrupted update
-                                await aptly.wait_task((await aptly.DELETE(f"/snapshots/{new}"))["ID"])
+                                await aptly.wait_task((await aptly.DELETE(f"/snapshots/{quote(new, safe='')}"))["ID"])
                             task_ids.append(await aptly.mirror_snapshot_as(aptly_mirror, new))
                     else:
                         # a snapshot made after the download (e.g. queued before a restart) is used as is
@@ -742,7 +743,7 @@ async def finalize_mirror(build_id, base_mirror, base_mirror_version,
             # after a switch: the old snapshots are free now, the new ones get the mirror names
             for _, _, old, new in switch:
                 try:
-                    if not await aptly.wait_task((await aptly.DELETE(f"/snapshots/{old}"))["ID"]):
+                    if not await aptly.wait_task((await aptly.DELETE(f"/snapshots/{quote(old, safe='')}"))["ID"]):
                         raise AptlyError("delete task failed", "")
                     if new.endswith("-tmp"):
                         if not await aptly.wait_task(await aptly.snapshot_rename(new, old)):
