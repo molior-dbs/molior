@@ -91,6 +91,7 @@ def _mirror_data(mirror, db):
 @router.get("/api/mirrors")
 def get_mirrors(
     q: Optional[str] = Query(default=""),
+    mirror: Optional[str] = Query(default=""),
     basemirror: Optional[bool] = Query(default=False),
     is_basemirror: Optional[bool] = Query(default=False),
     q_basemirror: Optional[str] = Query(default=""),
@@ -102,6 +103,9 @@ def get_mirrors(
     query = db.query(ProjectVersion).join(Project).filter(
         Project.is_mirror.is_(True), ProjectVersion.is_deleted.is_(False)
     )
+
+    if mirror:
+        query = query.filter(func.lower(Project.name) == mirror.lower())
 
     if q:
         for term in re.split("[/ ]", q):

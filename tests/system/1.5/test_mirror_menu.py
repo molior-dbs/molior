@@ -1,5 +1,5 @@
-"""Web UI: the mirror menu is the same in the mirror list (row menu and right click) and on the mirror page; only
-Details is not on the mirror page.
+"""Web UI: the mirror menu is the same in the versions of a mirror (row menu and right click) and on the mirror
+version page; only Details is not on the mirror version page.
 
 The base mirror does not exist (host in .invalid): its creation fails at once, the mirror is in an error state,
 so Update is offered."""
@@ -43,14 +43,13 @@ def menu_items(driver):
 
 
 def mirror_row(driver, name):
-    driver.get(MOLIOR_URL + "/mirrors")
-    search = "input[placeholder='Name / Version / Distribution']"
-    wait(driver, EC.visibility_of_element_located((By.CSS_SELECTOR, search))).send_keys(name)
-    # wait for the filtered list: a row of the unfiltered list is replaced when the filter applies (a menu opened on
-    # it is gone)
+    """The row of version 1 in the versions of the mirror (/mirror/<name>)."""
+    driver.get(f"{MOLIOR_URL}/mirror/{name}")
+    # wait for the versions of this mirror: a row of a previous page is replaced when the list loads (a menu opened
+    # on it is gone)
     WebDriverWait(driver, 20, ignored_exceptions=[StaleElementReferenceException]).until(
-        lambda d: (rows := d.find_elements(By.XPATH, "//tbody/tr")) and all(name in row.text for row in rows))
-    return wait(driver, EC.visibility_of_element_located((By.XPATH, f"//tbody/tr[contains(., '{name}')]")))
+        lambda d: (rows := d.find_elements(By.XPATH, "//tbody/tr")) and all("stable" in row.text for row in rows))
+    return wait(driver, EC.visibility_of_element_located((By.XPATH, "//tbody/tr[contains(., 'stable')]")))
 
 
 def test_list_row_menu(browser, basemirror):

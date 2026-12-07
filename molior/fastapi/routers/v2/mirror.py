@@ -63,6 +63,47 @@ def _lookup_mirror(name: str, version: str, db: Session):
     )
 
 
+@router.get("/mirrors")
+def list_mirrors(
+    q: Optional[str] = Query(default=""),
+    pagination: PaginationParams = Depends(),
+    current_user: CurrentUser = Depends(authenticated),
+    db: Session = Depends(get_db),
+):
+    """The mirrors (mirror projects with versions), with the number of versions, base mirror versions and versions
+    per state. The versions of a mirror: GET /api/mirrors?mirror=<name>."""
+    versions = db.query(ProjectVersion.id).filter(
+        ProjectVersion.project_id == Project.id, ProjectVersion.is_deleted.is_(False))
+    query = db.query(Project).filter(Project.is_mirror.is_(True), versions.exists())
+    if q:
+        query = query.filter(Project.name.ilike("%{}%".format(escape_for_like(q))))
+    query = query.order_by(func.lower(Project.name))
+    total = query.count()
+    mirrors = pagination.apply(query).all()
+
+    stats = {m.id: {"versions": 0, "basemirrors": 0, "states": {}} for m in mirrors}
+    rows = (
+        db.query(ProjectVersion.project_id, ProjectVersion.mirror_state, MirrorVersion.is_basemirror)
+        .outerjoin(MirrorVersion, MirrorVersion.projectversion_id == ProjectVersion.id)
+        .filter(ProjectVersion.project_id.in_(list(stats)), ProjectVersion.is_deleted.is_(False))
+        .all()
+    )
+    for project_id, state, is_basemirror in rows:
+        s = stats[project_id]
+        s["versions"] += 1
+        if is_basemirror:
+            s["basemirrors"] += 1
+        state = state or "new"
+        s["states"][state] = s["states"].get(state, 0) + 1
+
+    return {
+        "total_result_count": total,
+        "results": [
+            {"id": m.id, "name": m.name, "description": m.description, **stats[m.id]} for m in mirrors
+        ],
+    }
+
+
 @router.get("/mirror/{name}/{version}")
 def get_mirror(name: str, version: str, current_user: CurrentUser = Depends(authenticated), db: Session = Depends(get_db)):
     mirror = _lookup_mirror(name, version, db)

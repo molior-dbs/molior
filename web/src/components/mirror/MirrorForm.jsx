@@ -1,6 +1,7 @@
 /**
  * MirrorForm — port of MirrorDialogComponent / mirror-form.html.
  * Used for both Create and Edit. Also used (with copyFrom) for Copy.
+ * defaultName: the mirror name of a new mirror version (create from the mirror page).
  *
  * The Angular form used a 4-step MatStepper; here we use Bootstrap nav-tabs.
  * Steps: Mirror Info → Mirror Source → Mirror Keys → Advanced Options → Rolling
@@ -60,12 +61,12 @@ function mirrorToForm(m, isCopy = false) {
 
 const TABS = ['Mirror Info', 'Mirror Source', 'Mirror Keys', 'Filtering', 'Rolling'];
 
-export default function MirrorForm({ mirror, copyFrom, onClose }) {
+export default function MirrorForm({ mirror, copyFrom, defaultName = '', onClose }) {
   const isEdit = !!mirror && !copyFrom;
   const isCopy = !!copyFrom;
   const source = mirror || copyFrom;
 
-  const [form, setForm]         = useState(source ? mirrorToForm(source, isCopy) : { ...EMPTY });
+  const [form, setForm]         = useState(source ? mirrorToForm(source, isCopy) : { ...EMPTY, mirrorname: defaultName });
   const [tab, setTab]           = useState(0);
   const [busy, setBusy]         = useState(false);
   const [error, setError]       = useState('');

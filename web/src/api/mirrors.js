@@ -1,8 +1,19 @@
 /** Mirrors API — mirrors MirrorService from the Angular app. */
 import { apiUrl } from '../lib/base';
 
-export async function fetchMirrors({ q = '', q_basemirror = '', page = 1, page_size = 25, basemirror = false } = {}) {
+/** The mirrors (mirror projects), with the number of versions, base mirror versions and versions per state. */
+export async function fetchMirrorProjects({ q = '', page = 1, page_size = 25 } = {}) {
+  const params = new URLSearchParams({ page, page_size });
+  if (q) params.set('q', q);
+  const res = await fetch(apiUrl(`/api2/mirrors?${params}`), { credentials: 'same-origin' });
+  if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.detail || res.status); }
+  return res.json(); // { total_result_count, results: [{ id, name, description, versions, basemirrors, states }] }
+}
+
+/** Mirror versions; mirror: only the versions of this mirror (exact name). */
+export async function fetchMirrors({ q = '', mirror = '', q_basemirror = '', page = 1, page_size = 25, basemirror = false } = {}) {
   const params = new URLSearchParams();
+  if (mirror)       params.set('mirror', mirror);
   if (q)            params.set('q', q);
   if (q_basemirror) params.set('q_basemirror', q_basemirror);
   if (basemirror)   params.set('basemirror', 'true');
