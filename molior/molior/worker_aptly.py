@@ -145,6 +145,14 @@ def mirror_resume_state(tasks, names):
     return None, []
 
 
+def format_size(size):
+    """Returns a byte count as a readable text, e.g. 14.94 GiB."""
+    for unit in ("B", "KiB", "MiB", "GiB"):
+        if size < 1024.0 or unit == "GiB":
+            return "{} B".format(int(size)) if unit == "B" else "{:.2f} {}".format(size, unit)
+        size /= 1024.0
+
+
 def release_file_urls(mirror_url, mirror_dist):
     """
     The URLs of the release files of a mirror, InRelease first (as apt and aptly check them): <url>/dists/<dist>/ for
@@ -473,6 +481,7 @@ async def finalize_mirror(build_id, base_mirror, base_mirror_version,
             session.commit()
             published_sources = None  # set when a published (rolling) mirror is switched to new snapshots
             switch = []
+            totals_logged = False
 
             if mirror_state == "updating":
                 while True:
@@ -486,6 +495,15 @@ async def finalize_mirror(build_id, base_mirror, base_mirror_version,
                                 progress[task_id].update(upd_progress)
                             else:
                                 progress[task_id]["State"] = 3  # mark failed
+
+                    # aptly has the totals of a task once it knows what to download (the detail is empty before)
+                    if not totals_logged and all(progress[task_id]["State"] not in pending
+                                                 or progress[task_id].get("TotalNumberOfPackages", 0) > 0
+                                                 for task_id in task_ids):
+                        totals_logged = True
+                        await build.log("I: downloading {} packages ({})\n".format(
+                            sum(progress[task_id].get("TotalNumberOfPackages", 0) for task_id in task_ids),
+                            format_size(sum(progress[task_id].get("TotalDownloadSize", 0) for task_id in task_ids))))
 
                     # check if at least 1 is queued or running
                     running = False
@@ -660,6 +678,7 @@ async def finalize_mirror(build_id, base_mirror, base_mirror_version,
                 task_id = task_ids[0]  # continued after a restart: the publish task found by startup_mirror
 
             if mirror_state == "publishing":
+                totals_logged = False
                 while True:
                     upd_progress = None
                     try:
@@ -674,6 +693,10 @@ async def finalize_mirror(build_id, base_mirror, base_mirror_version,
                         session.commit()
                         # keep the snapshots: they may be published already (aptly refuses to drop those)
                         return
+
+                    if not totals_logged and upd_progress.get("TotalNumberOfPackages", 0) > 0:
+                        totals_logged = True
+                        await build.log("I: publishing {} packages\n".format(upd_progress["TotalNumberOfPackages"]))
 
                     # States:
                     # 0: init, 1: running, 2: success, 3: failed
