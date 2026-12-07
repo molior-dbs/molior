@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 """
-Test auth proxy for molior (auth_proxy in molior.yml): checks the users of a JSON file, as an LDAP proxy would.
+Test auth proxy for molior (auth_proxy in molior.yml): checks the users of its configuration, as an LDAP proxy would.
 Only for tests, the real auth proxy is outside of this repository.
 
     POST /login {"username": "...", "password": "..."}
@@ -9,14 +9,17 @@ Only for tests, the real auth proxy is outside of this repository.
     GET /health  200 "ok"
 
 Listens on MOLIOR_AUTH_HOST:MOLIOR_AUTH_PORT (default 127.0.0.1:8080).
-Users: MOLIOR_AUTH_USERS (default /etc/molior-auth/users.json):
-    {"<username>": {"password": "...", "firstname": "...", "lastname": "...", "email": "..."}}
+Configuration: MOLIOR_AUTH_CONFIG (default /etc/molior-auth/config.yml, chart molior.authProxy.sidecar.config):
+    users:
+      <username>: {password: ..., firstname: ..., lastname: ..., email: ...}
 """
 import json
 import os
+
+import yaml
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-USERS_FILE = os.environ.get("MOLIOR_AUTH_USERS", "/etc/molior-auth/users.json")
+CONFIG_FILE = os.environ.get("MOLIOR_AUTH_CONFIG", "/etc/molior-auth/config.yml")
 PORT = int(os.environ.get("MOLIOR_AUTH_PORT", "8080"))
 
 
@@ -45,8 +48,8 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, KeyError, TypeError):
             self._reply(400, {"error": "invalid request"})
             return
-        with open(USERS_FILE) as f:
-            user = json.load(f).get(username)
+        with open(CONFIG_FILE) as f:
+            user = ((yaml.safe_load(f) or {}).get("users") or {}).get(username)
         if not user or user.get("password") != password:
             self.log_message("login of '%s' refused", username)
             self._reply(401, {"error": "invalid credentials"})

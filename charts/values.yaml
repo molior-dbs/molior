@@ -41,7 +41,10 @@ molior:
       path: /login
       command: []
       args: []
-      # e.g. the bind password of LDAP: [{name: LDAP_PASSWORD, valueFrom: {secretKeyRef: {name: ..., key: ...}}}]
+      # the configuration of the auth proxy (e.g. the LDAP settings): ConfigMap molior-auth-config, in the sidecar
+      # /etc/molior-auth/config.yml (MOLIOR_AUTH_CONFIG); a change restarts the molior pod. No secrets here.
+      config: {}
+      # e.g. a password: [{name: LDAP_PASSWORD, valueFrom: {secretKeyRef: {name: ..., key: ...}}}]
       env: []
       resources: {}
       # extra volumes of the pod and their mounts in the sidecar (configuration, secrets)

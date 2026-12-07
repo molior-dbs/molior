@@ -1,0 +1,15 @@
+{{- with .Values.molior.authProxy.sidecar }}
+{{- if .image }}
+# the configuration of the auth proxy sidecar (molior.authProxy.sidecar.config), /etc/molior-auth/config.yml in the
+# sidecar (MOLIOR_AUTH_CONFIG); no secrets: those go into a Secret (sidecar env or volumes)
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: molior-auth-config
+  labels:
+    app: molior
+data:
+  config.yml: |
+{{ toYaml .config | indent 4 }}
+{{- end }}
+{{- end }}

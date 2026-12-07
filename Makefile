@@ -187,11 +187,11 @@ deploy-tests:  ## Run the deploy tests (molior-deploy on this host) against a te
 	@$(MAKE) --no-print-directory docker-image-base DOCKERCMD=docker
 	tests/deploy/deploy-tests.sh $(DEPLOY_TEST)
 
-# test auth proxy (tests/auth-proxy): the ConfigMap molior-auth with the script and the test users, for the sidecar of
-# tests/auth-proxy/values.yaml
+# test auth proxy (tests/auth-proxy): the ConfigMap molior-auth-test with the script, for the sidecar of
+# tests/auth-proxy/values.yaml (the test users are in its config)
 auth-proxy-test:  ## Create the ConfigMap of the test auth proxy (current kubectl context, see tests/auth-proxy/README.md)
-	kubectl -n $(NAMESPACE) create configmap molior-auth --from-file=tests/auth-proxy/molior-auth.py \
-		--from-file=tests/auth-proxy/users.json --dry-run=client -o yaml | kubectl -n $(NAMESPACE) apply -f -
+	kubectl -n $(NAMESPACE) create configmap molior-auth-test --from-file=tests/auth-proxy/molior-auth.py \
+		--dry-run=client -o yaml | kubectl -n $(NAMESPACE) apply -f -
 
 ##@ Deploying
 

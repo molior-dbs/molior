@@ -158,7 +158,10 @@ kubectl -n molior create secret generic molior-passwords --from-literal=molior-p
     --from-literal=aptly-password="$(python3 -c 'import secrets; print(secrets.token_urlsafe(16))')" \
     --from-literal=registry-password=unused >/dev/null
 unset ADMIN_PASSWORD
-timeout --foreground 900 helm install -n molior molior charts/ -f tests/system/values.yaml \
+# the test auth proxy (tests/auth-proxy) as the sidecar of the molior pod, in the molior image
+kubectl -n molior create configmap molior-auth-test --from-file=tests/auth-proxy/molior-auth.py >/dev/null
+timeout --foreground 900 helm install -n molior molior charts/ -f tests/system/values.yaml -f tests/auth-proxy/values.yaml \
+    --set molior.authProxy.sidecar.image="$REGISTRY:5000/molior:dev" \
     --set registry.host="$REGISTRY" --set registry.port=5000 --wait --timeout 600s >/dev/null
 
 log "test runner"
