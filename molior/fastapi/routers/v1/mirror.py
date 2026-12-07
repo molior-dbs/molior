@@ -10,7 +10,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 from sqlalchemy.sql import or_
 
-from ...auth import CurrentUser, authenticated, require_admin
+from ...auth import CurrentUser, authenticated, build_maintainer, require_admin
 from ...db import get_db
 from ...responses import PaginationParams
 from ....model.mirror import MirrorVersion, mirror_can_update
@@ -146,7 +146,7 @@ def get_mirrors(
 @router.post("/api/mirror/{id}/update")
 async def update_mirror(
     id: int,
-    _: CurrentUser = Depends(require_admin),
+    current_user: CurrentUser = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     mirror = db.query(ProjectVersion).filter(ProjectVersion.id == id).first()
@@ -158,5 +158,5 @@ async def update_mirror(
             raise HTTPException(status_code=400, detail="Mirror is locked")
         raise HTTPException(status_code=400, detail=f"Mirror cannot be updated in state {mirror.mirror_state}")
 
-    await start_mirror_update(db, mirror)
+    await start_mirror_update(db, mirror, maintainer=build_maintainer(db, current_user))
     return "Successfully started update on mirror"

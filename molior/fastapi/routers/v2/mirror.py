@@ -12,7 +12,7 @@ from pydantic import BaseModel
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from ...auth import CurrentUser, authenticated, require_admin
+from ...auth import CurrentUser, authenticated, build_maintainer, require_admin
 from ...db import get_db
 from ...responses import PaginationParams
 from ....logger import logger
@@ -396,7 +396,7 @@ async def create_mirror(
         buildtype="mirror",
         title=title,
         sourcerepository=None,
-        maintainer=None,
+        maintainer=build_maintainer(db, current_user),
         projectversion_id=mirror.id,
     )
     db.add(build)
@@ -552,7 +552,8 @@ async def update_mirror(
     db.commit()
 
     if needs_update:
-        await start_mirror_update(db, mirror, init_states=("init_error",))
+        await start_mirror_update(db, mirror, init_states=("init_error",),
+                                  maintainer=build_maintainer(db, current_user))
         return "Mirror update started"
 
 
@@ -599,7 +600,7 @@ async def rebuild_buildenv(
         buildtype="mirror",
         title="Rebuild Environments",
         sourcerepository=None,
-        maintainer=None,
+        maintainer=build_maintainer(db, current_user),
         projectversion_id=mirror.id,
     )
     db.add(build)
@@ -672,7 +673,7 @@ async def delete_mirror(
         version=mirror.name, git_ref=None, ci_branch=None, is_ci=False,
         sourcename=f"Delete Mirror {mirror.project.name}/{mirror.name}",
         buildstate="new", buildtype="mirror", title="Delete Mirror",
-        sourcerepository=None, maintainer=None,
+        sourcerepository=None, maintainer=build_maintainer(db, current_user),
     )
     db.add(delete_build)
     db.commit()

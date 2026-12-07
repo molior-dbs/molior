@@ -7,11 +7,12 @@ from ..model.mirror import MIRROR_RETRY_STATES
 from .queues import enqueue_aptly
 
 
-async def start_mirror_update(db, mirror, build=None, init_states=("new", "init_error")):
+async def start_mirror_update(db, mirror, build=None, init_states=("new", "init_error"), maintainer=None):
     """
     Enqueues the init (state in init_states) or the update of a mirror, for the given mirror build.
     Without a build: a ready (rolling) mirror gets a new mirror build, so that each update is in the build list;
     a new or failed mirror continues its latest mirror build.
+    maintainer: the user who started it (a reused build without one gets it, a scheduled update has none).
     Returns the id of the mirror build, None if the worker takes the latest one.
     """
     if not build and mirror.mirror_state in MIRROR_RETRY_STATES:
@@ -40,7 +41,7 @@ async def start_mirror_update(db, mirror, build=None, init_states=("new", "init_
             buildtype="mirror",
             title=title,
             sourcerepository=None,
-            maintainer=None,
+            maintainer=maintainer,
             projectversion_id=mirror.id,
         )
         db.add(build)
@@ -51,6 +52,8 @@ async def start_mirror_update(db, mirror, build=None, init_states=("new", "init_
         # Reusing an existing failed/interrupted build: new log with the title of the build (it keeps its title, e.g.
         # "Copy Mirror"), reset timestamps
         await build.reset_log()
+        if maintainer and not build.maintainer:
+            build.maintainer = maintainer
         build.startstamp = None
         build.endstamp = None
         db.commit()

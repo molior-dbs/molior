@@ -791,7 +791,7 @@ async def create_chroots(mirror, build, mirror_project, mirror_version, session)
             projectversion_id=build.projectversion_id,
             parent_id=build.id,
             sourcerepository=None,
-            maintainer=None,
+            maintainer_id=build.maintainer_id,  # the user who started the mirror build
             architecture=arch_name
         )
 

@@ -7,7 +7,7 @@ Replaces molior/api2/build.py + the build delete in projectversion.py
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
-from ...auth import CurrentUser, authenticated, require_role
+from ...auth import CurrentUser, authenticated, build_maintainer, require_role
 from ...db import get_db
 from ....logger import logger
 from ....model.build import Build, DATETIME_FORMAT
@@ -218,7 +218,7 @@ async def _retry_mirror_build(mirror_build, current_user, db):
 
     # the plan has only new or failed mirrors: they can be retried, also when they are locked (not rolling)
     logger.info("mirror build %d: %s of mirror %d", mirror_build.id, action, mirror.id)
-    await start_mirror_update(db, mirror, mirror_build)
+    await start_mirror_update(db, mirror, mirror_build, maintainer=build_maintainer(db, current_user))
     return "Mirror update started"
 
 
