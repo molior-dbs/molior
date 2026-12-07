@@ -31,8 +31,10 @@ export default function UserListPage() {
   const [page,   setPage]   = useState(1);
 
   const [filterName,  setFilterName]  = useState('');
+  const [filterFullname, setFilterFullname] = useState('');
   const [filterEmail, setFilterEmail] = useState('');
   const qName  = useDebounce(filterName);
+  const qFullname = useDebounce(filterFullname);
   const qEmail = useDebounce(filterEmail);
   const [filterAdmin, setFilterAdmin] = useState(false);
 
@@ -42,7 +44,7 @@ export default function UserListPage() {
   const load = useSerialLoad(async (pg = page) => {
     setError('');
     try {
-      const data = await fetchUsers({ name: qName, email: qEmail, admin: filterAdmin, page: pg, page_size: PAGE_SIZE });
+      const data = await fetchUsers({ name: qName, fullname: qFullname, email: qEmail, admin: filterAdmin, page: pg, page_size: PAGE_SIZE });
       setUsers(data.results ?? []);
       setTotal(data.total_result_count ?? 0);
     } catch (e) { setError(e.message); setTotal(-1); }
@@ -50,14 +52,14 @@ export default function UserListPage() {
 
   useEffect(() => { load(page); }, [page]);
 
-  const prevRef = useRef({ qName, qEmail, filterAdmin });
+  const prevRef = useRef({ qName, qFullname, qEmail, filterAdmin });
   useEffect(() => {
     const p = prevRef.current;
-    if (p.qName !== qName || p.qEmail !== qEmail || p.filterAdmin !== filterAdmin) {
-      prevRef.current = { qName, qEmail, filterAdmin };
+    if (p.qName !== qName || p.qFullname !== qFullname || p.qEmail !== qEmail || p.filterAdmin !== filterAdmin) {
+      prevRef.current = { qName, qFullname, qEmail, filterAdmin };
       if (page === 1) load(1); else setPage(1);
     }
-  }, [qName, qEmail, filterAdmin]);
+  }, [qName, qFullname, qEmail, filterAdmin]);
 
   function closeModal(reload) { setModal(null); if (reload) load(page); }
 
@@ -119,7 +121,16 @@ export default function UserListPage() {
                   style={{ minWidth: 150 }}
                 />
               </th>
-              <th style={{ ...TH, whiteSpace: 'nowrap' }}>Name</th>
+              {/* Name filter (first and last name) */}
+              <th style={{ ...TH, minWidth: 180 }}>
+                <input
+                  className="form-control form-control-sm"
+                  placeholder="Name"
+                  value={filterFullname}
+                  onChange={e => setFilterFullname(e.target.value)}
+                  style={{ minWidth: 150 }}
+                />
+              </th>
               {/* Email filter */}
               <th style={{ ...TH, minWidth: 220 }}>
                 <input

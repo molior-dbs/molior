@@ -6,6 +6,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from ...auth import CurrentUser, authenticated, require_admin, delete_sessions
@@ -16,6 +17,7 @@ from ....auth.auth import Auth
 from ....model.project import Project
 from ....model.user import User
 from ....model.userrole import UserRole
+from ....tools import escape_for_like
 
 router = APIRouter(tags=["users"])
 
@@ -24,6 +26,7 @@ router = APIRouter(tags=["users"])
 def get_users(
     name: Optional[str] = Query(default=""),
     email: Optional[str] = Query(default=""),
+    fullname: Optional[str] = Query(default="", description="Part of the first and last name"),
     admin: Optional[str] = Query(default="false"),
     pagination: PaginationParams = Depends(),
     _: CurrentUser = Depends(authenticated),
@@ -36,6 +39,10 @@ def get_users(
         query = query.filter(User.username.ilike(f"%{name}%"))
     if email:
         query = query.filter(User.email.ilike(f"%{email}%"))
+    if fullname:
+        # "<firstname> <lastname>", so that a part of both matches too (e.g. "ann sm")
+        full = func.concat(func.coalesce(User.firstname, ""), " ", func.coalesce(User.lastname, ""))
+        query = query.filter(full.ilike(f"%{escape_for_like(fullname.strip())}%", escape="\\"))
     query = query.order_by(User.username)
     total = query.count()
     users = pagination.apply(query).all()
