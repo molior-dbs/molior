@@ -10,6 +10,7 @@
 - the weekly cleanup is disabled after the upgrade; an admin enables it on the Admin page
 - the weekly cleanup has a dry run (on by default): it only logs in the cleanup build what it would delete
 - the build environments of 1.4 are not ready after the upgrade; an admin rebuilds them per base mirror (Rebuild Build Environments), the builds of a base mirror wait until then
+- auth proxy: users without a password in molior log in through an HTTP auth proxy (e.g. LDAP outside of molior, `auth_proxy` in molior.yml; chart: a sidecar in the molior pod `molior.authProxy.sidecar`, or an external URL `molior.authProxy.url`); molior keeps their name and email, not their password; the 1.4 LDAP plugin is not supported anymore
 - support configureable git tag version prefixes (v1.0.0, release/1.0.0)
 - use upstream aptly version
 - build for bookworm

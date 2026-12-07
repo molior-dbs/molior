@@ -41,7 +41,8 @@ def get_users(
     users = pagination.apply(query).all()
     return {
         "total_result_count": total,
-        "results": [{"id": u.id, "username": u.username, "email": u.email, "is_admin": u.is_admin} for u in users],
+        "results": [{"id": u.id, "username": u.username, "email": u.email, "is_admin": u.is_admin,
+                     "firstname": u.firstname, "lastname": u.lastname, "is_external": u.is_external} for u in users],
     }
 
 

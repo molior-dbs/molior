@@ -24,6 +24,40 @@ spec:
 {{- end }}
 
       initContainers:
+{{- with .Values.molior.authProxy.sidecar }}
+{{- if .image }}
+
+        # auth proxy (auth_proxy in molior.yml): a native sidecar, starts before and stops after the containers
+        - name: molior-auth
+          image: {{ .image }}
+          imagePullPolicy: {{ .imagePullPolicy }}
+          restartPolicy: Always
+{{- with .command }}
+          command: {{ toJson . }}
+{{- end }}
+{{- with .args }}
+          args: {{ toJson . }}
+{{- end }}
+          env:
+            - name: MOLIOR_AUTH_PORT
+              value: {{ .port | quote }}
+{{- with .env }}
+{{ toYaml . | indent 12 }}
+{{- end }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+{{- with .resources }}
+          resources:
+{{ toYaml . | indent 12 }}
+{{- end }}
+{{- with .volumeMounts }}
+          volumeMounts:
+{{ toYaml . | indent 12 }}
+{{- end }}
+{{- end }}
+{{- end }}
 
         - name: init-postgres
           image: {{ .Values.registry.host }}{{ with .Values.registry.port }}:{{ . }}{{ end }}/molior-postgres:{{ .Values.molior.version }}
@@ -182,4 +216,9 @@ spec:
           emptyDir:
             medium: Memory
             sizeLimit: 1Gi
+{{- if .Values.molior.authProxy.sidecar.image }}
+{{- with .Values.molior.authProxy.sidecar.volumes }}
+{{ toYaml . | indent 8 }}
+{{- end }}
+{{- end }}
 

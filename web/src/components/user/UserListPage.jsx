@@ -119,6 +119,7 @@ export default function UserListPage() {
                   style={{ minWidth: 150 }}
                 />
               </th>
+              <th style={{ ...TH, whiteSpace: 'nowrap' }}>Name</th>
               {/* Email filter */}
               <th style={{ ...TH, minWidth: 220 }}>
                 <input
@@ -143,6 +144,7 @@ export default function UserListPage() {
                   <span>Administrator</span>
                 </div>
               </th>
+              <th style={{ ...TH, width: 44 }} title="Logs in through the auth proxy">Ext</th>
               {/* Create button */}
               <th style={{ ...TH, textAlign: 'right' }}>
                 <button
@@ -158,13 +160,13 @@ export default function UserListPage() {
           </thead>
           <tbody>
             {total === null && (
-              <tr><td colSpan={4} className="text-center py-3 text-muted">Loading…</td></tr>
+              <tr><td colSpan={6} className="text-center py-3 text-muted">Loading…</td></tr>
             )}
             {total === -1 && (
-              <tr><td colSpan={4} className="text-center py-3 text-danger">Unable to load data ({error})</td></tr>
+              <tr><td colSpan={6} className="text-center py-3 text-danger">Unable to load data ({error})</td></tr>
             )}
             {total === 0 && (
-              <tr><td colSpan={4} className="text-center py-3 text-muted">No entries found</td></tr>
+              <tr><td colSpan={6} className="text-center py-3 text-muted">No entries found</td></tr>
             )}
 
             {users.map(u => (
@@ -172,9 +174,13 @@ export default function UserListPage() {
                   onClick={e => { if (!e.target.closest('.dropdown')) navigate(`/users/${u.username}`); }}
                   onContextMenu={e => { e.preventDefault(); setCtxMenu({ x: e.clientX, y: e.clientY, u }); }}>
                 <td><strong>{u.username}</strong></td>
+                <td>{[u.firstname, u.lastname].filter(Boolean).join(' ')}</td>
                 <td>{u.email}</td>
                 <td className="text-center">
                   {u.is_admin && <i className="bi bi-check-lg text-success" />}
+                </td>
+                <td className="text-center">
+                  {u.is_external && <i className="bi bi-check-lg" title="Logs in through the auth proxy" />}
                 </td>
                 <td className="text-end">
                   <div className="dropdown">

@@ -187,6 +187,12 @@ deploy-tests:  ## Run the deploy tests (molior-deploy on this host) against a te
 	@$(MAKE) --no-print-directory docker-image-base DOCKERCMD=docker
 	tests/deploy/deploy-tests.sh $(DEPLOY_TEST)
 
+# test auth proxy (tests/auth-proxy): the ConfigMap molior-auth with the script and the test users, for the sidecar of
+# tests/auth-proxy/values.yaml
+auth-proxy-test:  ## Create the ConfigMap of the test auth proxy (current kubectl context, see tests/auth-proxy/README.md)
+	kubectl -n $(NAMESPACE) create configmap molior-auth --from-file=tests/auth-proxy/molior-auth.py \
+		--from-file=tests/auth-proxy/users.json --dry-run=client -o yaml | kubectl -n $(NAMESPACE) apply -f -
+
 ##@ Deploying
 
 # CI: make set-version MOLIOR_VERSION=<version> (top entry of debian/changelog)
@@ -353,4 +359,4 @@ release-molior:
 	kubectl -n $(NAMESPACE) exec deploy/molior -c molior-server -- rm -f /var/lib/molior/molior-hold
 
 # Update with: echo .PHONY: `grep ^[a-z-]*: Makefile | cut -d: -f1` >> Makefile
-.PHONY: help install-deps create-cluster docker-image-base docker-images docker-images-nocache deploy deploy-molior install upgrade reload redeploy uninstall delete-cluster docker-image-ci lint unit-tests system-tests deploy-tests set-version tag-images docker-images-prod push chart rsync install-nginx install-registry passwd-registry uninstall-registry install-docker install-containerd-trust configure-cluster install-local-path-provisioner list watch logs shell-molior shell-aptly psql restart restart-molior restart-aptly set-passwords hold-molior import-db release-molior
+.PHONY: help install-deps create-cluster docker-image-base docker-images docker-images-nocache deploy deploy-molior install upgrade reload redeploy uninstall delete-cluster docker-image-ci lint unit-tests system-tests deploy-tests set-version tag-images docker-images-prod push chart rsync install-nginx install-registry passwd-registry uninstall-registry install-docker install-containerd-trust configure-cluster install-local-path-provisioner list watch logs shell-molior shell-aptly psql restart restart-molior restart-aptly set-passwords hold-molior import-db release-molior auth-proxy-test

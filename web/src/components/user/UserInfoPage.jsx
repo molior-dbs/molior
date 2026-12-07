@@ -70,6 +70,12 @@ export default function UserInfoPage() {
         <table style={{ borderCollapse: 'collapse' }}>
           <tbody>
             <tr>
+              <td className="pe-4 py-1"><strong>Name</strong></td>
+              <td className="py-1">
+                {[user?.firstname, user?.lastname].filter(Boolean).join(' ') || <span className="text-muted">—</span>}
+              </td>
+            </tr>
+            <tr>
               <td className="pe-4 py-1"><strong>Email</strong></td>
               <td className="py-1">{user?.email ?? <span className="text-muted">—</span>}</td>
             </tr>
@@ -78,6 +84,14 @@ export default function UserInfoPage() {
               <td className="py-1">
                 {user?.is_admin
                   ? <i className="bi bi-check-lg text-success" />
+                  : <i className="bi bi-dash text-muted" />}
+              </td>
+            </tr>
+            <tr>
+              <td className="pe-4 py-1"><strong>External</strong></td>
+              <td className="py-1" title="Logs in through the auth proxy">
+                {user?.is_external
+                  ? <i className="bi bi-check-lg" />
                   : <i className="bi bi-dash text-muted" />}
               </td>
             </tr>

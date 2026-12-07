@@ -1,0 +1,12 @@
+#!/bin/sh
+
+# Users of the auth proxy (auth_proxy in molior.yml, e.g. LDAP outside of molior): molior keeps their name and email
+# from the proxy, not their password. is_external: the user logs in through the auth proxy.
+
+psql -v ON_ERROR_STOP=1 molior <<EOSQL
+
+ALTER TABLE molioruser ADD COLUMN firstname character varying;
+ALTER TABLE molioruser ADD COLUMN lastname character varying;
+ALTER TABLE molioruser ADD COLUMN is_external boolean NOT NULL DEFAULT false;
+
+EOSQL

@@ -1,0 +1,3 @@
+{
+  "proxyuser": {"password": "proxy-test-password", "firstname": "Proxy", "lastname": "User", "email": "proxyuser@example.com"}
+}

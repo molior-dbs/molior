@@ -3,6 +3,8 @@
  *
  * Props:
  *   user      object|null   if set → edit mode
+ *
+ * An external user (is_external) logs in through the auth proxy: no password in molior.
  *   onClose   fn(reload)
  */
 import React, { useState } from 'react';
@@ -11,6 +13,7 @@ import { rules, fieldClass, fieldError } from '../../lib/validate';
 
 export default function UserForm({ user, onClose }) {
   const isEdit = !!user;
+  const isExternal = !!user?.is_external;
 
   const [username, setUsername] = useState(user?.username ?? '');
   const [email,    setEmail]    = useState(user?.email    ?? '');
@@ -92,8 +95,8 @@ export default function UserForm({ user, onClose }) {
               <label className="form-check-label fw-semibold" htmlFor="isAdmin">Administrator</label>
             </div>
 
-            {/* Password */}
-            <div className="mb-3">
+            {/* Password (not for external users) */}
+            {!isExternal && <div className="mb-3">
               <label className="form-label fw-semibold">
                 {isEdit ? 'Change Password (or leave empty)' : 'Set Password'}
               </label>
@@ -103,7 +106,7 @@ export default function UserForm({ user, onClose }) {
                      onChange={e => setPassword(e.target.value)}
                      onBlur={() => touch('password')} />
               {touched.password && errors.password && <div className="invalid-feedback">{errors.password}</div>}
-            </div>
+            </div>}
           </div>
 
           <div className="modal-footer">
