@@ -24,8 +24,8 @@ export async function fetchCleanup() {
 }
 
 // runs the cleanup job now (a cleanup build in the build list), also when the weekly job is not active
-export async function runCleanup(dryrun) {
-  return request('POST', apiUrl('/api2/cleanup/run'), { dryrun });
+export async function runCleanup(dryrun, aptlyCleanup) {
+  return request('POST', apiUrl('/api2/cleanup/run'), { dryrun, aptly_cleanup: aptlyCleanup });
 }
 
 export async function saveCleanup({ cleanupActive, cleanupWeekdays, cleanupTime, cleanupDryrun, cleanupMax }) {

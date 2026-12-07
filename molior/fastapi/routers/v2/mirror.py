@@ -23,11 +23,22 @@ from ....model.project import Project
 from ....model.projectversion import ProjectVersion
 from ....molior.configuration import Configuration
 from ....molior.mirror_update import start_mirror_update
+from ....molior.mirror_watchdog import UPDATE_INTERVALS, UPDATE_INTERVAL_DEFAULT
 from ....molior.queues import enqueue_aptly
 from ....molior.worker_aptly import create_chroots
 from ....tools import array2db, db2array, escape_for_like
 
 router = APIRouter(prefix="/api2", tags=["mirrors"])
+
+
+def _update_interval(value) -> int:
+    """The update interval of a mirror that is updated automatically (minutes), one of UPDATE_INTERVALS."""
+    if value is None:
+        return UPDATE_INTERVAL_DEFAULT
+    if value not in UPDATE_INTERVALS:
+        raise HTTPException(status_code=400, detail="Invalid update interval {}, valid: {}".format(
+            value, ", ".join(str(i) for i in UPDATE_INTERVALS)))
+    return value
 
 
 def _flat_distribution(dist: str) -> str:
@@ -50,6 +61,47 @@ def _lookup_mirror(name: str, version: str, db: Session):
         )
         .first()
     )
+
+
+@router.get("/mirrors")
+def list_mirrors(
+    q: Optional[str] = Query(default=""),
+    pagination: PaginationParams = Depends(),
+    current_user: CurrentUser = Depends(authenticated),
+    db: Session = Depends(get_db),
+):
+    """The mirrors (mirror projects with versions), with the number of versions, base mirror versions and versions
+    per state. The versions of a mirror: GET /api/mirrors?mirror=<name>."""
+    versions = db.query(ProjectVersion.id).filter(
+        ProjectVersion.project_id == Project.id, ProjectVersion.is_deleted.is_(False))
+    query = db.query(Project).filter(Project.is_mirror.is_(True), versions.exists())
+    if q:
+        query = query.filter(Project.name.ilike("%{}%".format(escape_for_like(q))))
+    query = query.order_by(func.lower(Project.name))
+    total = query.count()
+    mirrors = pagination.apply(query).all()
+
+    stats = {m.id: {"versions": 0, "basemirrors": 0, "states": {}} for m in mirrors}
+    rows = (
+        db.query(ProjectVersion.project_id, ProjectVersion.mirror_state, MirrorVersion.is_basemirror)
+        .outerjoin(MirrorVersion, MirrorVersion.projectversion_id == ProjectVersion.id)
+        .filter(ProjectVersion.project_id.in_(list(stats)), ProjectVersion.is_deleted.is_(False))
+        .all()
+    )
+    for project_id, state, is_basemirror in rows:
+        s = stats[project_id]
+        s["versions"] += 1
+        if is_basemirror:
+            s["basemirrors"] += 1
+        state = state or "new"
+        s["states"][state] = s["states"].get(state, 0) + 1
+
+    return {
+        "total_result_count": total,
+        "results": [
+            {"id": m.id, "name": m.name, "description": m.description, **stats[m.id]} for m in mirrors
+        ],
+    }
 
 
 @router.get("/mirror/{name}/{version}")
@@ -113,6 +165,7 @@ def get_mirror(name: str, version: str, current_user: CurrentUser = Depends(auth
         "mirrorfilter": mirror.mirror_filter,
         "mirrorfilterwithdeps": bool(mirror.mirror_filter_with_deps),
         "autoupdate": bool(mirrorversion and mirrorversion.autoupdate),
+        "update_interval": mirrorversion.update_interval if mirrorversion else UPDATE_INTERVAL_DEFAULT,
         "last_update": mirrorversion.last_update.isoformat() if mirrorversion and mirrorversion.last_update else None,
         "locked_dependents": locked_dependents,
     }
@@ -194,6 +247,7 @@ class CreateMirrorBody(BaseModel):
     mirrorfilterwithdeps: Optional[bool] = False
     rolling: Optional[bool] = False
     autoupdate: Optional[bool] = False
+    update_interval: Optional[int] = UPDATE_INTERVAL_DEFAULT  # minutes, see UPDATE_INTERVALS
 
 
 @router.post("/mirror")
@@ -205,6 +259,7 @@ async def create_mirror(
     mirrorname = body.mirrorname.strip()
     mirrorversion = body.mirrorversion.strip()
     mirrortype = body.mirrortype.strip()
+    update_interval = _update_interval(body.update_interval)
     basemirror = body.basemirror.strip()
     external_repo = body.external
     mirrorurl = body.mirrorurl.strip()
@@ -300,7 +355,7 @@ async def create_mirror(
     )
     db.add(mirror)
     db.add(MirrorVersion(mirror=mirror_entry, projectversion=mirror, is_basemirror=is_basemirror,
-                         autoupdate=bool(body.rolling) and bool(body.autoupdate)))
+                         autoupdate=bool(body.rolling) and bool(body.autoupdate), update_interval=update_interval))
     db.commit()
 
     mirrorkey = MirrorKey(
@@ -350,6 +405,7 @@ class EditMirrorBody(BaseModel):
     mirrorfilterwithdeps: Optional[bool] = False
     rolling: Optional[bool] = False
     autoupdate: Optional[bool] = False
+    update_interval: Optional[int] = UPDATE_INTERVAL_DEFAULT  # minutes, see UPDATE_INTERVALS
 
 
 def _get_dependents(db, mirror):
@@ -410,6 +466,7 @@ async def update_mirror(
         elif mirror.mirror_state != "ready":
             raise HTTPException(status_code=400, detail=f"Mirror cannot be edited in state {mirror.mirror_state}")
 
+    update_interval = _update_interval(body.update_interval)
     basemirror = body.basemirror.strip()
     mirrorurl = body.mirrorurl.strip()
     mirrordist = body.mirrordist.strip()
@@ -443,7 +500,9 @@ async def update_mirror(
     mirror.mirror_filter = mirrorfilter
     mirror.mirror_filter_with_deps = bool(body.mirrorfilterwithdeps) and bool(mirrorfilter)
     mirror.is_locked = not body.rolling
-    get_mirrorversion(db, mirror).autoupdate = bool(body.rolling) and bool(body.autoupdate)
+    mirrorversion = get_mirrorversion(db, mirror)
+    mirrorversion.autoupdate = bool(body.rolling) and bool(body.autoupdate)
+    mirrorversion.update_interval = update_interval
 
     # Unlock dependent project versions when unlocking a previously locked mirror
     if body.rolling and mirror.is_locked is False:

@@ -2,7 +2,7 @@
  * MirrorDetailPage — port of MirrorInfoComponent + mirror-info.html
  *                    and MirrorAPTSourcesComponent + mirror-aptsources.html.
  *
- * Route: /mirror/:name/:version/*
+ * Route: /mirror/:name/:version/* (the versions of the mirror: MirrorPage, /mirror/:name)
  * Tabs:  Info (mirror details + dependents table) | APT Sources
  */
 import React, { useState, useEffect, useRef } from 'react';
@@ -41,7 +41,7 @@ function MirrorHeader({ mirror, name, version, onAction, isAdmin }) {
       <div className="d-flex align-items-center mb-1 gap-2">
         <h1 className="mb-0 d-flex align-items-center gap-2 flex-wrap" style={{ fontSize: 24, fontWeight: 500 }}>
           <i className="bi bi-folder-symlink" />
-          <NavLink to="/mirrors" style={{ color: 'inherit', textDecoration: 'none' }}>
+          <NavLink to={`/mirror/${mirror.name}`} style={{ color: 'inherit', textDecoration: 'none' }}>
             {mirror.name}
           </NavLink>
           <span className="text-muted fw-normal">/</span>
@@ -360,7 +360,6 @@ export default function MirrorDetailPage() {
   const [mirror,    setMirror]    = useState(null);
   const [loadError, setLoadError] = useState('');
   const [modal,     setModal]     = useState(null);
-  const [actionError, setActionError] = useState('');
 
   const base = `/mirror/${name}/${version}`;
 
@@ -381,14 +380,6 @@ export default function MirrorDetailPage() {
   }
 
   function onAction(type) {
-    if (type === 'update') {
-      if (!mirror) return;
-      setActionError('');
-      updateMirror(mirror.id)
-        .then(reload)
-        .catch(e => setActionError(`Update failed: ${e.message}`));
-      return;
-    }
     setModal({ type });
   }
 
@@ -402,9 +393,17 @@ export default function MirrorDetailPage() {
       {modal?.type === 'copy' && mirror && (
         <MirrorForm copyFrom={mirror} onClose={didChange => {
           setModal(null);
-          // after copy navigate to mirror list so user can find the new mirror
-          if (didChange) navigate('/mirrors');
+          // after copy navigate to the versions of the mirror so user can find the new version
+          if (didChange) navigate(`/mirror/${mirror.name}`);
         }} />
+      )}
+      {modal?.type === 'update' && mirror && (
+        <ConfirmModal
+          title="Update Mirror"
+          body={`${mirror.name}/${mirror.version} will be updated from its source, in a new build. This can take a long time.`}
+          onConfirm={() => updateMirror(mirror.id)}
+          onClose={closeModal}
+        />
       )}
       {modal?.type === 'rebuildbuildenv' && mirror && (
         <ConfirmModal
@@ -421,7 +420,7 @@ export default function MirrorDetailPage() {
           onConfirm={() => deleteMirror(mirror.name, mirror.version)}
           onClose={didChange => {
             setModal(null);
-            if (didChange) navigate('/mirrors');
+            if (didChange) navigate(`/mirror/${mirror.name}`);
           }}
         />
       )}
@@ -429,9 +428,6 @@ export default function MirrorDetailPage() {
       {/* ── Header ── */}
       {loadError && (
         <div className="alert alert-danger py-2">Failed to load mirror: {loadError}</div>
-      )}
-      {actionError && (
-        <div className="alert alert-danger py-2">{actionError}</div>
       )}
       <MirrorHeader mirror={mirror} name={name} version={version} onAction={onAction} isAdmin={!!currentUser?.is_admin} />
 

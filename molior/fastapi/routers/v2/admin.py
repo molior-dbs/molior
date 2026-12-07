@@ -16,6 +16,7 @@ from ...db import get_db
 from ....model.metadata import MetaData
 from ....model.project import Project
 from ....model.projectversion import ProjectVersion
+from ....molior.cleanup_job import schedule_cleanup
 from ....molior.queues import enqueue_aptly
 from ....molior.worker_aptly import CLEANUP_MAX_DEFAULT
 
@@ -61,7 +62,7 @@ def get_cleanup(current_user: CurrentUser = Depends(require_admin), db: Session 
 
 
 @router.put("/cleanup")
-def set_cleanup(
+async def set_cleanup(
     body: CleanupBody,
     current_user: CurrentUser = Depends(require_admin),
     db: Session = Depends(get_db),
@@ -76,11 +77,14 @@ def set_cleanup(
             raise HTTPException(status_code=400, detail="Max versions per run must be at least 1")
         _upsert(db, "cleanup_max", str(body.cleanup_max))
     db.commit()
+    # the weekly job uses the new active flag, weekdays and time without a restart
+    schedule_cleanup()
     return "Cleanup job is being configured"
 
 
 class CleanupRunBody(BaseModel):
     dryrun: bool = True
+    aptly_cleanup: bool = True   # run aptly db cleanup at the end (only manual runs can skip it)
 
 
 @router.post("/cleanup/run")
@@ -99,7 +103,8 @@ async def run_cleanup(
         if busy:
             raise HTTPException(status_code=400, detail=f"Mirror {busy.project.name}/{busy.name} is "
                                 f"{busy.mirror_state}, the cleanup cannot run now (a dry run can)")
-    await enqueue_aptly({"cleanup": {"dryrun": body.dryrun, "user": current_user.username}})
+    await enqueue_aptly({"cleanup": {"dryrun": body.dryrun, "aptly_cleanup": body.aptly_cleanup,
+                                     "user": current_user.username}})
     return "Cleanup started"
 
 

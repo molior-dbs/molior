@@ -87,7 +87,7 @@ def test_forged_cookie_does_not_log_in(public):
 
 
 def test_lists_answer(admin):
-    for path in ["/api/projects", "/api/mirrors", "/api/builds", "/api/repositories", "/api/users",
+    for path in ["/api/projects", "/api/mirrors", "/api2/mirrors", "/api/builds", "/api/repositories", "/api/users",
                  "/api/projectversions", "/api/buildstates", "/api2/tokens"]:
         r = admin.get(path)
         assert r.status_code == 200, f"{path}: {r.status_code} {r.text[:200]}"

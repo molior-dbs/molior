@@ -1,6 +1,7 @@
 /**
  * MirrorForm — port of MirrorDialogComponent / mirror-form.html.
  * Used for both Create and Edit. Also used (with copyFrom) for Copy.
+ * defaultName: the mirror name of a new mirror version (create from the mirror page).
  *
  * The Angular form used a 4-step MatStepper; here we use Bootstrap nav-tabs.
  * Steps: Mirror Info → Mirror Source → Mirror Keys → Advanced Options → Rolling
@@ -23,8 +24,15 @@ const EMPTY = {
   // step 3
   mirrorfilter: '', mirrorfilterwithdeps: false,
   // step 4
-  rolling: false, autoupdate: false,
+  rolling: false, autoupdate: false, update_interval: 1440,
 };
+
+// minutes; daily is checked at 03:00 (server time)
+const UPDATE_INTERVALS = [
+  { value: 30,   label: 'every 30 minutes' },
+  { value: 60,   label: 'every hour' },
+  { value: 1440, label: 'daily (03:00)' },
+];
 
 function mirrorToForm(m, isCopy = false) {
   let keytype = '1';
@@ -47,17 +55,18 @@ function mirrorToForm(m, isCopy = false) {
     mirrorfilterwithdeps: !!m.mirrorfilterwithdeps,
     rolling: !m.is_locked,
     autoupdate: !!m.autoupdate,
+    update_interval: m.update_interval || 1440,
   };
 }
 
 const TABS = ['Mirror Info', 'Mirror Source', 'Mirror Keys', 'Filtering', 'Rolling'];
 
-export default function MirrorForm({ mirror, copyFrom, onClose }) {
+export default function MirrorForm({ mirror, copyFrom, defaultName = '', onClose }) {
   const isEdit = !!mirror && !copyFrom;
   const isCopy = !!copyFrom;
   const source = mirror || copyFrom;
 
-  const [form, setForm]         = useState(source ? mirrorToForm(source, isCopy) : { ...EMPTY });
+  const [form, setForm]         = useState(source ? mirrorToForm(source, isCopy) : { ...EMPTY, mirrorname: defaultName });
   const [tab, setTab]           = useState(0);
   const [busy, setBusy]         = useState(false);
   const [error, setError]       = useState('');
@@ -119,6 +128,7 @@ export default function MirrorForm({ mirror, copyFrom, onClose }) {
       mirrorfilterwithdeps: form.mirrorfilter.trim() !== '' && form.mirrorfilterwithdeps,
       rolling: form.rolling,
       autoupdate: form.rolling && form.autoupdate,
+      update_interval: Number(form.update_interval),
     };
   }
 
@@ -402,6 +412,17 @@ export default function MirrorForm({ mirror, copyFrom, onClose }) {
                     onChange={e => set('autoupdate', e.target.checked)} />
                   <label className="form-check-label" htmlFor="autoupdate">Update automatically</label>
                 </div>
+                <div className="ms-4 mt-2" style={{ maxWidth: 260 }}>
+                  <select className="form-select form-select-sm" id="update_interval" aria-label="Update interval"
+                    value={form.update_interval} disabled={!form.rolling || !form.autoupdate}
+                    onChange={e => set('update_interval', Number(e.target.value))}>
+                    {UPDATE_INTERVALS.map(i => <option key={i.value} value={i.value}>{i.label}</option>)}
+                  </select>
+                </div>
+                <small className="text-muted d-block ms-4 mt-1">
+                  Checks the InRelease (or Release) file of the source at this interval and starts a mirror update
+                  when it has changed. Only a ready mirror is updated.
+                </small>
               </div>
             )}
           </div>

@@ -11,6 +11,7 @@ import LoginPage from './components/login/LoginPage';
 import BuildListPage from './components/build/BuildListPage';
 import MirrorListPage from './components/mirror/MirrorListPage';
 import MirrorDetailPage from './components/mirror/MirrorDetailPage';
+import MirrorPage from './components/mirror/MirrorPage';
 import AboutPage from './components/about/AboutPage';
 import UserListPage from './components/user/UserListPage';
 import UserInfoPage from './components/user/UserInfoPage';
@@ -45,6 +46,7 @@ export default function App() {
             <Route path="/project/:name/:version/*"  element={<ProjectVersionDetailPage />} />
             <Route path="/project/:name/*"           element={<ProjectDetailPage />} />
             <Route path="/mirrors"                   element={<MirrorListPage />} />
+            <Route path="/mirror/:name"              element={<MirrorPage />} />
             <Route path="/mirror/:name/:version/*"   element={<MirrorDetailPage />} />
             <Route path="/repos"                     element={<RepoListPage />} />
             <Route path="/repo/:id/*"                element={<RepoDetailPage />} />

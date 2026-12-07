@@ -1,6 +1,7 @@
 import asyncio
 import aiohttp
 import operator
+import re
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -29,7 +30,7 @@ from ..model.mirror import Mirror, MirrorVersion, get_mirrorversion
 from ..model.mirrorkey import MirrorKey
 from ..model.buildtask import BuildTask
 from ..model.sourepprover import SouRepProVer
-from ..model.metadata import MetaData
+from ..model.metadata import MetaData, maintenance_active
 
 
 # startup_mirror: aptly may start after molior
@@ -144,32 +145,52 @@ def mirror_resume_state(tasks, names):
     return None, []
 
 
-async def fetch_mirror_release_date(mirror_url, mirror_dist):
-    """Fetch the Date header from the mirror's Release file."""
-    import re
-    url = "{}/dists/{}/Release".format(mirror_url.rstrip("/"), mirror_dist)
+def release_file_urls(mirror_url, mirror_dist):
+    """
+    The URLs of the release files of a mirror, InRelease first (as apt and aptly check them): <url>/dists/<dist>/ for
+    a distribution, <url>/<dist>/ for a flat repository (distribution './' or './sub/').
+    """
+    base = mirror_url.rstrip("/")
+    if mirror_dist.startswith("."):
+        path = mirror_dist[1:].strip("/")
+        base = "{}/{}".format(base, path) if path else base
+    else:
+        base = "{}/dists/{}".format(base, mirror_dist.strip("/"))
+    return [base + "/InRelease", base + "/Release"]
+
+
+def parse_release_date(text):
+    """The Date field of a Release or InRelease file, None if missing or not readable."""
+    m = re.search(r'^Date:\s*(.+)$', text, re.MULTILINE)
+    if not m:
+        return None
+    date_str = m.group(1).strip()
+    for fmt in ("%a, %d %b %Y %H:%M:%S %z", "%a, %d %b %Y %H:%M:%S GMT"):
+        try:
+            return datetime.strptime(date_str, fmt).replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+    # 'UTC' is not taken by %z
     try:
-        async with aiohttp.ClientSession() as session:
-            async with session.get(url, timeout=aiohttp.ClientTimeout(total=30)) as r:
-                if r.status == 200:
-                    text = await r.text()
-                    m = re.search(r'^Date:\s*(.+)$', text, re.MULTILINE)
-                    if m:
-                        date_str = m.group(1).strip()
-                        # Parse common aptly Date formats
-                        for fmt in ("%a, %d %b %Y %H:%M:%S %z", "%a, %d %b %Y %H:%M:%S GMT"):
-                            try:
-                                return datetime.strptime(date_str, fmt).replace(tzinfo=timezone.utc)
-                            except ValueError:
-                                continue
-                        # Fallback: replace 'UTC' with '+0000' for %z parsing
-                        alt = date_str.replace(" UTC", " +0000")
-                        try:
-                            return datetime.strptime(alt, "%a, %d %b %Y %H:%M:%S %z").replace(tzinfo=timezone.utc)
-                        except ValueError:
-                            pass
-    except Exception as exc:
-        logger.warning("could not fetch Release date from %s: %s", url, exc)
+        return datetime.strptime(date_str.replace(" UTC", " +0000"), "%a, %d %b %Y %H:%M:%S %z").replace(
+            tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+async def fetch_mirror_release_date(mirror_url, mirror_dist):
+    """The Date of the mirror's InRelease file, or of its Release file; None if neither can be read."""
+    async with aiohttp.ClientSession() as session:
+        for url in release_file_urls(mirror_url, mirror_dist):
+            try:
+                async with session.get(url, timeout=aiohttp.ClientTimeout(total=30)) as r:
+                    if r.status != 200:
+                        continue
+                    date = parse_release_date(await r.text())
+                    if date:
+                        return date
+            except Exception as exc:
+                logger.warning("could not fetch the release date from %s: %s", url, exc)
     return None
 
 
@@ -910,7 +931,7 @@ def cleanup_plan(session, now, cleanup_max):
         by_pv.setdefault(pv.id, (pv, []))[1].append((sourcename, version, vdebs))
     for pv_id, (pv, entries) in sorted(by_pv.items(), key=lambda item: (item[1][0].project.name, item[1][0].name)):
         lines.append("%s/%s: %d version(s)\n" % (pv.project.name, pv.name, len(entries)))
-        pkgs = packages.get(pv_id, [])
+        pkgs = set(packages.get(pv_id, []))
         for sourcename, version, vdebs in sorted(entries, key=lambda entry: (entry[0], entry[1])):
             ids = []
             for deb in vdebs:
@@ -919,10 +940,18 @@ def cleanup_plan(session, now, cleanup_max):
                     if parent and parent.id in delete and parent.id not in shown and parent.id not in ids:
                         ids.append(parent.id)
             shown.update(ids)
-            source = sorted({name for name, pkg_version, suffix in pkgs if pkg_version == version and suffix == "source"})
-            binaries = sorted({name for name, pkg_version, suffix in pkgs if pkg_version == version and suffix != "source"})
+            # only the packages of the builds of this line: sources with the same version in the projectversion
+            # must not show each other's packages
+            source, binaries = set(), set()
+            for deb in vdebs:
+                for f in deb.debianpackages:
+                    (source if f.suffix == "source" else binaries).add(f.name)
+                if deb.parent:
+                    # the source package stays published while other deb builds of the source build are left
+                    source.update(f.name for f in deb.parent.debianpackages
+                                  if (f.name, deb.parent.version, "source") in pkgs)
             lines.append("  %s %s: source %s, binary %s, %s %s\n" % (
-                sourcename, version, ", ".join(source) or "-", ", ".join(binaries) or "-",
+                sourcename, version, ", ".join(sorted(source)) or "-", ", ".join(sorted(binaries)) or "-",
                 "build" if len(ids) == 1 else "builds", ", ".join("#%d" % build_id for build_id in sorted(ids))))
     return {"build_ids": build_ids, "packages": packages, "lines": lines,
             "deb_pvs": {deb.id: deb.projectversion_id for deb in debs}}
@@ -1733,12 +1762,15 @@ class AptlyWorker:
 
     async def _cleanup(self, args):
         # args: [] for the weekly job (settings cleanup_active, cleanup_dryrun), {"dryrun": bool, "user": str} for a
-        # run started on the admin page ("Cleanup Now", also when the weekly job is not active)
+        # run started on the admin page ("Cleanup Now", also when the weekly job is not active or in maintenance mode)
         manual = args if isinstance(args, dict) else None
         if manual:
             dryrun = manual.get("dryrun", True) is not False
         else:
             with Session() as session:
+                # the weekly job does not run in maintenance mode, silently
+                if maintenance_active(session):
+                    return
                 active = session.query(MetaData).filter_by(name="cleanup_active").first()
                 if not active or active.value.lower() != "true":
                     logger.info("cleanup job disabled, skipping the run")
@@ -1823,10 +1855,16 @@ class AptlyWorker:
         for line in plan["lines"]:
             await log(line)
 
+        # a manual run may skip aptly db cleanup (the weekly job always runs it)
+        aptly_cleanup = not manual or manual.get("aptly_cleanup", True) is not False
+
         if dryrun:
             await log("I: dry run: %d build(s) would be deleted\n" % len(build_ids))
-            await log("I: dry run: a run would end with aptly db cleanup (can take hours, other aptly tasks wait "
-                      "meanwhile)\n")
+            if aptly_cleanup:
+                await log("I: dry run: a run would end with aptly db cleanup (can take hours, other aptly tasks wait "
+                          "meanwhile)\n")
+            else:
+                await log("I: dry run: a run would skip aptly db cleanup\n")
             await finish(True)
             logger.info("aptly worker: weekly cleanup dry run done, %d build(s) would be deleted", len(build_ids))
             return
@@ -1878,6 +1916,13 @@ class AptlyWorker:
             logger.exception(exc)
             await log("E: deleting the builds failed: %s\n" % exc)
             failed_pvs.add(None)
+
+        if not aptly_cleanup:
+            await log("I: aptly db cleanup skipped (started without it), the files of the removed packages stay in "
+                      "the aptly pool until the next aptly db cleanup\n")
+            await finish(not failed_pvs)
+            logger.info("aptly worker: cleanup done without aptly db cleanup, %d build(s) deleted", len(build_ids))
+            return
 
         # after the deletes: removes the files that are not used any more from the aptly pool
         await log("I: aptly db cleanup started at %s, it can take hours: publishing, mirror updates and the other "

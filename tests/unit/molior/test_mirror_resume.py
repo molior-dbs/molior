@@ -740,7 +740,7 @@ def fetch_date(status, text, url="https://deb.example.com/debian/", dist="trixie
 def test_fetch_release_date(value):
     date, urls = fetch_date(200, "Origin: Debian\nSuite: stable\nDate: " + value + "\nArchitectures: amd64\n")
     assert date == RELEASE_DATE
-    assert urls == ["https://deb.example.com/debian/dists/trixie/Release"]
+    assert urls == ["https://deb.example.com/debian/dists/trixie/InRelease"]
 
 
 @pytest.mark.parametrize("status,text", [(404, "not found"), (200, "Origin: Debian\n"), (200, "Date: yesterday\n")])

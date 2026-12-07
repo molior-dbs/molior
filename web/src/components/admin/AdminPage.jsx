@@ -143,13 +143,14 @@ function CleanupTab() {
 // "Cleanup Now": confirmation with the dry run (checked by default)
 function CleanupRunModal({ onClose }) {
   const [dryrun, setDryrun] = useState(true);
+  const [aptlyCleanup, setAptlyCleanup] = useState(true);
   const [busy,   setBusy]   = useState(false);
   const [error,  setError]  = useState('');
 
   async function handleRun() {
     setBusy(true); setError('');
     try {
-      await runCleanup(dryrun);
+      await runCleanup(dryrun, aptlyCleanup);
       onClose(dryrun ? 'Cleanup (dry run) started' : 'Cleanup started');
     } catch (e) {
       setError(e.message);
@@ -180,10 +181,22 @@ function CleanupRunModal({ onClose }) {
                 Deletes nothing: the cleanup build only logs what a run would delete.
               </div>
             </div>
+            <div className="form-check mt-2">
+              <input className="form-check-input" type="checkbox" id="cleanup-run-aptly"
+                     checked={aptlyCleanup} onChange={e => setAptlyCleanup(e.target.checked)} />
+              <label className="form-check-label fw-semibold" htmlFor="cleanup-run-aptly">Run aptly db cleanup</label>
+              <div className="form-text">
+                Removes the files of the removed packages from the aptly pool at the end of the run. It can take hours,
+                publishing and mirror updates wait until it ends. Without it, the files stay until the next aptly db
+                cleanup (e.g. of the weekly job).
+              </div>
+            </div>
             {!dryrun && (
               <div className="alert alert-warning py-2 mt-3 mb-0">
-                Builds and packages are deleted, this cannot be undone. The run ends with aptly db cleanup, which can
-                take hours: publishing and mirror updates wait until it ends.
+                Builds and packages are deleted, this cannot be undone.
+                {aptlyCleanup
+                  ? ' The run ends with aptly db cleanup, which can take hours: publishing and mirror updates wait until it ends.'
+                  : ' aptly db cleanup is skipped.'}
               </div>
             )}
           </div>

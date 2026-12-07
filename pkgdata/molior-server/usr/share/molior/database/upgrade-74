@@ -1,0 +1,10 @@
+#!/bin/sh
+
+# mirrorversion.update_interval: minutes between the checks of the source of a mirror that is updated
+# automatically (30, 60; 1440: daily at 03:00). The existing mirrors get daily.
+
+psql -v ON_ERROR_STOP=1 molior <<EOSQL
+
+ALTER TABLE mirrorversion ADD COLUMN update_interval integer DEFAULT 1440 NOT NULL;
+
+EOSQL

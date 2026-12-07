@@ -28,6 +28,8 @@ class MirrorVersion(Base):
     is_basemirror: a base mirror (a distribution with build environments), else an APT repository mirror on top of a
                    base mirror; set when the mirror is created, it cannot be changed
     autoupdate:    a rolling mirror that is updated automatically
+    update_interval: minutes between the checks of the mirror source (30, 60; 1440: daily at 03:00), see
+                     molior.mirror_watchdog
     last_update:   time of the last successful update
     """
 
@@ -40,6 +42,7 @@ class MirrorVersion(Base):
     projectversion = relationship("ProjectVersion", back_populates="mirrorversion")
     is_basemirror = Column(Boolean, nullable=False, default=False)
     autoupdate = Column(Boolean, nullable=False, default=False)
+    update_interval = Column(Integer, nullable=False, default=1440)
     last_update = Column(DateTime(timezone=True))
 
 
