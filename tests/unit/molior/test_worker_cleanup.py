@@ -117,6 +117,7 @@ def run_worker(function, builds):
     }
     with patch.dict(sys.modules, stubs):
         sys.modules.pop("molior.molior.worker", None)
+        sys.modules.pop("molior.molior.scheduler", None)  # imported again with the stubbed queues
         worker = importlib.import_module("molior.molior.worker")
         asyncio.run(getattr(worker, function)())
         sys.modules.pop("molior.molior.worker", None)
@@ -367,6 +368,7 @@ def run_rebuild(build, oldstate, chroot=None):
     }
     with patch.dict(sys.modules, stubs):
         sys.modules.pop("molior.molior.worker", None)
+        sys.modules.pop("molior.molior.scheduler", None)  # imported again with the stubbed queues
         worker = importlib.import_module("molior.molior.worker")
         real_sleep = asyncio.sleep
 
@@ -496,6 +498,7 @@ def run_slots(limit, builds, abort=None):
     }
     with patch.dict(sys.modules, stubs):
         sys.modules.pop("molior.molior.worker", None)
+        sys.modules.pop("molior.molior.scheduler", None)  # imported again with the stubbed queues
         worker = importlib.import_module("molior.molior.worker")
 
         async def run():

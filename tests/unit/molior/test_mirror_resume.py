@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from molior.molior import scheduler as scheduler_module
 from molior.molior import worker_aptly
 from molior.molior.worker_aptly import finalize_mirror, mirror_aptly_names, mirror_pending_tasks, mirror_resume_state
 
@@ -584,7 +585,7 @@ def run_worker(method, aptly, build, mirror, mirrorkey=None, release_date=None, 
     worker = worker_aptly.AptlyWorker.__new__(worker_aptly.AptlyWorker)
     with patch.object(worker_aptly, "Session", session), \
             patch.object(worker_aptly, "get_aptly_connection", return_value=aptly), \
-            patch.object(worker_aptly, "enqueue_aptly", enqueued), \
+            patch.object(scheduler_module, "enqueue_aptly", enqueued), \
             patch.object(worker_aptly, "finalize_mirror", AsyncMock()), \
             patch.object(worker_aptly, "fetch_mirror_release_date", AsyncMock(return_value=release_date)), \
             patch.object(worker_aptly, "get_mirrorversion",

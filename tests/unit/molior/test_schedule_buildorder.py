@@ -33,6 +33,7 @@ from molior.model.mirror import Mirror, MirrorVersion  # noqa: E402
 from molior.model.project import Project  # noqa: E402
 from molior.model.projectversion import ProjectVersion  # noqa: E402
 from molior.model.sourcerepository import SourceRepository  # noqa: E402
+from molior.molior import scheduler as scheduler_module  # noqa: E402
 from molior.ops import deb_build  # noqa: E402
 
 
@@ -206,7 +207,7 @@ def make_dependency(db, pv, name="test-track", deb_state="building", src_state="
 def fail(build, method="set_failed"):
     """fails the build, returns the queued aptly tasks"""
     enqueue = AsyncMock()
-    with patch.object(deb_build, "enqueue_aptly", enqueue):
+    with patch.object(scheduler_module, "enqueue_aptly", enqueue):
         asyncio.run(getattr(build, method)())
     return [c.args[0] for c in enqueue.await_args_list]
 

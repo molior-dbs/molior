@@ -1,5 +1,6 @@
 from ..logger import logger
-from ..molior.queues import enqueue_task, enqueue_aptly, dequeue_backend, enqueue_backend, buildlogdone
+from ..molior.queues import dequeue_backend, buildlogdone
+from ..molior.scheduler import scheduler
 from .backend import Backend
 
 from ..model.database import Session
@@ -35,17 +36,17 @@ class BackendWorker:
     async def _succeeded(self, build_id):
         self.build_outcome[build_id] = True
         if build_id in self.logging_done:
-            await enqueue_backend({"terminate": build_id})
+            await scheduler.build_terminate(build_id)
 
     async def _failed(self, build_id):
         self.build_outcome[build_id] = False
         if build_id in self.logging_done:
-            await enqueue_backend({"terminate": build_id})
+            await scheduler.build_terminate(build_id)
 
     async def _logging_done(self,  build_id):
         self.logging_done.append(build_id)
         if build_id in self.build_outcome:
-            await enqueue_backend({"terminate": build_id})
+            await scheduler.build_terminate(build_id)
 
     async def _terminate(self, build_id):
         outcome = self.build_outcome[build_id]
@@ -61,7 +62,7 @@ class BackendWorker:
             if outcome:  # build successful
                 await build.set_needs_publish()
                 session.commit()
-                await enqueue_aptly({"publish": [build_id]})
+                await scheduler.publish(build_id)
             else:        # build failed
                 await build.parent.parent.log("I: build for %s %s failed\n" % (build.projectversion.fullname, build.sourcename))
                 await build.set_failed()
@@ -118,8 +119,7 @@ class BackendWorker:
                 node_dummy = task.get("node_registered")
                 if node_dummy:
                     # Schedule builds
-                    args = {"schedule": []}
-                    await enqueue_task(args)
+                    await scheduler.schedule()
                     handled = True
                 if not handled:
                     logger.error("backend: got unknown task %s", str(task))

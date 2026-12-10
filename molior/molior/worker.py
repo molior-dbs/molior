@@ -12,7 +12,8 @@ from ..ops import PrepareBuilds, BuildPreparationState, CreateBuilds, BuildSourc
 from ..ops import scheduler_messages
 from ..molior.backend import Backend
 from ..molior.configuration import Configuration
-from ..molior.queues import enqueue_task, dequeue_task, enqueue_aptly
+from ..molior.queues import dequeue_task
+from ..molior.scheduler import scheduler
 
 from ..model.database import Session
 from ..model.build import Build
@@ -193,13 +194,16 @@ async def queue_pending_builds():
                    if build.buildstate == "needs_build" or (build.parent and build.parent.buildstate == "building")]
 
     for buildtype, build_id in pending:
-        await enqueue_aptly({"src_publish" if buildtype == "source" else "publish": [build_id]})
+        if buildtype == "source":
+            await scheduler.publish_source(build_id)
+        else:
+            await scheduler.publish(build_id)
     for build_id in sources:
         # as the retry API does; _rebuild checks the repo and starts the source build
-        await enqueue_task({"rebuild": [build_id, "build_failed", False]})
+        await scheduler.rebuild(build_id, "build_failed", False)
     logger.info("startup: queued %d builds waiting for publishing and %d source builds, running the scheduler",
                 len(pending), len(sources))
-    await enqueue_task({"schedule": []})
+    await scheduler.schedule()
 
 
 def cleanup_repos():
@@ -287,7 +291,7 @@ class Worker:
 
         if repo.state != "ready":
             logger.info("worker: repo %d not ready, requeueing", repo_id)
-            await enqueue_task({"build": args})
+            await scheduler.build(*args)
             await asyncio.sleep(2)
             return
 
@@ -297,7 +301,7 @@ class Worker:
         ret, info = await PrepareBuilds(session, build, repo, git_ref, ci_branch, targets, force_ci)
         if ret == BuildPreparationState.RETRY:
             logger.info("worker: build %d is depending on existing build, requeueing", build.id)
-            await enqueue_task({"build": args})
+            await scheduler.build(*args)
             await asyncio.sleep(2)
             return
         if ret == BuildPreparationState.ERROR:
@@ -351,7 +355,7 @@ class Worker:
             return
 
         if repo.state != "ready":
-            await enqueue_task({"buildlatest": args})
+            await scheduler.build_latest(*args)
             logger.info("worker: repo %d not ready, requeueing", repo_id)
             await asyncio.sleep(2)
             return
@@ -390,9 +394,7 @@ class Worker:
             return
 
         await build.log("\n")
-        git_ref = str(latest_tag)
-        args = {"build": [build_id, repo_id, git_ref, None, None, False]}
-        await enqueue_task(args)
+        await scheduler.build(build_id, repo_id, str(latest_tag), None, None, False)
 
     async def _rebuild(self, args, session):
         logger.debug("worker: got rebuild task")
@@ -422,7 +424,7 @@ class Worker:
                 session.commit()
 
                 if schedule:
-                    await enqueue_task({"schedule": []})
+                    await scheduler.schedule()
 
         if build.buildtype == "source":
             if oldstate == "publish_failed":
@@ -430,7 +432,7 @@ class Worker:
                 await build.set_needs_publish()
                 session.commit()
                 await build.parent.log("I: publishing source package\n")
-                await enqueue_aptly({"src_publish": [build.id]})
+                await scheduler.publish_source(build.id)
             elif oldstate == "build_failed":
                 if build.sourcerepository.state == "error":
                     await build.reset_log()
@@ -440,7 +442,7 @@ class Worker:
                     return
 
                 if build.sourcerepository.state != "ready":
-                    await enqueue_task({"rebuild": args})
+                    await scheduler.rebuild(*args)
                     logger.info("worker: repo %d not ready, requeueing", build.sourcerepository.id)
                     await asyncio.sleep(2)
                     return
@@ -462,7 +464,7 @@ class Worker:
                     # the builds of the base mirror wait until the build environment is built again
                     chroot.ready = False
                     await chroot.basemirror.set_mirror_state("updating")
-                    args = {"buildenv": [
+                    await scheduler.buildenv(
                             chroot.id,
                             build_id,
                             chroot.basemirror.mirror_distribution,
@@ -471,9 +473,7 @@ class Worker:
                             chroot.architecture,
                             chroot.basemirror.mirror_components,
                             chroot.get_mirror_url(),
-                            chroot.get_mirror_keys(),
-                            ]}
-                    await enqueue_task(args)
+                            chroot.get_mirror_keys())
                     ok = True
                 session.commit()
 
@@ -493,7 +493,7 @@ class Worker:
         max_parallel_chroots = cfg.max_parallel_chroots
         if max_parallel_chroots and type(max_parallel_chroots) is int and max_parallel_chroots > 0:
             if self.chroot_build_count >= max_parallel_chroots:
-                await enqueue_task({"buildenv": args})
+                await scheduler.buildenv(*args)
                 logger.info("worker: building %d chroots already, requeueing...", self.chroot_build_count)
                 await asyncio.sleep(2)
                 return
@@ -537,13 +537,13 @@ class Worker:
 
         if original.state != "ready":
             logger.info("worker: repo %d not ready, requeueing", repository_id)
-            await enqueue_task({"merge_duplicate_repo": args})
+            await scheduler.merge_duplicate_repo(*args)
             await asyncio.sleep(2)
             return
 
         if duplicate.state != "ready" and duplicate.state != "error":  # merge duplicates in error state
             logger.info("worker: repo %d not ready, requeueing", duplicate_id)
-            await enqueue_task({"merge_duplicate_repo": args})
+            await scheduler.merge_duplicate_repo(*args)
             await asyncio.sleep(2)
             return
 
@@ -591,7 +591,7 @@ class Worker:
 
         if repo.state != "ready" and repo.state != "error":
             logger.info("worker: repo %d not ready, requeueing", repository_id)
-            await enqueue_task({"delete_repo": args})
+            await scheduler.delete_repo(*args)
             await asyncio.sleep(2)
             return
 
@@ -615,7 +615,7 @@ class Worker:
 
         if repo.state != "ready" and repo.state != "error":
             logger.info("worker: repo %d not ready, requeueing", repository_id)
-            await enqueue_task({"repo_change_url": args})
+            await scheduler.repo_change_url(*args)
             await asyncio.sleep(2)
             return
 

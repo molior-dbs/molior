@@ -31,6 +31,7 @@ from molior.model.project import Project  # noqa: E402
 from molior.model.projectversion import ProjectVersion  # noqa: E402
 from molior.model.sourcerepository import SourceRepository  # noqa: E402
 from molior.fastapi.routers.v2 import projectversion as pv_router  # noqa: E402
+from molior.molior import scheduler as scheduler_module  # noqa: E402
 
 NOW = datetime.now(timezone.utc)  # SQLite needs a datetime (the column default is the SQL now())
 
@@ -73,7 +74,7 @@ def test_copy_build_is_created_before_the_rebuilds(db):
     body = pv_router.CopyBody(name="2", basemirror="trixie/13", architectures=["amd64"], buildlatest=True)
     enqueue = AsyncMock()
     with patch.object(pv_router, "_latest_project_builds", return_value=latest), \
-         patch.object(pv_router, "enqueue_aptly", enqueue), \
+         patch.object(scheduler_module, "enqueue_aptly", enqueue), \
          patch("molior.model.build.buildlog_header"), patch("molior.model.build.notify", AsyncMock()), \
          patch("molior.model.build.buildlog", AsyncMock()), patch("molior.model.build.buildlogtitle", AsyncMock()):
         result = asyncio.run(pv_router.copy_projectversion("proj", "1", body, current_user=SimpleNamespace(), db=db))

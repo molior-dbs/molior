@@ -17,7 +17,7 @@ from ....model.metadata import MetaData
 from ....model.project import Project
 from ....model.projectversion import ProjectVersion
 from ....molior.cleanup_job import schedule_cleanup
-from ....molior.queues import enqueue_aptly
+from ....molior.scheduler import scheduler
 from ....molior.worker_aptly import CLEANUP_MAX_DEFAULT
 
 router = APIRouter(prefix="/api2", tags=["admin"])
@@ -103,8 +103,7 @@ async def run_cleanup(
         if busy:
             raise HTTPException(status_code=400, detail=f"Mirror {busy.project.name}/{busy.name} is "
                                 f"{busy.mirror_state}, the cleanup cannot run now (a dry run can)")
-    await enqueue_aptly({"cleanup": {"dryrun": body.dryrun, "aptly_cleanup": body.aptly_cleanup,
-                                     "user": current_user.username}})
+    await scheduler.cleanup(dryrun=body.dryrun, aptly_cleanup=body.aptly_cleanup, user=current_user.username)
     return "Cleanup started"
 
 

@@ -24,7 +24,7 @@ from ....model.projectversion import ProjectVersion
 from ....molior.configuration import Configuration
 from ....molior.mirror_update import start_mirror_update
 from ....molior.mirror_watchdog import UPDATE_INTERVALS, UPDATE_INTERVAL_DEFAULT
-from ....molior.queues import enqueue_aptly
+from ....molior.scheduler import scheduler
 from ....molior.worker_aptly import create_chroots
 from ....tools import array2db, db2array, escape_for_like
 
@@ -404,7 +404,7 @@ async def create_mirror(
     build.log_state("created")
     await build.build_added()
 
-    await enqueue_aptly({"init_mirror": [mirror.id]})
+    await scheduler.init_mirror(mirror.id)
     return {"build_id": build.id}
 
 
@@ -681,5 +681,5 @@ async def delete_mirror(
     await delete_build.set_building()
     db.commit()
 
-    await enqueue_aptly({"delete_mirror": [mirror.id, delete_build.id]})
+    await scheduler.delete_mirror(mirror.id, delete_build.id)
     return f"Successfully deleted mirror: {mirrorname}"

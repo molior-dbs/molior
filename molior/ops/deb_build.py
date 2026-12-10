@@ -28,7 +28,8 @@ from ..model.projectversion import ProjectVersion
 from ..molior.core import get_target_arch, get_targets, get_buildorder, get_apt_repos, get_apt_keys
 from ..molior.configuration import Configuration
 from ..molior.versions import older_version
-from ..molior.queues import enqueue_task, enqueue_aptly, enqueue_backend, buildlog, buildlogtitle, buildlogdone
+from ..molior.queues import buildlog, buildlogtitle, buildlogdone
+from ..molior.scheduler import scheduler
 
 
 async def BuildDebSrc(repo_id, repo_path, build_id, ci_version, is_ci, author, email):
@@ -658,7 +659,7 @@ async def CreateBuilds(session, parent, repo, info, git_ref, ci_branch, custom_t
 
     build_id = build.id
 
-    await enqueue_task({"src_build": [build_id]})
+    await scheduler.source_build(build_id)
 
 
 async def BuildSourcePackage(build_id):
@@ -764,7 +765,7 @@ async def BuildSourcePackage(build_id):
         db.commit()
 
     await buildlog(parent_build_id, "I: publishing source package\n")
-    await enqueue_aptly({"src_publish": [build_id]})
+    await scheduler.publish_source(build_id)
 
 
 # messages of the scheduler per waiting build: the scheduler runs often, a message is logged once while the build waits
@@ -845,7 +846,7 @@ async def abort_waiting_builds(build, session):
             if not successful:
                 logger.info("build %d failed, aborting build %d waiting on it", build.id, top.id)
                 aborted.add(top)
-                await enqueue_aptly({"abort": [top.id, msg]})
+                await scheduler.abort(top.id, msg)
             break
 
 
@@ -914,26 +915,22 @@ async def schedule_build(build, session):
     await build.set_scheduled()
     session.commit()
 
-    await enqueue_backend(
-        {
-            "schedule": [
-                build.id,
-                token,
-                build.version,
-                apt_url,
-                arch,
-                arch_any_only,
-                distrelease_name,
-                distrelease_version,
-                "unstable" if build.is_ci else "stable",
-                build.sourcename,
-                project_version.project.name,
-                project_version.name,
-                apt_urls,
-                apt_keys,
-                run_lintian
-            ]
-        }
+    await scheduler.start_build_job(
+        build.id,
+        token,
+        build.version,
+        apt_url,
+        arch,
+        arch_any_only,
+        distrelease_name,
+        distrelease_version,
+        "unstable" if build.is_ci else "stable",
+        build.sourcename,
+        project_version.project.name,
+        project_version.name,
+        apt_urls,
+        apt_keys,
+        run_lintian
     )
 
 

@@ -35,7 +35,8 @@ from ....model.sourcerepository import SourceRepository
 from ....model.sourepprover import SouRepProVer
 from ....molior.configuration import Configuration
 from ....aptly.api import get_aptly_connection
-from ....molior.queues import buildlog, buildlogdone, buildlogtitle, enqueue_aptly, enqueue_task
+from ....molior.queues import buildlog, buildlogdone, buildlogtitle
+from ....molior.scheduler import scheduler
 from ....molior.versions import older_version
 from ....tools import array2db, db2array, escape_for_like, is_name_valid
 
@@ -141,13 +142,7 @@ def _do_overlay(name: str, projectversion_id: int, db: Session):
     db.add(overlay)
     db.commit()
 
-    bm = overlay.basemirror
-    await_enqueue = {"init_repository": [
-        bm.project.name, bm.name,
-        overlay.project.name, overlay.name,
-        db2array(overlay.mirror_architectures), [],
-    ]}
-    return overlay, await_enqueue
+    return overlay
 
 
 # ---------------------------------------------------------------------------
@@ -527,10 +522,8 @@ async def copy_projectversion(
         if not trigger_builds:
             await log("I:   no successful builds found\n")
 
-    await enqueue_aptly({"init_repository": [
-        bm.project.name, bm.name, pv.project.name, body.name,
-        body.architectures, trigger_builds, copy_build.id,
-    ]})
+    await scheduler.init_repository(bm.project.name, bm.name, pv.project.name, body.name,
+                                    body.architectures, trigger_builds, copy_build.id)
     return {"build_id": copy_build.id, "rebuild_ids": trigger_builds}
 
 
@@ -585,8 +578,10 @@ async def overlay_projectversion(
     pv = resolve_projectversion(project_id, projectversion_id, db)
     if not pv:
         raise HTTPException(status_code=400, detail="Projectversion not found")
-    overlay, enqueue_args = _do_overlay(body.name, pv.id, db)
-    await enqueue_aptly(enqueue_args)
+    overlay = _do_overlay(body.name, pv.id, db)
+    bm = overlay.basemirror
+    await scheduler.init_repository(bm.project.name, bm.name, overlay.project.name, overlay.name,
+                                    db2array(overlay.mirror_architectures), [])
     return {"id": overlay.id, "name": overlay.name}
 
 
@@ -667,12 +662,10 @@ async def snapshot_projectversion(
 
     db.commit()
 
-    await enqueue_aptly({"snapshot_repository": [
-        pv.basemirror.project.name, pv.basemirror.name,
-        pv.project.name, pv.name,
-        db2array(pv.mirror_architectures),
-        new_pv.name, new_pv.id, latest_debbuilds_ids,
-    ]})
+    await scheduler.snapshot_repository(pv.basemirror.project.name, pv.basemirror.name,
+                                        pv.project.name, pv.name,
+                                        db2array(pv.mirror_architectures),
+                                        new_pv.name, new_pv.id, latest_debbuilds_ids)
     return {"id": new_pv.id, "name": new_pv.name}
 
 
@@ -711,7 +704,7 @@ async def delete_projectversion(
         if not current_user.is_admin:
             raise HTTPException(status_code=403, detail="Admin privileges required")
         # abort all unfinished builds first, handled in order by the aptly worker
-        await enqueue_aptly({"abort_projectversion": [pv.id]})
+        await scheduler.abort_projectversion(pv.id)
     else:
         active = db.query(Build).filter(
             Build.projectversion_id == pv.id,
@@ -744,7 +737,7 @@ async def delete_projectversion(
     await delete_build.set_building()
     db.commit()
 
-    await enqueue_aptly({"delete_repository": [pv.id, delete_build.id]})
+    await scheduler.delete_repository(pv.id, delete_build.id)
     return {"build_id": delete_build.id}
 
 
@@ -763,7 +756,7 @@ async def abort_projectversion_builds(
     if not pv:
         raise HTTPException(status_code=400, detail="Projectversion not found")
     logger.info("aborting all builds of projectversion %d", pv.id)
-    await enqueue_aptly({"abort_projectversion": [pv.id]})
+    await scheduler.abort_projectversion(pv.id)
     return "Abort initiated"
 
 
@@ -803,9 +796,9 @@ async def retry_projectversion_builds(
     db.commit()
 
     for task in tasks:
-        await enqueue_task({"rebuild": task})
+        await scheduler.rebuild(*task)
     if debs:
-        await enqueue_task({"schedule": []})
+        await scheduler.schedule()
     logger.info("retrying %d deb and %d source builds of projectversion %d", len(debs), len(sources), pv.id)
     return {"deb_builds": len(debs), "source_builds": len(sources)}
 
@@ -959,7 +952,6 @@ async def add_repository(
     db: Session = Depends(get_db),
 ):
     from ....giturl import parse_git_url, GitUrlError
-    from ....molior.queues import enqueue_task
 
     if not body.url:
         raise HTTPException(status_code=400, detail="No URL received")
@@ -1021,7 +1013,7 @@ async def add_repository(
         db.add(build)
         db.commit()
         await build.build_added()
-        await enqueue_task({"clone": [build.id, repo.id]})
+        await scheduler.clone(build.id, repo.id)
     elif body.startbuild:
         build = Build(
             version=None, git_ref=None, ci_branch=None, is_ci=None,
@@ -1031,7 +1023,7 @@ async def add_repository(
         db.add(build)
         db.commit()
         await build.build_added()
-        await enqueue_task({"buildlatest": [repo.id, build.id]})
+        await scheduler.build_latest(repo.id, build.id)
 
     return "SourceRepository added"
 
@@ -1179,13 +1171,13 @@ async def publish_s3(
     db.commit()
 
     if body.publish_s3 and not old_publish:
-        await enqueue_aptly({"publish_s3": [pv.id]})
+        await scheduler.publish_s3(pv.id)
     elif not body.publish_s3 and old_publish:
-        await enqueue_aptly({"remove_s3": [pv.id, old_endpoint, old_path]})
+        await scheduler.remove_s3(pv.id, old_endpoint, old_path)
     elif body.publish_s3 and old_publish:
         if old_endpoint != body.s3_endpoint or old_path != body.s3_path:
-            await enqueue_aptly({"remove_s3": [pv.id, old_endpoint, old_path]})
-            await enqueue_aptly({"publish_s3": [pv.id]})
+            await scheduler.remove_s3(pv.id, old_endpoint, old_path)
+            await scheduler.publish_s3(pv.id)
 
     return {"ok": True}
 
@@ -1445,7 +1437,7 @@ async def _finalize_extbuild(build_id, projectversion_id, srcbuild_id, files, ar
             await srcbuild.set_needs_publish()
             db.commit()
             await srcbuild.log("I: verifying source package\n")
-            await enqueue_aptly({"src_publish": [srcbuild.id]})
+            await scheduler.publish_source(srcbuild.id)
         else:
             await srcbuild.log("W: no source package to publish\n")
             await srcbuild.set_nothing_done()
@@ -1457,7 +1449,7 @@ async def _finalize_extbuild(build_id, projectversion_id, srcbuild_id, files, ar
             await deb.set_needs_publish()
             db.commit()
             await deb.log("I: verifying debian packages\n")
-            await enqueue_aptly({"publish": [deb.id]})
+            await scheduler.publish(deb.id)
 
     return True
 

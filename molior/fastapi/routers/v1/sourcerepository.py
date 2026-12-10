@@ -17,7 +17,7 @@ from ....model.buildtask import BuildTask
 from ....model.projectversion import ProjectVersion
 from ....model.sourcerepository import SourceRepository
 from ....model.sourepprover import SouRepProVer
-from ....molior.queues import enqueue_task
+from ....molior.scheduler import scheduler
 from ....tools import db2array
 
 router = APIRouter(tags=["repositories"])
@@ -129,7 +129,7 @@ async def trigger_clone(
     db.add(BuildTask(build=build, task_id=str(token)))
     db.commit()
 
-    await enqueue_task({"clone": [build.id, repo.id]})
+    await scheduler.clone(build.id, repo.id)
     return "Clone job started"
 
 
@@ -156,5 +156,5 @@ async def trigger_build(
     db.add(BuildTask(build=build, task_id=str(token)))
     db.commit()
 
-    await enqueue_task({"buildlatest": [repository_id, build.id]})
+    await scheduler.build_latest(repository_id, build.id)
     return {"build_token": str(token)}

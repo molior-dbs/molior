@@ -21,7 +21,7 @@ from ....model.metadata import maintenance_active
 from ....model.project import Project
 from ....model.projectversion import ProjectVersion
 from ....model.sourcerepository import SourceRepository
-from ....molior.queues import enqueue_task
+from ....molior.scheduler import scheduler
 
 router = APIRouter(tags=["builds"])
 
@@ -210,8 +210,7 @@ async def trigger_build(
     await build.build_added()
 
     if not body.git_ref:
-        args = {"buildlatest": [repo.id, build.id]}
+        await scheduler.build_latest(repo.id, build.id)
     else:
-        args = {"build": [build.id, repo.id, body.git_ref, body.git_branch, body.targets, body.force_ci]}
-    await enqueue_task(args)
+        await scheduler.build(build.id, repo.id, body.git_ref, body.git_branch, body.targets, body.force_ci)
     return {"build_id": str(build.id)}
