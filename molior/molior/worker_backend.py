@@ -1,3 +1,5 @@
+from dataclasses import dataclass
+
 from ..logger import logger
 from ..molior.queues import dequeue_backend, buildlogdone
 from ..molior.scheduler import scheduler
@@ -7,62 +9,114 @@ from ..model.database import Session
 from ..model.build import Build
 from ..model.buildtask import BuildTask
 
+# a deb build ends when the build Job reported its outcome and its build log is closed, in any order
+logging_done = set()  # build ids
+build_outcome = {}    # build id: True if successful
 
-class BackendWorker:
-    """
-    Backend task
 
-    """
+class BackendTask:
+    """A task of the backend worker (the subclasses are dataclasses, their fields are the arguments)."""
 
-    def __init__(self):
-        self.logging_done = []
-        self.build_outcome = {}  # build_id: outcome
+    async def run(self):
+        raise NotImplementedError
 
-    async def _schedule(self, job):
-        b = Backend()
-        backend = b.get_backend()
-        await backend.build(*job)
 
-    async def _started(self, build_id):
+@dataclass
+class StartBuildJobTask(BackendTask):
+    """Starts the build Job of a deb build. priority: builds with a higher priority get a build slot first."""
+
+    build_id: int
+    token: str
+    build_version: str
+    apt_server: str
+    arch: str
+    arch_any_only: bool
+    distrelease_name: str
+    distrelease_version: str
+    project_dist: str
+    sourcename: str
+    project_name: str
+    project_version: str
+    apt_urls: list
+    apt_keys: list
+    run_lintian: bool
+    priority: int = 0
+
+    async def run(self):
+        await Backend().get_backend().build(
+            self.build_id, self.token, self.build_version, self.apt_server, self.arch, self.arch_any_only,
+            self.distrelease_name, self.distrelease_version, self.project_dist, self.sourcename, self.project_name,
+            self.project_version, self.apt_urls, self.apt_keys, self.run_lintian, self.priority)
+
+
+@dataclass
+class AbortBuildJobTask(BackendTask):
+    build_id: int
+
+    async def run(self):
+        await Backend().get_backend().abort(self.build_id)
+
+
+@dataclass
+class BuildStartedTask(BackendTask):
+    build_id: int
+
+    async def run(self):
         with Session() as session:
-            build = session.query(Build).filter(Build.id == build_id).first()
+            build = session.query(Build).filter(Build.id == self.build_id).first()
             if not build:
-                logger.error("build_started: no build found for %d", build_id)
+                logger.error("build_started: no build found for %d", self.build_id)
                 return
             await build.parent.parent.log("I: started build for %s %s\n" % (build.projectversion.fullname, build.sourcename))
             await build.set_building()
             session.commit()
 
-    async def _succeeded(self, build_id):
-        self.build_outcome[build_id] = True
-        if build_id in self.logging_done:
-            await scheduler.build_terminate(build_id)
 
-    async def _failed(self, build_id):
-        self.build_outcome[build_id] = False
-        if build_id in self.logging_done:
-            await scheduler.build_terminate(build_id)
+@dataclass
+class BuildOutcomeTask(BackendTask):
+    """The build Job ended (successful or failed)."""
 
-    async def _logging_done(self,  build_id):
-        self.logging_done.append(build_id)
-        if build_id in self.build_outcome:
-            await scheduler.build_terminate(build_id)
+    build_id: int
+    successful: bool
 
-    async def _terminate(self, build_id):
-        outcome = self.build_outcome[build_id]
-        del self.build_outcome[build_id]
-        self.logging_done.remove(build_id)
+    async def run(self):
+        build_outcome[self.build_id] = self.successful
+        if self.build_id in logging_done:
+            await scheduler.build_terminate(self.build_id)
+
+
+@dataclass
+class LoggingDoneTask(BackendTask):
+    """The build log of a deb build is closed."""
+
+    build_id: int
+
+    async def run(self):
+        logging_done.add(self.build_id)
+        if self.build_id in build_outcome:
+            await scheduler.build_terminate(self.build_id)
+
+
+@dataclass
+class BuildTerminateTask(BackendTask):
+    """A deb build ended: queues its publish or fails it."""
+
+    build_id: int
+
+    async def run(self):
+        outcome = build_outcome.pop(self.build_id)
+        logging_done.discard(self.build_id)
 
         with Session() as session:
-            build = session.query(Build).filter(Build.id == build_id).first()
+            build = session.query(Build).filter(Build.id == self.build_id).first()
             if not build:
-                logger.error("build_failed: no build found for %d", build_id)
+                logger.error("build_failed: no build found for %d", self.build_id)
                 return
 
             if outcome:  # build successful
                 await build.set_needs_publish()
                 session.commit()
-                await scheduler.publish(build_id)
+                await scheduler.publish(self.build_id)
             else:        # build failed
                 await build.parent.parent.log("I: build for %s %s failed\n" % (build.projectversion.fullname, build.sourcename))
                 await build.set_failed()
@@ -74,10 +128,9 @@ class BackendWorker:
                     session.delete(buildtask)
                     session.commit()
 
-    async def _abort(self, build_id):
-        b = Backend()
-        backend = b.get_backend()
-        await backend.abort(build_id)
+
+class BackendWorker:
+    """The backend worker: runs the tasks of the backend queue one after the other."""
 
     async def run(self):
 
@@ -87,43 +140,7 @@ class BackendWorker:
                 break
 
             try:
-                handled = False
-                job = task.get("schedule")
-                if job:
-                    handled = True
-                    await self._schedule(job)
-                build_id = task.get("abort")
-                if build_id:
-                    handled = True
-                    await self._abort(build_id)
-                build_id = task.get("started")
-                if build_id:
-                    handled = True
-                    await self._started(build_id)
-                build_id = task.get("succeeded")
-                if build_id:
-                    handled = True
-                    await self._succeeded(build_id)
-                build_id = task.get("failed")
-                if build_id:
-                    handled = True
-                    await self._failed(build_id)
-                build_id = task.get("terminate")
-                if build_id:
-                    handled = True
-                    await self._terminate(build_id)
-                build_id = task.get("logging_done")
-                if build_id:
-                    handled = True
-                    await self._logging_done(build_id)
-                node_dummy = task.get("node_registered")
-                if node_dummy:
-                    # Schedule builds
-                    await scheduler.schedule()
-                    handled = True
-                if not handled:
-                    logger.error("backend: got unknown task %s", str(task))
-
+                await task.run()
             except Exception as exc:
                 logger.exception(exc)
 

@@ -510,11 +510,6 @@ async def PrepareBuilds(session, parent, repo, git_ref, ci_branch, custom_target
                     session.commit()
                     return BuildPreparationState.ALREADY_DONE, info
 
-            # FIXME: needed ?
-            # args = {"schedule": []}
-            # await enqueue_task(args)
-            # return BuildPreparationState.OK, info
-
     return BuildPreparationState.OK, info
 
 
@@ -786,7 +781,7 @@ async def BuildSourcePackage(build_id):
         db.commit()
 
     await buildlog(parent_build_id, "I: publishing source package\n")
-    await scheduler.publish_source(build_id)
+    await scheduler.publish(build_id)
 
 
 # messages of the scheduler per waiting build: the scheduler runs often, a message is logged once while the build waits

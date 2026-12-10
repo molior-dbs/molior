@@ -703,7 +703,7 @@ async def delete_projectversion(
     if forceremoval:
         if not current_user.is_admin:
             raise HTTPException(status_code=403, detail="Admin privileges required")
-        # abort all unfinished builds first, handled in order by the aptly worker
+        # abort all unfinished builds first (the abort runs at once, the delete waits in the aptly queue)
         await scheduler.abort_projectversion(pv.id)
     else:
         active = db.query(Build).filter(
@@ -1437,7 +1437,7 @@ async def _finalize_extbuild(build_id, projectversion_id, srcbuild_id, files, ar
             await srcbuild.set_needs_publish()
             db.commit()
             await srcbuild.log("I: verifying source package\n")
-            await scheduler.publish_source(srcbuild.id)
+            await scheduler.publish(srcbuild.id)
         else:
             await srcbuild.log("W: no source package to publish\n")
             await srcbuild.set_nothing_done()

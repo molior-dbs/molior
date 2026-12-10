@@ -1,4 +1,5 @@
 import asyncio
+from dataclasses import dataclass
 from datetime import datetime
 
 from shutil import rmtree
@@ -12,7 +13,7 @@ from ..ops import PrepareBuilds, BuildPreparationState, CreateBuilds, BuildSourc
 from ..ops import scheduler_messages
 from ..molior.backend import Backend
 from ..molior.configuration import Configuration
-from ..molior.queues import dequeue_task
+from ..molior.queues import enqueue_task, dequeue_task
 from ..molior.scheduler import scheduler
 
 from ..model.database import Session
@@ -184,7 +185,7 @@ async def queue_pending_builds():
         builds = session.query(Build).filter(
             Build.buildstate == "needs_publish",
             Build.buildtype.in_(["source", "deb"])).order_by(Build.id).all()
-        pending = [(build.buildtype, build.id) for build in builds]
+        pending = [build.id for build in builds]
         # retried source builds (needs_build), and new source builds of running top builds (waiting for a source
         # build slot or not started yet; old new rows of failed top builds are not revived)
         builds = session.query(Build).filter(
@@ -193,13 +194,10 @@ async def queue_pending_builds():
         sources = [build.id for build in builds
                    if build.buildstate == "needs_build" or (build.parent and build.parent.buildstate == "building")]
 
-    for buildtype, build_id in pending:
-        if buildtype == "source":
-            await scheduler.publish_source(build_id)
-        else:
-            await scheduler.publish(build_id)
+    for build_id in pending:
+        await scheduler.publish(build_id)
     for build_id in sources:
-        # as the retry API does; _rebuild checks the repo and starts the source build
+        # as the retry API does; RebuildTask checks the repo and starts the source build
         await scheduler.rebuild(build_id, "build_failed", False)
     logger.info("startup: queued %d builds waiting for publishing and %d source builds, running the scheduler",
                 len(pending), len(sources))
@@ -230,32 +228,42 @@ def cleanup_repos():
             session.commit()
 
 
-class Worker:
+class Task:
     """
-    Main worker task
-
+    A task of the task worker (the subclasses are dataclasses, their fields are the arguments). run(session) does the
+    work, session: a database session for the task.
     """
 
-    def __init__(self):
-        self.chroot_build_count = 0
+    async def run(self, session):
+        raise NotImplementedError
 
-    async def _clone(self, args, session):
-        logger.debug("worker: got clone task")
-        build_id = args[0]
-        repo_id = args[1]
+    async def requeue(self):
+        """Queues the task again (it waits for a repository or a free slot) and waits 2 s."""
+        await enqueue_task(self)
+        await asyncio.sleep(2)
 
-        build = session.query(Build).filter(Build.id == build_id).first()
+
+@dataclass
+class CloneTask(Task):
+    """Clones the git repository of a new source repository."""
+
+    build_id: int
+    repo_id: int
+
+    async def run(self, session):
+
+        build = session.query(Build).filter(Build.id == self.build_id).first()
         if not build:
-            logger.error("clone: build %d not found", build_id)
+            logger.error("clone: build %d not found", self.build_id)
             return
 
-        repo = session.query(SourceRepository).filter(SourceRepository.id == repo_id).first()
+        repo = session.query(SourceRepository).filter(SourceRepository.id == self.repo_id).first()
         if not repo:
-            logger.error("buildlatest: repo %d not found", repo_id)
+            logger.error("buildlatest: repo %d not found", self.repo_id)
             return
 
         if repo.state != "new" and repo.state != "error":
-            logger.error("Repository with id '%d' not ready for clone, ignoring request", repo_id)
+            logger.error("Repository with id '%d' not ready for clone, ignoring request", self.repo_id)
             return
 
         repo.set_cloning()
@@ -263,24 +271,28 @@ class Worker:
 
         asyncio.ensure_future(GitClone(build.id, repo.id, session))
 
-    async def _build(self, args, session):
-        logger.debug("worker: got build task")
 
-        build_id = args[0]
-        repo_id = args[1]
-        git_ref = args[2]
-        ci_branch = args[3]
-        targets = args[4]
-        force_ci = args[5]
+@dataclass
+class BuildRefTask(Task):
+    """Builds a git ref of a source repository: prepares the build, creates the source and deb builds."""
 
-        build = session.query(Build).filter(Build.id == build_id).first()
+    build_id: int
+    repo_id: int
+    git_ref: str
+    ci_branch: str
+    targets: list
+    force_ci: bool
+
+    async def run(self, session):
+
+        build = session.query(Build).filter(Build.id == self.build_id).first()
         if not build:
-            logger.error("build: build %d not found", build_id)
+            logger.error("build: build %d not found", self.build_id)
             return
 
-        repo = session.query(SourceRepository).filter(SourceRepository.id == repo_id).first()
+        repo = session.query(SourceRepository).filter(SourceRepository.id == self.repo_id).first()
         if not repo:
-            logger.error("build: repo %d not found", repo_id)
+            logger.error("build: repo %d not found", self.repo_id)
             return
 
         if repo.state == "error":
@@ -290,19 +302,17 @@ class Worker:
             return
 
         if repo.state != "ready":
-            logger.info("worker: repo %d not ready, requeueing", repo_id)
-            await scheduler.build(*args)
-            await asyncio.sleep(2)
+            logger.info("worker: repo %d not ready, requeueing", self.repo_id)
+            await self.requeue()
             return
 
         if build.buildstate != "building":
             await build.set_building()
 
-        ret, info = await PrepareBuilds(session, build, repo, git_ref, ci_branch, targets, force_ci)
+        ret, info = await PrepareBuilds(session, build, repo, self.git_ref, self.ci_branch, self.targets, self.force_ci)
         if ret == BuildPreparationState.RETRY:
             logger.info("worker: build %d is depending on existing build, requeueing", build.id)
-            await scheduler.build(*args)
-            await asyncio.sleep(2)
+            await self.requeue()
             return
         if ret == BuildPreparationState.ERROR:
             await build.log("E: error preparing build\n")
@@ -318,34 +328,44 @@ class Worker:
             return
 
         # FIXME: this was run as a future in bkg before
-        await CreateBuilds(session, build, repo, info, git_ref, ci_branch, targets, force_ci)
-        # await enqueue_task({"retention_cleanup": [build_id]})
+        await CreateBuilds(session, build, repo, info, self.git_ref, self.ci_branch, self.targets, self.force_ci)
 
-    async def _srcbuild(self, args, session):
-        build_id = args[0]
-        build = session.query(Build).filter(Build.id == build_id).first()
+
+@dataclass
+class SourceBuildTask(Task):
+    """Starts a new or failed source build when a source build slot is free."""
+
+    build_id: int
+
+    async def run(self, session):
+        build = session.query(Build).filter(Build.id == self.build_id).first()
         if not build:
-            logger.error("srcbuild: build %d not found", build_id)
+            logger.error("srcbuild: build %d not found", self.build_id)
             return
 
         if build.buildstate != "new" and build.buildstate != "build_failed":
             return
 
-        asyncio.ensure_future(run_source_build(build_id))
+        asyncio.ensure_future(run_source_build(self.build_id))
 
-    async def _buildlatest(self, args, session):
-        logger.debug("worker: got buildlatest task")
-        repo_id = args[0]
-        build_id = args[1]
 
-        build = session.query(Build).filter(Build.id == build_id).first()
+@dataclass
+class BuildLatestTask(Task):
+    """Builds the latest git tag of a source repository."""
+
+    repo_id: int
+    build_id: int
+
+    async def run(self, session):
+
+        build = session.query(Build).filter(Build.id == self.build_id).first()
         if not build:
-            logger.error("buildlatest: build %d not found", build_id)
+            logger.error("buildlatest: build %d not found", self.build_id)
             return
 
-        repo = session.query(SourceRepository).filter(SourceRepository.id == repo_id).first()
+        repo = session.query(SourceRepository).filter(SourceRepository.id == self.repo_id).first()
         if not repo:
-            logger.error("buildlatest: repo %d not found", repo_id)
+            logger.error("buildlatest: repo %d not found", self.repo_id)
             return
 
         if repo.state == "error":
@@ -355,9 +375,8 @@ class Worker:
             return
 
         if repo.state != "ready":
-            await scheduler.build_latest(*args)
-            logger.info("worker: repo %d not ready, requeueing", repo_id)
-            await asyncio.sleep(2)
+            logger.info("worker: repo %d not ready, requeueing", self.repo_id)
+            await self.requeue()
             return
 
         if build.buildstate != "building":
@@ -369,7 +388,7 @@ class Worker:
         await build.log("I: fetching git tags\n")
         try:
             # this does a git fetch
-            latest_tag = await get_latest_tag(repo.src_path, build_id)
+            latest_tag = await get_latest_tag(repo.src_path, self.build_id)
         except Exception as exc:
             logger.error("worker: error getting latest git tag")
             await build.log("E: Error getting git tags\n")
@@ -394,24 +413,32 @@ class Worker:
             return
 
         await build.log("\n")
-        await scheduler.build(build_id, repo_id, str(latest_tag), None, None, False)
+        await scheduler.build(self.build_id, self.repo_id, str(latest_tag), None, None, False)
 
-    async def _rebuild(self, args, session):
-        logger.debug("worker: got rebuild task")
-        build_id = args[0]
-        oldstate = args[1]
-        schedule = len(args) < 3 or args[2]  # bulk retries schedule once at the end
-        build = session.query(Build).filter(Build.id == build_id).first()
+
+@dataclass
+class RebuildTask(Task):
+    """
+    Builds a failed build again (the retry API sets its new state first; oldstate: the state before).
+    schedule: False if the caller runs the scheduler itself once at the end (bulk retries).
+    """
+
+    build_id: int
+    oldstate: str
+    schedule: bool = True
+
+    async def run(self, session):
+        build = session.query(Build).filter(Build.id == self.build_id).first()
         if not build:
-            logger.error("rebuild: build %d not found", build_id)
+            logger.error("rebuild: build %d not found", self.build_id)
             return
 
         ok = False
         if build.buildtype == "deb":
-            if oldstate == "build_failed" or \
-               oldstate == "publish_failed":
+            if self.oldstate == "build_failed" or \
+               self.oldstate == "publish_failed":
                 ok = True
-                buildout = "/var/lib/molior/buildout/%d" % build_id
+                buildout = "/var/lib/molior/buildout/%d" % self.build_id
                 if Path(buildout).exists():
                     try:
                         rmtree(buildout)
@@ -423,17 +450,17 @@ class Worker:
                 await build.set_needs_build()
                 session.commit()
 
-                if schedule:
+                if self.schedule:
                     await scheduler.schedule()
 
         if build.buildtype == "source":
-            if oldstate == "publish_failed":
+            if self.oldstate == "publish_failed":
                 ok = True
                 await build.set_needs_publish()
                 session.commit()
                 await build.parent.log("I: publishing source package\n")
-                await scheduler.publish_source(build.id)
-            elif oldstate == "build_failed":
+                await scheduler.publish(build.id)
+            elif self.oldstate == "build_failed":
                 if build.sourcerepository.state == "error":
                     await build.reset_log()
                     await build.log("E: git repo is in error state\n")
@@ -442,31 +469,30 @@ class Worker:
                     return
 
                 if build.sourcerepository.state != "ready":
-                    await scheduler.rebuild(*args)
                     logger.info("worker: repo %d not ready, requeueing", build.sourcerepository.id)
-                    await asyncio.sleep(2)
+                    await self.requeue()
                     return
-                # start it here: the src_build task (_srcbuild) only accepts new and build_failed,
+                # start it here: SourceBuildTask only accepts new and build_failed,
                 # but the retry API has already set needs_build, so the task would be dropped
                 await build.reset_log()
                 asyncio.ensure_future(run_source_build(build.id))
                 ok = True
 
         if build.buildtype == "chroot":
-            if oldstate in ("build_failed", "publish_failed", "successful"):
+            if self.oldstate in ("build_failed", "publish_failed", "successful"):
                 await build.reset_log()
                 ok = True
                 now = get_local_tz().localize(datetime.now(), is_dst=None)
                 build.startstamp = now
                 build.endstamp = None
-                chroot = session.query(Chroot).filter(Chroot.build_id == build_id).first()
+                chroot = session.query(Chroot).filter(Chroot.build_id == self.build_id).first()
                 if chroot:
                     # the builds of the base mirror wait until the build environment is built again
                     chroot.ready = False
                     await chroot.basemirror.set_mirror_state("updating")
                     await scheduler.buildenv(
                             chroot.id,
-                            build_id,
+                            self.build_id,
                             chroot.basemirror.mirror_distribution,
                             chroot.basemirror.project.name,
                             chroot.basemirror.name,
@@ -478,73 +504,88 @@ class Worker:
                 session.commit()
 
         if not ok:
-            logger.warning("rebuilding {} build in state {} not supported".format(build.buildtype, oldstate))
-            await build.log("rebuilding {} build in state {} not supported".format(build.buildtype, oldstate))
+            logger.warning("rebuilding {} build in state {} not supported".format(build.buildtype, self.oldstate))
+            await build.log("rebuilding {} build in state {} not supported".format(build.buildtype, self.oldstate))
             await build.logdone()
-            build.buildstate = oldstate
+            build.buildstate = self.oldstate
             await build.build_changed()
             session.commit()
 
-    async def _schedule(self, _):
+
+@dataclass
+class ScheduleTask(Task):
+    """Runs the scheduler (run_scheduler): the deb builds which may start are sent to the build queue."""
+
+    async def run(self, session):
         asyncio.ensure_future(run_scheduler())
 
-    async def _buildenv(self, args):
+
+@dataclass
+class BuildEnvTask(Task):
+    """Creates the build environment (chroot) of a base mirror for an architecture."""
+
+    chroot_id: int
+    build_id: int
+    dist: str
+    name: str
+    version: str
+    arch: str
+    components: str
+    repo_url: str
+    mirror_keys: str
+
+    running = 0  # build environments being created (molior.yml max_parallel_chroots)
+
+    async def run(self, session):
         cfg = Configuration()
         max_parallel_chroots = cfg.max_parallel_chroots
         if max_parallel_chroots and type(max_parallel_chroots) is int and max_parallel_chroots > 0:
-            if self.chroot_build_count >= max_parallel_chroots:
-                await scheduler.buildenv(*args)
-                logger.info("worker: building %d chroots already, requeueing...", self.chroot_build_count)
-                await asyncio.sleep(2)
+            if BuildEnvTask.running >= max_parallel_chroots:
+                logger.info("worker: building %d chroots already, requeueing...", BuildEnvTask.running)
+                await self.requeue()
                 return
 
-        self.chroot_build_count += 1
+        BuildEnvTask.running += 1
+        asyncio.ensure_future(self.create_build_env())
 
-        chroot_id = args[0]
-        build_id = args[1]
-        dist = args[2]
-        name = args[3]
-        version = args[4]
-        arch = args[5]
-        components = args[6]
-        repo_url = args[7]
-        mirror_keys = args[8]
-        asyncio.ensure_future(self.create_build_env(chroot_id, build_id, dist, name, version,
-                              arch, components, repo_url, mirror_keys))
+    async def create_build_env(self):
+        try:
+            await CreateBuildEnv(self.chroot_id, self.build_id, self.dist, self.name, self.version, self.arch,
+                                 self.components, self.repo_url, self.mirror_keys)
+        finally:
+            BuildEnvTask.running -= 1
 
-    async def create_build_env(self, chroot_id, build_id, dist, name, version, arch, components, repo_url, mirror_keys):
-        await CreateBuildEnv(chroot_id, build_id, dist,
-                             name, version, arch, components, repo_url, mirror_keys)
-        self.chroot_build_count -= 1
 
-    async def _merge_duplicate_repo(self, args, session):
-        repository_id = args[0]
-        duplicate_id = args[1]
+@dataclass
+class MergeDuplicateRepoTask(Task):
+    """Merges a duplicate source repository (same url) into repository_id and deletes it."""
 
-        original = session.query(SourceRepository).filter(SourceRepository.id == repository_id).first()
+    repository_id: int
+    duplicate_id: int
+
+    async def run(self, session):
+        original = session.query(SourceRepository).filter(SourceRepository.id == self.repository_id).first()
         if not original:
-            logger.error("merge: repo %d not found", repository_id)
+            logger.error("merge: repo %d not found", self.repository_id)
             return
 
-        duplicate = session.query(SourceRepository).filter(SourceRepository.id == duplicate_id).first()
+        duplicate = session.query(SourceRepository).filter(SourceRepository.id == self.duplicate_id).first()
         if not duplicate:
-            logger.error("merge: duplicate %d not found", duplicate_id)
+            logger.error("merge: duplicate %d not found", self.duplicate_id)
             return
 
         if original.state == "error":
-            logger.warning("worker: cannot merge with repo %d in error state", repository_id)
+            logger.warning("worker: cannot merge with repo %d in error state", self.repository_id)
             return
 
         if original.state != "ready":
-            logger.info("worker: repo %d not ready, requeueing", repository_id)
-            await scheduler.merge_duplicate_repo(*args)
-            await asyncio.sleep(2)
+            logger.info("worker: repo %d not ready, requeueing", self.repository_id)
+            await self.requeue()
             return
 
         if duplicate.state != "ready" and duplicate.state != "error":  # merge duplicates in error state
-            logger.info("worker: repo %d not ready, requeueing", duplicate_id)
-            await scheduler.merge_duplicate_repo(*args)
-            await asyncio.sleep(2)
+            logger.info("worker: repo %d not ready, requeueing", self.duplicate_id)
+            await self.requeue()
             return
 
         original.set_busy()
@@ -578,58 +619,74 @@ class Worker:
         session.commit()
 
         try:
-            rmtree("/var/lib/molior/repositories/%d" % duplicate_id)
+            rmtree("/var/lib/molior/repositories/%d" % self.duplicate_id)
         except Exception:
-            logger.warning("Error deleting /var/lib/molior/repositories/%d" % duplicate_id)
+            logger.warning("Error deleting /var/lib/molior/repositories/%d" % self.duplicate_id)
 
-    async def _delete_repo(self, args, session):
-        repository_id = args[0]
-        repo = session.query(SourceRepository).filter(SourceRepository.id == repository_id).first()
+
+@dataclass
+class DeleteRepoTask(Task):
+    """Deletes a source repository and its git checkout."""
+
+    repository_id: int
+
+    async def run(self, session):
+        repo = session.query(SourceRepository).filter(SourceRepository.id == self.repository_id).first()
         if not repo:
-            logger.error("merge: repo %d not found", repository_id)
+            logger.error("delete repo: repo %d not found", self.repository_id)
             return
 
         if repo.state != "ready" and repo.state != "error":
-            logger.info("worker: repo %d not ready, requeueing", repository_id)
-            await scheduler.delete_repo(*args)
-            await asyncio.sleep(2)
+            logger.info("worker: repo %d not ready, requeueing", self.repository_id)
+            await self.requeue()
             return
 
-        logger.info("worker: deleting repo %d", repository_id)
+        logger.info("worker: deleting repo %d", self.repository_id)
         session.delete(repo)
         session.commit()
 
         try:
-            rmtree("/var/lib/molior/repositories/%d" % repository_id)
+            rmtree("/var/lib/molior/repositories/%d" % self.repository_id)
         except Exception as exc:
             logger.exception(exc)
 
-    async def _repo_change_url(self, args, session):
-        repository_id = args[0]
-        url = args[1]
 
-        repo = session.query(SourceRepository).filter(SourceRepository.id == repository_id).first()
+@dataclass
+class RepoChangeUrlTask(Task):
+    """Changes the git url of a source repository."""
+
+    repository_id: int
+    url: str
+
+    async def run(self, session):
+        repo = session.query(SourceRepository).filter(SourceRepository.id == self.repository_id).first()
         if not repo:
-            logger.error("repo_change_url: repo %d not found", repository_id)
+            logger.error("repo_change_url: repo %d not found", self.repository_id)
             return
 
         if repo.state != "ready" and repo.state != "error":
-            logger.info("worker: repo %d not ready, requeueing", repository_id)
-            await scheduler.repo_change_url(*args)
-            await asyncio.sleep(2)
+            logger.info("worker: repo %d not ready, requeueing", self.repository_id)
+            await self.requeue()
             return
 
         try:
-            repoinfo = parse_git_url(url)
+            repoinfo = parse_git_url(self.url)
         except GitUrlError:
-            logger.error("repo_change_url: invalid git url %s", url)
+            logger.error("repo_change_url: invalid git self.url %s", self.url)
             return
 
         old_path = repo.src_path
-        repo.url = url
+        repo.url = self.url
         repo.name = repoinfo.name
         session.commit()
         await GitChangeUrl(old_path, repo.name, repo.url)
+
+
+class Worker:
+    """
+    The task worker: cleans up and queues the pending builds at startup, then runs the tasks of the task queue one
+    after the other.
+    """
 
     async def run(self):
         """
@@ -653,83 +710,14 @@ class Worker:
             logger.exception(exc)
 
         while True:
-            session = None
             try:
                 task = await dequeue_task()
                 if task is None:
                     break
 
-                logger.debug("worker: got task {}".format(task))
+                logger.debug("worker: got task %s", task)
                 with Session() as session:
-
-                    handled = False
-                    args = task.get("clone")
-                    if args:
-                        handled = True
-                        await self._clone(args, session)
-
-                    if not handled:
-                        args = task.get("build")
-                        if args:
-                            handled = True
-                            await self._build(args, session)
-
-                    if not handled:
-                        args = task.get("buildlatest")
-                        if args:
-                            handled = True
-                            await self._buildlatest(args, session)
-
-                    if not handled:
-                        args = task.get("src_build")
-                        if args:
-                            handled = True
-                            await self._srcbuild(args, session)
-
-                    if not handled:
-                        args = task.get("rebuild")
-                        if args:
-                            handled = True
-                            await self._rebuild(args, session)
-
-                    if not handled:
-                        args = task.get("schedule")
-                        if args == []:
-                            handled = True
-                            await self._schedule(session)
-
-                    if not handled:
-                        args = task.get("buildenv")
-                        if args:
-                            handled = True
-                            await self._buildenv(args)
-
-                    if not handled:
-                        args = task.get("merge_duplicate_repo")
-                        if args:
-                            handled = True
-                            await self._merge_duplicate_repo(args, session)
-
-                    if not handled:
-                        args = task.get("delete_repo")
-                        if args:
-                            handled = True
-                            await self._delete_repo(args, session)
-
-                    if not handled:
-                        args = task.get("repo_change_url")
-                        if args:
-                            handled = True
-                            await self._repo_change_url(args, session)
-
-                    if not handled:
-                        args = task.get("cleanup")
-                        if args == []:
-                            handled = True
-                            await self._cleanup(args, session)
-
-                    if not handled:
-                        logger.error("worker got unknown task %s", str(task))
+                    await task.run(session)
 
             except Exception as exc:
                 logger.exception(exc)

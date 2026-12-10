@@ -10,7 +10,7 @@ from ..logger import logger
 from ..tools import get_local_tz
 from ..molior.configuration import Configuration
 
-# worker queues
+# worker queues: the tasks of the workers (the task classes with run() are in the worker modules)
 task_queue = asyncio.Queue()
 notification_queue = asyncio.Queue()
 backend_queue = asyncio.Queue()
@@ -46,11 +46,10 @@ async def dequeue_task():
     return await dequeue(task_queue)
 
 
-async def enqueue_aptly(msg):
-    """Adds an aptly message ({name: args}) to the lists of the projectversions it works on (aptly_queue)."""
-    from .aptly_queue import aptly_queue, items_for  # the models import this module
-    for item in items_for(msg):
-        aptly_queue.put(item)
+async def enqueue_aptly(task):
+    """Adds an aptly task (aptly_queue.AptlyTask) to the lists of the projectversions it works on."""
+    from .aptly_queue import aptly_queue  # the models import this module
+    aptly_queue.put(task)
 
 
 async def enqueue_notification(msg):
@@ -94,7 +93,8 @@ async def buildlog_writer(build_id):
             while True:
                 msg = await dequeue(buildlogs[build_id])
                 if msg is None:
-                    await enqueue_backend({"logging_done": build_id})
+                    from .scheduler import scheduler  # the scheduler imports this module
+                    await scheduler.build_logging_done(build_id)
                     continue
                 elif msg is False:
                     break

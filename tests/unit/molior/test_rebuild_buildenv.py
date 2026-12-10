@@ -111,7 +111,7 @@ def test_rebuild_creates_a_new_mirror_build_with_new_chroot_builds(db, is_locked
     assert sorted((c.architecture, c.build_id) for c in chroots) == sorted((b.architecture, b.id) for b in chroot_builds)
     assert not any(c.ready for c in chroots)
     assert mirror.mirror_state == "updating"
-    assert sorted(c.args[0]["buildenv"][1] for c in enqueue_task.call_args_list) == sorted(b.id for b in chroot_builds)
+    assert sorted(c.args[0].build_id for c in enqueue_task.call_args_list) == sorted(b.id for b in chroot_builds)
 
 
 def test_rebuild_removes_duplicate_chroot_entries(db):

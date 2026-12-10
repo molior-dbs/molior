@@ -1,6 +1,6 @@
 """
 Retention of builds (molior/molior/worker_aptly.py): after the publish of a deb build (retention_cleanup) and in the
-weekly cleanup (weekly_cleanup_selection, AptlyWorker._cleanup).
+weekly cleanup (weekly_cleanup_selection, CleanupTask).
 
 A version is successful if all its deb builds (all architectures) are successful. The newest
 retention_successful_builds successful versions of a source are kept in a projectversion, the older ones are deleted.
@@ -86,7 +86,7 @@ def version(db, repo, ver, debs, is_ci=False, days_ago=0):
 
 
 def publish(db, deb):
-    """retention_cleanup in the publish of deb, then the selected builds are deleted as in _publish."""
+    """retention_cleanup in the publish of deb, then the selected builds are deleted as in the publish batch."""
     deb.buildstate = "publishing"
     db.commit()
     with patch.object(worker_aptly, "buildlog", AsyncMock()):
@@ -232,7 +232,7 @@ class InlineExecutor(Executor):
 
 @contextmanager
 def weekly_run(db, remove_ok=True, dryrun="false"):
-    """Runs AptlyWorker._cleanup on the test database, aptly is mocked."""
+    """Runs CleanupTask on the test database, aptly is mocked."""
     db.add(worker_aptly.MetaData(name="cleanup_active", value="true"))
     if dryrun is not None:
         db.add(worker_aptly.MetaData(name="cleanup_dryrun", value=dryrun))
@@ -257,14 +257,13 @@ def weekly_run(db, remove_ok=True, dryrun="false"):
          patch.object(worker_aptly, "DebianRepository", side_effect=repository), \
          patch.object(worker_aptly, "get_aptly_connection", return_value=aptly), \
          patch.object(worker_aptly, "buildlog", AsyncMock()), \
+         patch.object(worker_aptly, "executor", InlineExecutor()), \
          patch.object(publisher, "buildlogtitle", AsyncMock()), \
          patch.object(publisher, "buildlogdone", AsyncMock()), \
          patch("molior.model.build.buildlog_header"), patch("molior.model.build.notify", AsyncMock()), \
          patch("molior.model.build.buildlog", AsyncMock()), patch("molior.model.build.buildlogtitle", AsyncMock()):
-        worker = worker_aptly.AptlyWorker()
         # the selection and the deletes run in the thread pool of the worker; the test session is used in one thread
-        worker.threadexc = InlineExecutor()
-        asyncio.run(worker._cleanup([]))
+        asyncio.run(worker_aptly.CleanupTask().run())
         yield repos, aptly
 
 
