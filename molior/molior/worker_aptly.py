@@ -4,6 +4,7 @@ import operator
 import re
 import time
 from datetime import datetime, timedelta, timezone
+from urllib.parse import quote
 
 from os import mkdir
 from shutil import rmtree
@@ -143,6 +144,14 @@ def mirror_resume_state(tasks, names):
         return "updating", sorted(t["ID"] for t in updates.values())
 
     return None, []
+
+
+def format_size(size):
+    """Returns a byte count as a readable text, e.g. 14.94 GiB."""
+    for unit in ("B", "KiB", "MiB", "GiB"):
+        if size < 1024.0 or unit == "GiB":
+            return "{} B".format(int(size)) if unit == "B" else "{:.2f} {}".format(size, unit)
+        size /= 1024.0
 
 
 def release_file_urls(mirror_url, mirror_dist):
@@ -385,7 +394,7 @@ async def update_mirror(build_id, base_mirror, base_mirror_version, mirror, vers
             continue
         try:
             if await aptly.snapshot_exists(name):
-                task = await aptly.DELETE(f"/snapshots/{name}")
+                task = await aptly.DELETE(f"/snapshots/{quote(name, safe='')}")
                 await aptly.wait_task(task["ID"])
         except Exception as exc:
             logger.warning("mirror update: could not delete old snapshot %s: %s", name, exc)
@@ -473,6 +482,7 @@ async def finalize_mirror(build_id, base_mirror, base_mirror_version,
             session.commit()
             published_sources = None  # set when a published (rolling) mirror is switched to new snapshots
             switch = []
+            totals_logged = False
 
             if mirror_state == "updating":
                 while True:
@@ -486,6 +496,15 @@ async def finalize_mirror(build_id, base_mirror, base_mirror_version,
                                 progress[task_id].update(upd_progress)
                             else:
                                 progress[task_id]["State"] = 3  # mark failed
+
+                    # aptly has the totals of a task once it knows what to download (the detail is empty before)
+                    if not totals_logged and all(progress[task_id]["State"] not in pending
+                                                 or progress[task_id].get("TotalNumberOfPackages", 0) > 0
+                                                 for task_id in task_ids):
+                        totals_logged = True
+                        await build.log("I: downloading {} packages ({})\n".format(
+                            sum(progress[task_id].get("TotalNumberOfPackages", 0) for task_id in task_ids),
+                            format_size(sum(progress[task_id].get("TotalDownloadSize", 0) for task_id in task_ids))))
 
                     # check if at least 1 is queued or running
                     running = False
@@ -575,7 +594,7 @@ async def finalize_mirror(build_id, base_mirror, base_mirror_version,
                         task_ids = []
                         for _, aptly_mirror, _, new in switch:
                             if await aptly.snapshot_exists(new):  # left from an interrupted update
-                                await aptly.wait_task((await aptly.DELETE(f"/snapshots/{new}"))["ID"])
+                                await aptly.wait_task((await aptly.DELETE(f"/snapshots/{quote(new, safe='')}"))["ID"])
                             task_ids.append(await aptly.mirror_snapshot_as(aptly_mirror, new))
                     else:
                         # a snapshot made after the download (e.g. queued before a restart) is used as is
@@ -660,6 +679,7 @@ async def finalize_mirror(build_id, base_mirror, base_mirror_version,
                 task_id = task_ids[0]  # continued after a restart: the publish task found by startup_mirror
 
             if mirror_state == "publishing":
+                totals_logged = False
                 while True:
                     upd_progress = None
                     try:
@@ -674,6 +694,10 @@ async def finalize_mirror(build_id, base_mirror, base_mirror_version,
                         session.commit()
                         # keep the snapshots: they may be published already (aptly refuses to drop those)
                         return
+
+                    if not totals_logged and upd_progress.get("TotalNumberOfPackages", 0) > 0:
+                        totals_logged = True
+                        await build.log("I: publishing {} packages\n".format(upd_progress["TotalNumberOfPackages"]))
 
                     # States:
                     # 0: init, 1: running, 2: success, 3: failed
@@ -719,7 +743,7 @@ async def finalize_mirror(build_id, base_mirror, base_mirror_version,
             # after a switch: the old snapshots are free now, the new ones get the mirror names
             for _, _, old, new in switch:
                 try:
-                    if not await aptly.wait_task((await aptly.DELETE(f"/snapshots/{old}"))["ID"]):
+                    if not await aptly.wait_task((await aptly.DELETE(f"/snapshots/{quote(old, safe='')}"))["ID"]):
                         raise AptlyError("delete task failed", "")
                     if new.endswith("-tmp"):
                         if not await aptly.wait_task(await aptly.snapshot_rename(new, old)):
@@ -768,7 +792,7 @@ async def create_chroots(mirror, build, mirror_project, mirror_version, session)
             projectversion_id=build.projectversion_id,
             parent_id=build.id,
             sourcerepository=None,
-            maintainer=None,
+            maintainer_id=build.maintainer_id,  # the user who started the mirror build
             architecture=arch_name
         )
 

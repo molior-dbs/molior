@@ -65,6 +65,8 @@ export default function MirrorForm({ mirror, copyFrom, defaultName = '', onClose
   const isEdit = !!mirror && !copyFrom;
   const isCopy = !!copyFrom;
   const source = mirror || copyFrom;
+  // only an edit unlocks the mirror itself: a copy is a new mirror, the locked dependents of its source do not matter
+  const lockedDependents = isEdit && mirror.is_locked ? (mirror.locked_dependents ?? []) : [];
 
   const [form, setForm]         = useState(source ? mirrorToForm(source, isCopy) : { ...EMPTY, mirrorname: defaultName });
   const [tab, setTab]           = useState(0);
@@ -129,6 +131,7 @@ export default function MirrorForm({ mirror, copyFrom, defaultName = '', onClose
       rolling: form.rolling,
       autoupdate: form.rolling && form.autoupdate,
       update_interval: Number(form.update_interval),
+      ...(isCopy && { copy_from: `${copyFrom.name}/${copyFrom.version}` }),
     };
   }
 
@@ -387,18 +390,18 @@ export default function MirrorForm({ mirror, copyFrom, defaultName = '', onClose
                 <div className="form-check">
                   <input className="form-check-input" type="checkbox" id="rolling"
                     checked={form.rolling}
-                    disabled={source?.is_locked && source.locked_dependents?.length > 0}
+                    disabled={lockedDependents.length > 0}
                     onChange={e => setForm(f => ({ ...f, rolling: e.target.checked, autoupdate: e.target.checked && f.autoupdate }))} />
                   <label className="form-check-label fw-semibold" htmlFor="rolling">Rolling mirror</label>
                 </div>
                 <small className="text-muted d-block ms-4 mb-3">
                   The mirror is not locked and can be updated again. Without it the mirror is locked.
                 </small>
-                {source?.is_locked && source.locked_dependents?.length > 0 && (
+                {lockedDependents.length > 0 && (
                   <div className="alert alert-warning mb-3">
                     <strong>Mirror is locked.</strong> The following dependent project(s) are also locked and must be unlocked first:
                     <ul className="mb-0 mt-1">
-                      {source.locked_dependents?.map(d => (
+                      {lockedDependents.map(d => (
                         <li key={d.id}>
                           {d.project_name}/{d.name}
                         </li>

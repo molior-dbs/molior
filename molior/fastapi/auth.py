@@ -32,6 +32,7 @@ from ..model.user import User
 from ..model.project import Project
 from ..model.projectversion import ProjectVersion
 from ..model.authtoken import Authtoken
+from ..model.maintainer import Maintainer
 from ..model.metadata import maintenance_active
 from ..model.authtoken_project import Authtoken_Project
 from ..model.userrole import UserRole
@@ -112,6 +113,31 @@ class CurrentUser:
     user_id: int
     is_admin: bool
     auth_token: Optional[str] = None   # hashed token, if token-authenticated
+
+
+def build_maintainer(db: Session, current_user: Optional[CurrentUser]) -> Optional[Maintainer]:
+    """
+    The maintainer row of the user who starts a job (mirror or project create, update, copy, delete), shown as the
+    maintainer of its build. Users without a name are shown with their username; tokens have no user (None).
+    """
+    username = getattr(current_user, "username", None)
+    if not username or getattr(current_user, "auth_token", None):
+        return None
+    user = db.query(User).filter_by(username=username).first()
+    firstname = (user.firstname if user else None) or ""
+    lastname = (user.lastname if user else None) or ""
+    email = (user.email if user else None) or None
+    if not firstname and not lastname:
+        firstname = username
+    maintainer = db.query(Maintainer).filter(
+        Maintainer.firstname == firstname,
+        Maintainer.surname == lastname,
+        Maintainer.email.is_(None) if email is None else Maintainer.email == email,
+    ).first()
+    if not maintainer:
+        maintainer = Maintainer(firstname=firstname, surname=lastname, email=email)
+        db.add(maintainer)
+    return maintainer
 
 
 # ---------------------------------------------------------------------------

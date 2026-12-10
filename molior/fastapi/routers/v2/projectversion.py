@@ -16,7 +16,7 @@ from pydantic import BaseModel
 from sqlalchemy import func, or_, text
 from sqlalchemy.orm import Session, aliased
 
-from ...auth import CurrentUser, authenticated, require_admin, require_role
+from ...auth import CurrentUser, authenticated, build_maintainer, require_admin, require_role
 from sqlalchemy.orm import sessionmaker as _sessionmaker
 from ...db import get_db
 from ....model.database import database
@@ -475,7 +475,7 @@ async def copy_projectversion(
         version=body.name, git_ref=None, ci_branch=None, is_ci=False,
         sourcename=f"Copy Project {pv.project.name}/{pv.name} to {pv.project.name}/{body.name}",
         buildstate="new", buildtype="copy_projectversion", title="Copy Projectversion",
-        sourcerepository=None, maintainer=None,
+        sourcerepository=None, maintainer=build_maintainer(db, current_user),
     )
     db.add(copy_build)
     db.commit()
@@ -736,7 +736,7 @@ async def delete_projectversion(
         version=pv.name, git_ref=None, ci_branch=None, is_ci=False,
         sourcename=f"Delete Project {pv.project.name}/{pv.name}",
         buildstate="new", buildtype="delete_projectversion", title="Delete Projectversion",
-        sourcerepository=None, maintainer=None,
+        sourcerepository=None, maintainer=build_maintainer(db, current_user),
     )
     db.add(delete_build)
     db.commit()
