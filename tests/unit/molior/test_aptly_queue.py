@@ -1,19 +1,44 @@
-"""The queue of the aptly worker (molior/molior/aptly_queue.py): one list of messages per projectversion."""
+"""The queue of the aptly worker (molior/molior/aptly_queue.py): one list of tasks per projectversion."""
 import asyncio
+
+from dataclasses import dataclass
 
 import pytest
 
 # fastapi is in the molior image (molior:dev), not in molior-base:dev
 pytest.importorskip("fastapi")
-from molior.molior.aptly_queue import AptlyItem, AptlyQueue  # noqa: E402
+from molior.molior.aptly_queue import AptlyTask, AptlyQueue  # noqa: E402
+
+
+@dataclass
+class Task(AptlyTask):
+    """A task with the given keys (no database)."""
+
+    name: str
+    task_keys: tuple = ()
+    free: bool = False
+
+    def find_keys(self):
+        return set(self.task_keys)
+
+
+@dataclass
+class Publish(AptlyTask):
+    build_id: int
+    pv: int
+
+    publish = True
+
+    def find_keys(self):
+        return {self.pv}
 
 
 def publish(build_id, pv):
-    return AptlyItem("publish", [build_id], {pv}, build_id, False, [pv])
+    return Publish(build_id, pv)
 
 
 def task(name, *keys):
-    return AptlyItem(name, [], keys)
+    return Task(name, keys)
 
 
 def names(unit):
@@ -93,7 +118,7 @@ def test_abort_runs_at_once():
     queue = AptlyQueue(max_parallel=1)
     queue.put(publish(1, 10))
     queue.next()
-    queue.put(AptlyItem("abort", [1]))
+    queue.put(Task("abort", free=True))
     assert names(queue.next()) == ["abort"]
 
 
@@ -127,7 +152,7 @@ def test_run_publishes_the_waiting_builds_together():
         gate = asyncio.Event()
 
         async def process(items):
-            batches.append([item.build_id or item.name for item in items])
+            batches.append([item.build_id for item in items])
             await gate.wait()
 
         for build_id in (1, 2):

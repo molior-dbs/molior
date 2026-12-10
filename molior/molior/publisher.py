@@ -10,10 +10,12 @@ whose files cannot be prepared fails alone; if adding or republishing fails, all
 import asyncio
 
 from contextvars import ContextVar
+from dataclasses import dataclass, field, replace
 from shutil import rmtree
 
 from ..logger import logger
 from ..ops.aptly import prepare_source, prepare_deb, repo_add, remove_files, delete_buildtask, repository
+from .aptly_queue import AptlyTask, source_projectversions
 from .queues import buildlog, buildlogtitle, buildlogdone
 from .scheduler import scheduler
 
@@ -38,6 +40,41 @@ async def log_done(build_id, no_header_newline):
         logs_done.add(build_id)
         await buildlogtitle(build_id, "Done", no_footer_newline=True, no_header_newline=no_header_newline)
     await buildlogdone(build_id)
+
+
+@dataclass
+class PublishTask(AptlyTask):
+    """
+    The publish of a source or deb build. Queued as one item per projectversion (items): source, projectversions
+    (all projectversions of a source build) are set then. The publishes at the head of the list of a projectversion
+    run together (Publisher.run_items); without a projectversion it runs alone (Publisher.publish_alone).
+    """
+
+    build_id: int
+    source: bool = field(default=False, repr=False)
+    projectversions: list = field(default_factory=list, repr=False)
+
+    publish = True
+
+    def items(self):
+        with Session() as session:
+            build = session.query(Build).filter(Build.id == self.build_id).first()
+            if not build:
+                logger.error("aptly queue: build with id %d not found", self.build_id)
+                return []
+            if build.buildtype == "source":
+                projectversions = source_projectversions(build)
+                if not projectversions:
+                    return [replace(self, source=True)]
+                items = [replace(self, source=True, projectversions=projectversions) for _ in projectversions]
+                for item, pv_id in zip(items, projectversions):
+                    item.keys = frozenset({pv_id})
+                return items
+            if not build.projectversion_id:
+                return [replace(self)]
+            item = replace(self, projectversions=[build.projectversion_id])
+            item.keys = frozenset({build.projectversion_id})
+            return [item]
 
 
 class SourcePublish:
@@ -135,7 +172,6 @@ class Publisher:
                 return
             source = build.buildtype == "source"
             if source:
-                from .aptly_queue import source_projectversions
                 projectversions = source_projectversions(build)
             else:
                 projectversions = [build.projectversion_id] if build.projectversion_id else []

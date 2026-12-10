@@ -17,6 +17,8 @@ HTTPException = fastapi.HTTPException
 from molior.fastapi.routers.v2 import build as build_router  # noqa: E402
 from molior.model.build import Build  # noqa: E402
 from molior.molior import scheduler as scheduler_module  # noqa: E402
+from molior.molior.worker import RebuildTask  # noqa: E402
+from molior.molior.worker_aptly import InitMirrorTask, UpdateMirrorTask  # noqa: E402
 
 
 class FakeBuild:
@@ -67,7 +69,7 @@ def test_retry_restarts_only_the_failed_chroots():
     result, enqueue_task, enqueue_aptly, db = retry(build)
     assert result == "Rebuild triggered"
     assert [c.args[0] for c in enqueue_task.call_args_list] == [
-        {"rebuild": [103, "build_failed"]}, {"rebuild": [104, "build_failed"]}]
+        RebuildTask(103, "build_failed"), RebuildTask(104, "build_failed")]
     assert [c.buildstate for c in build.children] == ["successful", "successful", "needs_build", "needs_build"]
     assert build.buildstate == "building"
     enqueue_aptly.assert_not_called()
@@ -77,17 +79,17 @@ def test_retry_restarts_only_the_failed_chroots():
 def test_retry_publish_failed_chroot():
     build = mirror_build(chroot_states=("publish_failed", "successful"))
     _, enqueue_task, _, _ = retry(build)
-    enqueue_task.assert_called_once_with({"rebuild": [101, "publish_failed"]})
+    enqueue_task.assert_called_once_with(RebuildTask(101, "publish_failed"))
 
 
-@pytest.mark.parametrize("mirror_state,task", [("error", "update_mirror"), ("init_error", "init_mirror"),
-                                               ("new", "init_mirror")])
+@pytest.mark.parametrize("mirror_state,task", [("error", UpdateMirrorTask), ("init_error", InitMirrorTask),
+                                               ("new", InitMirrorTask)])
 def test_retry_without_failed_chroots_starts_the_mirror_update(mirror_state, task):
     build = mirror_build(mirror_state=mirror_state, chroot_states=())
     result, enqueue_task, enqueue_aptly, _ = retry(build)
     assert result == "Mirror update started"
     # the retry continues the failed mirror build
-    enqueue_aptly.assert_called_once_with({task: [30879, 100]})
+    enqueue_aptly.assert_called_once_with(task(30879, 100))
     enqueue_task.assert_not_called()
 
 
@@ -95,7 +97,7 @@ def test_retry_of_a_locked_failed_mirror():
     """a mirror that is not rolling is locked when it is created, its failed first update can be retried"""
     build = mirror_build(chroot_states=(), is_locked=True)
     _, _, enqueue_aptly, _ = retry(build)
-    enqueue_aptly.assert_called_once_with({"update_mirror": [30879, 100]})
+    enqueue_aptly.assert_called_once_with(UpdateMirrorTask(30879, 100))
     db_build = SimpleNamespace(buildtype="mirror", title="Update Mirror", buildstate="build_failed",
                                projectversion=build.projectversion)
     assert Build.can_rebuild(db_build, None, None) is True
@@ -125,5 +127,5 @@ def test_rebuild_endpoint_uses_the_mirror_retry():
     with patch.object(scheduler_module, "enqueue_task", AsyncMock()) as enqueue_task, \
             patch.object(scheduler_module, "enqueue_aptly", AsyncMock()):
         asyncio.run(build_router.rebuild_build(100, user, db))
-    assert {"rebuild": [100, "build_failed"]} not in [c.args[0] for c in enqueue_task.call_args_list]
+    assert RebuildTask(100, "build_failed") not in [c.args[0] for c in enqueue_task.call_args_list]
     assert enqueue_task.call_count == 2

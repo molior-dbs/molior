@@ -1,10 +1,10 @@
 """
-The queue of the aptly worker: one list of messages per projectversion (mirrors are projectversions too).
+The queue of the aptly worker: one list of tasks per projectversion (mirrors are projectversions too).
 
-A worker takes the messages of one projectversion: all publishes waiting one after the other at the head of its list
-(at most publish_batch_size), published together in one batch, or the next other message. The projectversions are
+A worker takes the tasks of one projectversion: all publishes waiting one after the other at the head of its list
+(at most publish_batch_size), published together in one batch, or the next other task. The projectversions are
 served round robin, so a projectversion with many builds does not hold back the others. A projectversion is busy
-while a worker works on it, the messages arriving meanwhile wait in its list.
+while a worker works on it, the tasks arriving meanwhile wait in its list.
 """
 
 import asyncio
@@ -15,45 +15,44 @@ from sqlalchemy import func
 
 from ..logger import logger
 from ..tools import db2array
-from ..model.database import Session
-from ..model.build import Build
 from ..model.project import Project
 from ..model.projectversion import ProjectVersion
 
 MAX_PARALLEL_DEFAULT = 4
 PUBLISH_BATCH_SIZE_DEFAULT = 50
 
-PUBLISH = ("publish", "src_publish")
-FREE = ("abort", "abort_projectversion")  # database only: they run at once, the publish batch checks the states again
-ALONE = ("cleanup",)
 
-
-class AptlyItem:
+class AptlyTask:
     """
-    One message of the aptly queue.
+    A task of the aptly worker (the subclasses are dataclasses, their fields are the arguments).
 
-    keys: the ids of the projectversions (or mirrors) it works on; none: it runs alone (no other message at the same
-        time), unless it is free (runs at once, without a key).
-    build_id, source, projectversions: a publish of a deb build (source False) or a source build (source True; one
-        item per projectversion, projectversions: all projectversions of the source build).
+    run(): does the work. It may return a future (the publish of a mirror after its update): the keys stay busy until
+        it ends.
+    find_keys(): the ids of the projectversions (or mirrors) it works on, found when it is queued; none: it runs alone
+        (no other task at the same time). If they cannot be found, it runs alone and run() finds the error.
+    free: runs at once, without a key (abort: database only, the publish batch checks the states again).
+    publish: a publish (publisher.PublishTask), the publishes at the head of a list run together in one batch.
     """
 
-    def __init__(self, name, args, keys=(), build_id=None, source=False, projectversions=()):
-        self.name = name
-        self.args = args
-        self.keys = frozenset(keys)
-        self.free = name in FREE
-        self.build_id = build_id
-        self.source = source
-        self.projectversions = list(projectversions)
-        self.number = None  # arrival order
+    free = False
+    publish = False
+    keys = frozenset()
+    number = None  # arrival order, set by the queue
 
-    @property
-    def publish(self):
-        return self.name in PUBLISH
+    def find_keys(self):
+        return set()
 
-    def __repr__(self):
-        return "<AptlyItem %s %s keys %s>" % (self.name, self.args, sorted(self.keys))
+    def items(self):
+        """The queue items of the task: the task itself, with its keys."""
+        if not self.free:
+            try:
+                self.keys = frozenset(self.find_keys())
+            except Exception as exc:
+                logger.warning("aptly queue: projectversions of %s not found (%s), it runs alone", self, exc)
+        return [self]
+
+    async def run(self):
+        raise NotImplementedError
 
 
 class AptlyQueue:
@@ -89,7 +88,12 @@ class AptlyQueue:
 
     # ------------------------------------------------------------ adding
 
-    def put(self, item):
+    def put(self, task):
+        """Adds a task (AptlyTask) to the lists of the projectversions it works on."""
+        for item in task.items():
+            self._put_item(item)
+
+    def _put_item(self, item):
         item.number = next(self._numbers)
         if item.free:
             self.free.append(item)
@@ -162,12 +166,13 @@ class AptlyQueue:
         return None
 
     def _start(self, items, keys):
+        # the items are at the heads of their lists (the tasks compare by value: removed by position)
         for item in items:
-            if item in self.alone:
-                self.alone.remove(item)
+            if not item.keys:
+                self.alone.pop(0)
                 self.alone_running = True
             for key in item.keys:
-                self.keys[key].remove(item)
+                self.keys[key].pop(0)
                 if not self.keys[key]:
                     del self.keys[key]
                     self.order.remove(key)
@@ -220,7 +225,7 @@ class AptlyQueue:
             try:
                 hold = await process(items)
             except Exception as exc:
-                logger.error("aptly worker: %s failed", items[0].name)
+                logger.error("aptly worker: %s failed", items[0])
                 logger.exception(exc)
             finally:
                 if not items[0].free:
@@ -249,7 +254,7 @@ class AptlyQueue:
 aptly_queue = AptlyQueue()
 
 
-# ------------------------------------------------------------ the keys of the messages
+# ------------------------------------------------------------ the keys of the tasks
 
 def build_projectversions(build):
     """The ids of the projectversions a build (top, source or deb build) is published in, none if build is None."""
@@ -287,55 +292,3 @@ def projectversion_id(session, project_name, project_version):
     if not pv:
         raise Exception("projectversion %s/%s not found" % (project_name, project_version))
     return pv.id
-
-
-def items_for(msg):
-    """
-    The queue items of an aptly message ({name: args}). If the keys cannot be found, the message runs alone (the
-    handler finds the error).
-    """
-    name, args = next(iter(msg.items()), (None, None))
-    if name is None:
-        return []
-    try:
-        if name in PUBLISH:
-            return publish_items(name, args)
-        return [AptlyItem(name, args, message_keys(name, args))]
-    except Exception as exc:
-        logger.warning("aptly queue: projectversions of %s %s not found (%s), it runs alone", name, args, exc)
-        return [AptlyItem(name, args)]
-
-
-def publish_items(name, args):
-    """A deb build: one item; a source build: one item per projectversion."""
-    build_id = args[0]
-    with Session() as session:
-        build = session.query(Build).filter(Build.id == build_id).first()
-        if not build:
-            logger.error("aptly queue: build with id %d not found", build_id)
-            return []
-        if build.buildtype == "source":
-            projectversions = source_projectversions(build)
-            if not projectversions:
-                return [AptlyItem(name, args, build_id=build_id, source=True)]
-            return [AptlyItem(name, args, {pv_id}, build_id, True, projectversions) for pv_id in projectversions]
-        if not build.projectversion_id:
-            return [AptlyItem(name, args, build_id=build_id)]
-        return [AptlyItem(name, args, {build.projectversion_id}, build_id, False, [build.projectversion_id])]
-
-
-def message_keys(name, args):
-    """The projectversions (or mirrors) a message works on; none: it runs alone."""
-    if name in ALONE or name in FREE:
-        return set()
-    if name in ("init_mirror", "update_mirror", "delete_mirror", "delete_repository", "publish_s3", "remove_s3"):
-        return {args[0]}
-    with Session() as session:
-        if name == "delete_build":
-            build = session.query(Build).filter(Build.id == args[0]).first()
-            return build_projectversions(build)
-        if name == "init_repository":
-            return {projectversion_id(session, args[2], args[3])}
-        if name == "snapshot_repository":
-            return {projectversion_id(session, args[2], args[3]), args[6]}
-    raise Exception("unknown aptly message")

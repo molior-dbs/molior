@@ -1,5 +1,5 @@
 """
-Tests for AptlyWorker._abort / _abort_projectversion (molior/molior/worker_aptly.py).
+Tests for AbortTask / AbortProjectversionTask (molior/molior/worker_aptly.py).
 
 The heavy imports are replaced by stubs, the real source file is loaded.
 """
@@ -120,7 +120,6 @@ def env():
         module = importlib.util.module_from_spec(spec)
         sys.modules["molior.molior.worker_aptly"] = module
         spec.loader.exec_module(module)
-        state.worker = module.AptlyWorker()
         state.session = session
         state.module = module
         yield state
@@ -194,13 +193,18 @@ def test_abort_projectversion_needs_publish_becomes_publish_failed(env):
     env.module.Build = MagicMock()
     env.module.Session = lambda: AbortSession([debs, sources])
 
-    asyncio.run(env.worker._abort_projectversion([7]))
+    asyncio.run(env.module.AbortProjectversionTask(7).run())
 
     assert [d.buildstate for d in debs] == ["publish_failed", "build_failed", "build_failed",
                                             "build_failed", "publish_failed"]
     assert [s.buildstate for s in sources] == ["publish_failed", "build_failed", "publish_failed"]
     # only the build on a node is aborted there
-    assert [c for c in env.calls if c[0] == "enqueue_backend"] == [("enqueue_backend", {"abort": 4})]
+    assert backend_tasks(env) == ["AbortBuildJobTask(build_id=4)"]
+
+
+def backend_tasks(env):
+    """the tasks queued for the backend worker"""
+    return [repr(c[1]) for c in env.calls if c[0] == "enqueue_backend"]
 
 
 def srcbuild_with_debs(states, src_state="successful"):
@@ -216,7 +220,7 @@ def abort_single(env, top):
     session = FakeSession({40: top})
     session.delete = lambda obj: None
     env.module.Session = lambda: session
-    asyncio.run(env.worker._abort([40]))
+    asyncio.run(env.module.AbortTask(40).run())
 
 
 def test_abort_top_build_needs_publish_becomes_publish_failed(env):
@@ -224,7 +228,7 @@ def test_abort_top_build_needs_publish_becomes_publish_failed(env):
     abort_single(env, top)
     assert [d.buildstate for d in src.children] == ["publish_failed", "build_failed", "building", "successful"]
     assert top.buildstate == "build_failed"
-    assert [c for c in env.calls if c[0] == "enqueue_backend"] == [("enqueue_backend", {"abort": 62})]
+    assert backend_tasks(env) == ["AbortBuildJobTask(build_id=62)"]
 
 
 def test_abort_top_build_source_waiting_for_publish(env):
@@ -241,7 +245,7 @@ def test_abort_of_a_waiting_build_logs_the_reason(env, state):
     session = FakeSession({40: top})
     session.delete = lambda obj: None
     env.module.Session = lambda: session
-    asyncio.run(env.worker._abort([40, "E: aborting build: build order dependency dep failed (build 9)\n"]))
+    asyncio.run(env.module.AbortTask(40, "E: aborting build: build order dependency dep failed (build 9)\n").run())
     assert src.children[0].buildstate == "build_failed"
     assert top.buildstate == "build_failed"
     assert ("buildlog", 40, "E: aborting build: build order dependency dep failed (build 9)\n") in env.calls
@@ -254,7 +258,7 @@ def test_abort_of_a_build_which_does_not_wait_any_more_is_skipped(env):
     session = FakeSession({40: top})
     session.delete = lambda obj: None
     env.module.Session = lambda: session
-    asyncio.run(env.worker._abort([40, "E: aborting build: build order dependency dep failed (build 9)\n"]))
+    asyncio.run(env.module.AbortTask(40, "E: aborting build: build order dependency dep failed (build 9)\n").run())
     assert [d.buildstate for d in src.children] == ["build_failed", "building"]
     assert top.buildstate == "building"
     assert env.calls == []

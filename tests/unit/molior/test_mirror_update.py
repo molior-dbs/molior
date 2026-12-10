@@ -11,6 +11,7 @@ import pytest
 
 from molior.molior import mirror_update
 from molior.molior import scheduler as scheduler_module
+from molior.molior.worker_aptly import InitMirrorTask, UpdateMirrorTask
 
 
 class FakeBuild:
@@ -77,18 +78,18 @@ def test_update_of_a_ready_mirror_creates_a_build():
     assert (new.buildtype, new.title, new.sourcename, new.version, new.projectversion_id, new.buildstate) == (
         "mirror", "Update Mirror", "Update Mirror docker/1", "1", 7, "new")
     assert new.states == ["created"]
-    enqueue_aptly.assert_called_once_with({"update_mirror": [7, 200]})
+    enqueue_aptly.assert_called_once_with(UpdateMirrorTask(7, 200))
 
 
-@pytest.mark.parametrize("state,task", [("error", "update_mirror"), ("init_error", "init_mirror"),
-                                        ("new", "init_mirror")])
+@pytest.mark.parametrize("state,task", [("error", UpdateMirrorTask), ("init_error", InitMirrorTask),
+                                        ("new", InitMirrorTask)])
 def test_failed_mirror_reuses_its_build(state, task):
     old = FakeBuild(id=100, startstamp="start", endstamp="end", title="Copy Mirror")
     build_id, db, enqueue_aptly = start(state, reusable=old)
     assert build_id == 100
     db.add.assert_not_called()
     assert (old.startstamp, old.endstamp, old.states) == (None, None, ["resumed"])
-    enqueue_aptly.assert_called_once_with({task: [7, 100]})
+    enqueue_aptly.assert_called_once_with(task(7, 100))
     # the retry keeps the title of the build (the header of the new log)
     assert old.title == "Copy Mirror"
 
@@ -98,13 +99,13 @@ def test_failed_mirror_without_a_build_gets_one():
     assert build_id == 200
     db.add.assert_called_once()
     assert db.add.call_args.args[0].title == "Update Mirror"
-    enqueue_aptly.assert_called_once_with({"update_mirror": [7, 200]})
+    enqueue_aptly.assert_called_once_with(UpdateMirrorTask(7, 200))
 
 
 def test_new_build_of_a_mirror_init_is_titled_create_mirror():
     _, db, enqueue_aptly = start("init_error")
     assert db.add.call_args.args[0].title == "Create Mirror"
-    enqueue_aptly.assert_called_once_with({"init_mirror": [7, 200]})
+    enqueue_aptly.assert_called_once_with(InitMirrorTask(7, 200))
 
 
 def test_reuse_starts_a_new_build_log():
@@ -121,10 +122,10 @@ def test_given_build():
     db.query.assert_not_called()
     db.add.assert_not_called()
     assert build.states == ["resumed"]
-    enqueue_aptly.assert_called_once_with({"update_mirror": [7, 100]})
+    enqueue_aptly.assert_called_once_with(UpdateMirrorTask(7, 100))
 
 
 def test_edit_inits_only_after_init_error():
     """the mirror edit (PUT /api2/mirror) updates a new mirror, 1.4 behaviour"""
     _, _, enqueue_aptly = start("new", reusable=FakeBuild(id=100), init_states=("init_error",))
-    enqueue_aptly.assert_called_once_with({"update_mirror": [7, 100]})
+    enqueue_aptly.assert_called_once_with(UpdateMirrorTask(7, 100))

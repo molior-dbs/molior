@@ -9,9 +9,18 @@ import asyncio
 import importlib
 import sys
 
+from dataclasses import dataclass, fields
+
 import pytest
 
 from unittest.mock import MagicMock, patch
+
+
+@dataclass
+class PublishTask:
+    """stands in for publisher.PublishTask (publisher.py imports the real models)"""
+
+    build_id: int
 
 
 class Col:
@@ -109,6 +118,7 @@ def run_worker(function, builds):
         "molior.ops": MagicMock(),
         "molior.molior.configuration": MagicMock(),
         "molior.molior.queues": MagicMock(enqueue_aptly=enqueue_aptly, enqueue_task=enqueue_task),
+        "molior.molior.publisher": MagicMock(PublishTask=PublishTask),
         "molior.model.database": MagicMock(Session=lambda: session),
         "molior.model.build": MagicMock(Build=StubBuild),
         "molior.model.chroot": MagicMock(),
@@ -279,15 +289,15 @@ def test_needs_publish_builds_are_queued_in_id_order_then_the_scheduler_runs():
     builds[-1].parent = FakeBuild(99, "building", "build")
     builds[-5].parent = FakeBuild(98, "build_failed", "build")
     session, queued = run_worker("queue_pending_builds", builds)
-    assert queued == [
-        ("aptly", {"src_publish": [5]}),
-        ("aptly", {"src_publish": [10]}),
-        ("aptly", {"publish": [20]}),
-        ("aptly", {"publish": [30]}),
-        ("task", {"rebuild": [50, "build_failed", False]}),
-        ("task", {"rebuild": [51, "build_failed", False]}),
-        ("task", {"rebuild": [54, "build_failed", False]}),
-        ("task", {"schedule": []}),
+    assert [(queue, repr(task)) for queue, task in queued] == [
+        ("aptly", "PublishTask(build_id=5)"),
+        ("aptly", "PublishTask(build_id=10)"),
+        ("aptly", "PublishTask(build_id=20)"),
+        ("aptly", "PublishTask(build_id=30)"),
+        ("task", "RebuildTask(build_id=50, oldstate='build_failed', schedule=False)"),
+        ("task", "RebuildTask(build_id=51, oldstate='build_failed', schedule=False)"),
+        ("task", "RebuildTask(build_id=54, oldstate='build_failed', schedule=False)"),
+        ("task", "ScheduleTask()"),
     ]
     assert session.commits == 0
     assert all(b.buildstate in ["needs_publish", "successful", "needs_build", "new"] for b in builds)
@@ -295,10 +305,10 @@ def test_needs_publish_builds_are_queued_in_id_order_then_the_scheduler_runs():
 
 def test_scheduler_runs_also_if_nothing_waits_for_publishing():
     session, queued = run_worker("queue_pending_builds", [FakeBuild(1, "needs_build", "deb")])
-    assert queued == [("task", {"schedule": []})]
+    assert [(queue, repr(task)) for queue, task in queued] == [("task", "ScheduleTask()")]
 
 
-# ---------------------------------------------------------------- retry of a failed source build (Worker._rebuild)
+# ---------------------------------------------------------------- retry of a failed source build (RebuildTask)
 
 class FakeRepo:
     def __init__(self, state):
@@ -337,7 +347,7 @@ class ChrootSession(FakeSession):
 
 
 def run_rebuild(build, oldstate, chroot=None):
-    """Runs Worker()._rebuild([id, oldstate]) for one build. Returns the queued tasks and the started source builds.
+    """Runs RebuildTask(id, oldstate) for one build. Returns the queued tasks and the started source builds.
     chroot: the chroot entry of a chroot build."""
     session = ChrootSession([build], chroot) if chroot else FakeSession([build])
     queued = []
@@ -360,6 +370,7 @@ def run_rebuild(build, oldstate, chroot=None):
         "molior.ops": MagicMock(BuildSourcePackage=build_source_package),
         "molior.molior.configuration": MagicMock(Configuration=lambda *a: MagicMock(max_parallel_source_builds=2)),
         "molior.molior.queues": MagicMock(enqueue_aptly=enqueue_aptly, enqueue_task=enqueue_task),
+        "molior.molior.publisher": MagicMock(PublishTask=PublishTask),
         "molior.model.database": MagicMock(Session=lambda: session),
         "molior.model.build": MagicMock(Build=StubBuild),
         "molior.model.chroot": MagicMock(Chroot=StubChroot),
@@ -374,7 +385,7 @@ def run_rebuild(build, oldstate, chroot=None):
 
         async def run():
             with patch.object(worker.asyncio, "sleep", no_sleep):
-                await worker.Worker()._rebuild([build.id, oldstate], session)
+                await worker.RebuildTask(build.id, oldstate).run(session)
             for _ in range(5):
                 await real_sleep(0)  # let the ensure_future task (run_source_build) run
 
@@ -385,8 +396,8 @@ def run_rebuild(build, oldstate, chroot=None):
 
 def test_retry_of_failed_source_starts_the_source_build():
     """
-    Regression: the retry API sets the source to needs_build before it queues the rebuild; _rebuild queued a
-    src_build task and _srcbuild dropped it (it only accepts new and build_failed), the source never started.
+    The retry API sets the source to needs_build before it queues the rebuild; a source build task would drop it (it
+    only accepts new and build_failed): the rebuild starts the source build itself.
     """
     src = FakeLogBuild(1, "needs_build", "source")
     queued, started = run_rebuild(src, "build_failed")
@@ -408,7 +419,8 @@ def test_retry_of_source_with_busy_repo_is_requeued():
     src = FakeLogBuild(1, "needs_build", "source", repo_state="busy")
     queued, started = run_rebuild(src, "build_failed")
     assert started == []
-    assert queued == [("task", {"rebuild": [1, "build_failed"]})]
+    assert [(queue, repr(task)) for queue, task in queued] == [
+        ("task", "RebuildTask(build_id=1, oldstate='build_failed', schedule=True)")]
     assert src.logs == []         # the log is started again when the retry runs
 
 
@@ -421,7 +433,7 @@ def test_retry_of_publish_failed_source_only_publishes():
     src.set_needs_publish = set_needs_publish
     queued, started = run_rebuild(src, "publish_failed")
     assert started == []
-    assert queued == [("aptly", {"src_publish": [1]})]
+    assert [(queue, repr(task)) for queue, task in queued] == [("aptly", "PublishTask(build_id=1)")]
     assert src.buildstate == "needs_publish"
 
 
@@ -462,7 +474,8 @@ def test_retry_of_a_chroot_build_makes_the_build_environment_not_ready(oldstate)
     assert chroot.basemirror.mirror_state == "updating"
     args = [5, 1, "trixie", chroot.basemirror.project.name, "13", "amd64", "main", "http://aptly/trixie/13",
             "http://aptly/molior.asc"]
-    assert [task for _, task in queued] == [{"buildenv": args}]
+    assert [(type(task).__name__, [getattr(task, f.name) for f in fields(task)]) for _, task in queued] == [
+        ("BuildEnvTask", args)]
 
 
 # ---------------------------------------------------------------- source build slots (max_parallel_source_builds)

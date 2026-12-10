@@ -16,6 +16,7 @@ import pytest
 pytest.importorskip("fastapi")
 from molior.fastapi.routers.v2 import projectversion as pv_router  # noqa: E402
 from molior.molior import scheduler as scheduler_module  # noqa: E402
+from molior.molior.publisher import PublishTask  # noqa: E402
 
 BUILD_ID, SRCBUILD_ID, PV_ID = 100, 101, 7
 
@@ -161,7 +162,7 @@ def test_upload_for_an_architecture_of_the_projectversion(tmp_path):
     debbuild = FakeBuild.created[0]
     for name in UPLOAD:
         assert (tmp_path / "buildout" / str(debbuild.id) / name).exists()
-    enqueue_aptly.assert_any_call({"publish": [debbuild.id]})
+    enqueue_aptly.assert_any_call(PublishTask(debbuild.id))
 
 
 def test_deb_of_another_architecture_is_skipped(tmp_path):

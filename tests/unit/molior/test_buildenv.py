@@ -167,7 +167,7 @@ def test_success_makes_mirror_ready():
     assert mirror_build.buildstate == "successful"
     assert mirror.mirror_state == "ready"
     assert chroot.ready is True
-    assert queued == [{"schedule": []}]
+    assert [repr(task) for task in queued] == ["ScheduleTask()"]
 
 
 @pytest.mark.parametrize("state", ["new", "scheduled", "needs_build", "building", "needs_publish", "publishing"])

@@ -27,10 +27,9 @@ for _module in pkgutil.iter_modules(molior.model.__path__):
 from molior.model.build import Build  # noqa: E402
 from molior.model.project import Project  # noqa: E402
 from molior.model.projectversion import ProjectVersion  # noqa: E402
-from molior.molior import aptly_queue as queue_module  # noqa: E402
 from molior.molior import publisher as publisher_module  # noqa: E402
 from molior.molior import worker_aptly  # noqa: E402
-from molior.molior.aptly_queue import AptlyItem, AptlyQueue  # noqa: E402
+from molior.molior.aptly_queue import AptlyQueue  # noqa: E402
 
 NOW = datetime.now(timezone.utc)
 
@@ -92,7 +91,7 @@ class Publishing:
         self.queue = queue
         self.repos = repos
         self.fail_prepare = set()
-        self.events = []  # the other messages, with the number of republishes before them
+        self.events = []  # the other tasks, with the number of republishes before them
         self.runner = None
 
     def repo(self, name):
@@ -102,20 +101,27 @@ class Publishing:
         if items[0].publish:
             await self.publisher.run_items(items)
         else:
-            self.events.append((items[0].name, sum(len(r.republished) for r in self.repos.values())))
+            self.events.append((items[0], sum(len(r.republished) for r in self.repos.values())))
 
     def start(self):
         self.runner = asyncio.ensure_future(self.queue.run(self.process))
 
     def publish(self, build_id):
-        """As enqueue_aptly: the items of the publish message in the lists of their projectversions."""
-        for item in queue_module.items_for({"publish": [build_id]}):
-            self.queue.put(item)
+        """As scheduler.publish: the publish task in the lists of its projectversions."""
+        self.queue.put(publisher_module.PublishTask(build_id))
 
     async def join(self):
         await until(lambda: not self.queue.pending())
         self.queue.stop()
         await asyncio.wait_for(self.runner, 5)
+
+
+def delete_build(build_id, pv_id):
+    """A DeleteBuildTask in the list of the projectversion (the test does not run it)."""
+    task = worker_aptly.DeleteBuildTask(build_id)
+    task.keys = frozenset({pv_id})
+    task.find_keys = lambda: task.keys
+    return task
 
 
 @contextmanager
@@ -136,7 +142,6 @@ def publishing(db, batch_size=50):
     schedule = AsyncMock()
     with patch.object(publisher_module, "Session", lambda: DbSession(db)), \
          patch.object(worker_aptly, "Session", lambda: DbSession(db)), \
-         patch.object(queue_module, "Session", lambda: DbSession(db)), \
          patch.object(publisher_module, "repository", repository), \
          patch.object(publisher_module, "prepare_deb", prepare_deb), \
          patch.object(publisher_module, "prepare_source", prepare_source), \
@@ -347,7 +352,7 @@ def test_abort_while_the_batch_runs_wins(db):
         ctx.start()
         ctx.publish(debs[0].id)
         await until(lambda: repo.added)
-        await worker_aptly.AptlyWorker()._abort([top_id])
+        await worker_aptly.AbortTask(top_id).run()
         repo.hold.set()
         await ctx.join()
 
@@ -428,7 +433,7 @@ def test_publish_after_another_message_of_the_projectversion_keeps_the_order(db)
         await until(lambda: repo.added)
         # while the first batch runs: publish, delete, publish
         ctx.publish(debs[1].id)
-        ctx.queue.put(AptlyItem("delete_build", [100], {pv.id}))
+        ctx.queue.put(delete_build(100, pv.id))
         ctx.publish(debs[2].id)
         repo.hold.set()
         await ctx.join()
@@ -436,5 +441,5 @@ def test_publish_after_another_message_of_the_projectversion_keeps_the_order(db)
 
     with publishing(db) as ctx:
         repo = asyncio.run(run(ctx))
-        assert ctx.events == [("delete_build", 2)]
+        assert ctx.events == [(delete_build(100, pv.id), 2)]
     assert repo.added == [deb_files(debs[:1]), deb_files(debs[1:2]), deb_files(debs[2:])]

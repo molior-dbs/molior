@@ -82,4 +82,5 @@ def test_copy_build_is_created_before_the_rebuilds(db):
     assert len(result["rebuild_ids"]) == 2
     assert all(result["build_id"] < rebuild_id for rebuild_id in result["rebuild_ids"])
     # the rebuilds are started after the copy (init_repository)
-    assert enqueue.await_args.args[0]["init_repository"][-2:] == [result["rebuild_ids"], result["build_id"]]
+    task = enqueue.await_args.args[0]
+    assert [task.trigger_builds, task.build_id] == [result["rebuild_ids"], result["build_id"]]
