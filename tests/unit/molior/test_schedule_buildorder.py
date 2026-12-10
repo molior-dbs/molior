@@ -391,3 +391,40 @@ def test_chroot_not_ready_is_written_once(logs):
         assert asyncio.run(deb_build.chroot_ready(build, session)) is False
         assert asyncio.run(deb_build.chroot_ready(build, session)) is False
     build.log.assert_awaited_once_with("E: build environment not found: amd64 trixie/13\n")
+
+
+def test_builds_with_waiting_builds_are_scheduled_first(db, logs):
+    """the build most builds wait for directly gets a build slot first; the number is its priority"""
+    pv, _ = make_projectversion(db)
+    leaf = make_deb_build(db, pv, None, sourcename="leaf")
+    root = make_dependency(db, pv, name="root", deb_state="needs_build")
+    waiting = [make_deb_build(db, pv, ["root"], sourcename="waiting"),
+               make_deb_build(db, pv, ["root"], sourcename="not-built-yet", state="new")]
+    for build in waiting:  # builddeps is only in memory, the commit of the next build expired it
+        set_committed_value(build.keep, "builddeps", ["root"])
+    schedule = run_scheduler(db)
+    assert [(c.args[0], c.args[2]) for c in schedule.await_args_list] == [(root, 2), (leaf, 0)]
+    assert ("log", "I: 2 builds wait for this build\n") in logs[root.id]
+
+
+def test_priority_counts_the_waiting_builds_of_the_architectures_which_need_the_build(db, logs):
+    """the arm64 build of the dependency counts only the arm64 builds waiting for it"""
+    pv, _ = make_projectversion(db)
+    dep = make_arch_dependency(db, pv, {"amd64": "needs_build", "arm64": "needs_build"}, has_arch_all=True)
+    waiting = [make_deb_build(db, pv, ["test-track"], sourcename="a", arch="amd64", state="new"),
+               make_deb_build(db, pv, ["test-track"], sourcename="b", arch="arm64", state="new")]
+    for build in waiting:
+        set_committed_value(build.keep, "builddeps", ["test-track"])
+    schedule = run_scheduler(db)
+    assert [(c.args[0], c.args[2]) for c in schedule.await_args_list] == [(dep["amd64"], 2), (dep["arm64"], 1)]
+
+
+def test_build_queue_takes_the_highest_priority_first():
+    from molior.molior import queues
+
+    async def order():
+        for build_id, priority in [(1, 0), (2, 5), (3, 0), (4, 5)]:
+            await queues.enqueue_buildtask("amd64", {"build_id": build_id}, priority)
+        return [(await queues.dequeue_buildtask("amd64"))["build_id"] for _ in range(4)]
+
+    assert asyncio.run(order()) == [2, 4, 1, 3]

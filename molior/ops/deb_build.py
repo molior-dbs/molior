@@ -922,13 +922,14 @@ async def chroot_ready(build, session):
     return True
 
 
-async def schedule_build(build, session):
+async def schedule_build(build, session, priority=0):
     """
     Sends the given build to
     the task queue.
 
     Args:
         build (molior.model.build.Build): Build to schedule.
+        priority (int): builds with a higher priority get a build slot first.
     """
     if not await chroot_ready(build, session):
         return False
@@ -978,7 +979,8 @@ async def schedule_build(build, session):
         project_version.name,
         apt_urls,
         apt_keys,
-        run_lintian
+        run_lintian,
+        priority
     )
 
 
@@ -991,8 +993,52 @@ def get_dependencies_recursive(dependencies, array):
         get_dependencies_recursive(dep.dependencies, array)
 
 
+def waiting_builds(session, builds, buildorder_repo, all_archs):
+    """
+    The number of deb builds waiting directly for each given build (its priority): deb builds in new or needs_build
+    with a build order dependency (build_after) on its repository in its projectversion or a projectversion depending
+    on it, on an architecture which needs its packages (builds_for). Returns {build id: count}.
+
+    buildorder_repo(builddep, projectversion_ids) resolves a dependency to a repository (cached by the caller).
+    """
+    pending = session.query(Build).filter(Build.buildtype == "deb",
+                                          Build.buildstate.in_(["new", "needs_build"])).all()
+    # (repository id, projectversion id) of a dependency -> the pending builds waiting for it
+    waiters = {}
+    for build in pending:
+        if not build.parent or not build.parent.builddeps or not build.projectversion:
+            continue
+        projectversions = [build.projectversion_id]
+        get_dependencies_recursive(build.projectversion.dependencies, projectversions)
+        for builddep in build.parent.builddeps:
+            repo = buildorder_repo(builddep, projectversions)
+            if not repo:
+                continue
+            for projectversion_id in projectversions:
+                waiters.setdefault((repo.id, projectversion_id), set()).add(build)
+
+    return {build.id: sum(1 for waiter in waiters.get((build.sourcerepository_id, build.projectversion_id), ())
+                          if waiter.id != build.id and builds_for(build, waiter.architecture, session, all_archs))
+            for build in builds}
+
+
 async def ScheduleBuilds():
+    """
+    One scheduler run: finds the deb builds in needs_build which may start (build environment ready, build order
+    dependencies built) and sends them to the build queue, the builds with the most builds waiting directly for them
+    first (the build queue takes the highest priority first).
+    """
     with Session() as session:
+        # build order dependency -> repository, once per run (the waiting builds of a repository repeat per arch)
+        buildorder_repos = {}
+
+        def buildorder_repo(builddep, projectversion_ids):
+            key = (builddep, tuple(projectversion_ids))
+            if key not in buildorder_repos:
+                buildorder_repos[key] = find_buildorder_repo(session, builddep, projectversion_ids)
+            return buildorder_repos[key]
+
+        ready_builds = []
 
         needed_builds = session.query(Build).filter(Build.buildstate == "needs_build", Build.buildtype == "deb").all()
         # forget the messages of builds which do not wait any more
@@ -1018,7 +1064,7 @@ async def ScheduleBuilds():
             repo_deps = []
             if build.parent.builddeps:
                 for builddep in build.parent.builddeps:
-                    repo_dep = find_buildorder_repo(session, builddep, buildorder_projectversions)
+                    repo_dep = buildorder_repo(builddep, buildorder_projectversions)
                     if not repo_dep:
                         # no repository for the dependency: the build would wait forever
                         logger.error("build-{}: dependency {} not found in projectversion {}".format(build.id,
@@ -1038,8 +1084,7 @@ async def ScheduleBuilds():
                 continue
 
             if not repo_deps:
-                # build.log_state("scheduler: no build order dependencies, scheduling...")
-                await schedule_build(build, session)
+                ready_builds.append(build)
                 continue
 
             for dep_repo_id in repo_deps:
@@ -1084,8 +1129,16 @@ async def ScheduleBuilds():
                     continue
 
             if ready:
-                # build.log_state("scheduler: found all required build order dependencies, scheduling...")
-                await schedule_build(build, session)
+                ready_builds.append(build)
+
+        if not ready_builds:
+            return
+        priorities = waiting_builds(session, ready_builds, buildorder_repo, all_archs)
+        ready_builds.sort(key=lambda b: (-priorities[b.id], b.id))
+        for build in ready_builds:
+            if priorities[build.id]:
+                await log_once(build, "I: %d builds wait for this build\n" % priorities[build.id])
+            await schedule_build(build, session, priorities[build.id])
 
 
 # one scheduler run at a time: a request during a run starts one more run after it (the state may have changed)

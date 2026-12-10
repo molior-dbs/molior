@@ -38,6 +38,9 @@ def queue_arch_of(arch):
 
 NAMESPACE_FILE = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
 
+# build queue priority of a build whose Job is followed again after a restart (above every new build)
+RESUME_PRIORITY = float("inf")
+
 # container waiting reasons which do not go away by waiting
 FATAL_WAITING = {"InvalidImageName", "ErrImageNeverPull", "CreateContainerConfigError", "CreateContainerError"}
 # pull errors: final if the image does not exist, otherwise (registry not reachable, ...) Kubernetes retries
@@ -161,7 +164,8 @@ class KubernetesBackend:
         config.load_incluster_config()
 
     async def build(self, build_id, token, build_version, apt_server, arch, arch_any_only, distrelease_name, distrelease_version,
-                    project_dist, sourcename, project_name, project_version, apt_urls, apt_keys, run_lintian):
+                    project_dist, sourcename, project_name, project_version, apt_urls, apt_keys, run_lintian,
+                    priority=0):
         task_id = "build_%d" % build_id
         queue_arch = queue_arch_of(arch)
         if not queue_arch:
@@ -183,7 +187,7 @@ class KubernetesBackend:
                                              "apt_urls": apt_urls,
                                              "apt_keys": apt_keys,
                                              "task_id": task_id,
-                                             "run_lintian": run_lintian})
+                                             "run_lintian": run_lintian}, priority)
 
     def build_jobs(self):
         """The build Jobs in the namespace of the builds: {build_id: Job name}."""
@@ -212,7 +216,9 @@ class KubernetesBackend:
             logger.error("backend: invalid build architecture '%s'", arch)
             return False
         self.builds[build_id] = None
-        await enqueue_buildtask(queue_arch, {"build_id": build_id, "resume": job_name, "building": building})
+        # the Job exists already: follow it before new builds take the slots
+        await enqueue_buildtask(queue_arch, {"build_id": build_id, "resume": job_name, "building": building},
+                                RESUME_PRIORITY)
         return True
 
     async def abort(self, build_id):
