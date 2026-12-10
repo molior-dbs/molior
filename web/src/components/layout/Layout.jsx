@@ -129,6 +129,15 @@ export default function Layout() {
                 <i className="bi bi-person" style={{ fontSize: 18 }} />
               </button>
               <ul className="dropdown-menu dropdown-menu-end">
+                {currentUser.username !== 'admin' && (
+                  <li>
+                    <button className="dropdown-item d-flex align-items-center gap-2"
+                            onClick={() => navigate(`/users/${currentUser.username}`)}>
+                      <i className="bi bi-person-gear" />
+                      My Account
+                    </button>
+                  </li>
+                )}
                 <li>
                   <button className="dropdown-item d-flex align-items-center gap-2" onClick={handleLogout}>
                     <i className="bi bi-box-arrow-right" />

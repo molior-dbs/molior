@@ -98,6 +98,14 @@ export const rules = {
     if (v.length < 8) return 'Minimum 8 characters';
     return '';
   },
+
+  /** Password confirmation: required when a password is entered, must match it */
+  passwordConfirm(value, password) {
+    if (!password) return '';
+    if (!value) return 'Required';
+    if (value !== password) return 'Passwords do not match';
+    return '';
+  },
 };
 
 // ── JSX helpers ───────────────────────────────────────────────────────────────

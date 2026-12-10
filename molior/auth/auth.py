@@ -58,21 +58,22 @@ class Auth:
             return False
         return auth_backend.login(user, password)
 
-    def add_user(self, username, password, email, is_admin):
+    def add_user(self, username, password, email, is_admin, firstname=None, lastname=None):
         global auth_backend
         if not auth_backend:
             return False
         if not hasattr(auth_backend, "add_user"):
             return False
-        return auth_backend.add_user(username, password, email, is_admin)
+        return auth_backend.add_user(username, password, email, is_admin, firstname, lastname)
 
-    def edit_user(self, user_id, password, email, is_admin):
+    def edit_user(self, user_id, password, email, is_admin, firstname=None, lastname=None):
+        """Changes the given fields of a user, None leaves a field unchanged."""
         global auth_backend
         if not auth_backend:
             return False
         if not hasattr(auth_backend, "edit_user"):
             return False
-        return auth_backend.edit_user(user_id, password, email, is_admin)
+        return auth_backend.edit_user(user_id, password, email, is_admin, firstname, lastname)
 
     def delete_user(self, user_id):
         global auth_backend

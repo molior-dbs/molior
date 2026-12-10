@@ -21,7 +21,8 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useParams, useNavigate, useLocation, Link } from 'react-router-dom';
 import AnsiUp from 'ansi_up';
 import { fetchBuild, deleteBuild, rebuildBuild, buildLatest } from '../../api/builds';
-import { buildIcon, buildTypeLabel, formatDuration, formatStartTime } from '../../lib/buildUtils';
+import { buildIcon, buildTypeLabel, canDeleteBuild, canRetryBuild, formatDuration, formatStartTime } from '../../lib/buildUtils';
+import { useAuth } from '../../context/AuthContext';
 import { subscribe, startBuildLog, stopBuildLog } from '../../lib/websocket';
 import ConfirmModal from './ConfirmModal';
 
@@ -91,6 +92,7 @@ export default function BuildInfoPage() {
   const { id } = useParams();
   const buildId = parseInt(id, 10);
   const navigate = useNavigate();
+  const { currentUser } = useAuth();
   const location = useLocation();
 
   // ── Build metadata ────────────────────────────────────────────────────────
@@ -544,6 +546,8 @@ export default function BuildInfoPage() {
   const bv      = build.buildvariant;
   const dur     = formatDuration(build);
   const started = formatStartTime(build);
+  const canDelete = canDeleteBuild(build);
+  const canRetry  = canRetryBuild(build, !!currentUser?.is_admin);
 
   return (
     <div className="d-flex flex-column" style={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
@@ -674,22 +678,27 @@ export default function BuildInfoPage() {
         </table>
 
         {/* Action menu */}
+        {(canDelete || canRetry || build.sourcerepository?.id) && (
         <div className="p-2" style={{ flexShrink: 0 }}>
           <div className="dropdown">
             <button className="btn btn-sm btn-outline-secondary" data-bs-toggle="dropdown">
               <i className="bi bi-three-dots-vertical" />
             </button>
             <ul className="dropdown-menu dropdown-menu-end">
-              <li>
-                <button className="dropdown-item" onClick={() => setModal({ type: 'delete' })}>
-                  <i className="bi bi-trash me-2" />Delete
-                </button>
-              </li>
-              <li>
-                <button className="dropdown-item" onClick={() => setModal({ type: 'rebuild' })}>
-                  <i className="bi bi-arrow-counterclockwise me-2" />Retry Build
-                </button>
-              </li>
+              {canDelete && (
+                <li>
+                  <button className="dropdown-item" onClick={() => setModal({ type: 'delete' })}>
+                    <i className="bi bi-trash me-2" />Delete
+                  </button>
+                </li>
+              )}
+              {canRetry && (
+                <li>
+                  <button className="dropdown-item" onClick={() => setModal({ type: 'rebuild' })}>
+                    <i className="bi bi-arrow-counterclockwise me-2" />Retry Build
+                  </button>
+                </li>
+              )}
               {build.sourcerepository?.id && (
                 <li>
                   <button className="dropdown-item" onClick={() => buildLatest(build.sourcerepository.id)}>
@@ -700,6 +709,7 @@ export default function BuildInfoPage() {
             </ul>
           </div>
         </div>
+        )}
       </div>
 
       {/* ── Log toolbar ── */}

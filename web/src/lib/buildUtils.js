@@ -144,3 +144,29 @@ export function expandBuildStateGroup(value) {
     default:                                       return [value];
   }
 }
+
+// Build types the server can delete and abort (molior/fastapi/routers/v2/build.py):
+// mirror, chroot and the other job builds are refused.
+const PACKAGE_BUILD_TYPES = new Set(['build', 'source', 'deb']);
+
+// The server refuses to delete a build tree while one of its deb builds runs.
+export function canDeleteBuild(build) {
+  return PACKAGE_BUILD_TYPES.has(build.buildtype) &&
+    !['scheduled', 'building', 'needs_publish', 'publishing'].includes(build.buildstate);
+}
+
+// Abort stops the deb builds that wait or run. A source build is done before its deb builds run,
+// so its own state does not tell, the server checks the deb builds.
+export function canAbortBuild(build) {
+  if (!PACKAGE_BUILD_TYPES.has(build.buildtype)) return false;
+  if (build.buildtype === 'source') return true;
+  return ['needs_build', 'scheduled', 'building'].includes(build.buildstate);
+}
+
+// Retry (PUT /api2/build/{id}): the server sends can_rebuild (a failed build that can be retried).
+// A mirror build needs an admin; a successful build environment (chroot) can be rebuilt by an admin.
+export function canRetryBuild(build, isAdmin) {
+  if (build.buildtype === 'chroot' && build.buildstate === 'successful') return isAdmin;
+  if (build.buildtype === 'mirror' && !isAdmin) return false;
+  return !!build.can_rebuild;
+}

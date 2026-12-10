@@ -3,19 +3,22 @@
  *
  * Route: /users/:username
  * Shows user details (email, admin flag) with Edit / Delete actions.
- * Edit and Delete are hidden for the 'admin' built-in user.
+ * Edit and Delete are hidden for the 'admin' built-in user. A user who is not an admin can edit the own name.
  */
 import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { fetchUser, deleteUser } from '../../api/users';
 import UserForm from './UserForm';
 import ConfirmModal from '../build/ConfirmModal';
+import { useAuth } from '../../context/AuthContext';
 
 const PRIMARY = '#571845';
 
 export default function UserInfoPage() {
   const { username } = useParams();
   const navigate     = useNavigate();
+  const { currentUser } = useAuth();
+  const isAdmin = !!currentUser?.is_admin;
 
   const [user,  setUser]  = useState(null);
   const [error, setError] = useState('');
@@ -99,7 +102,7 @@ export default function UserInfoPage() {
         </table>
 
         {/* Actions — hidden for 'admin' built-in user */}
-        {!isBuiltIn && user && (
+        {!isBuiltIn && user && (isAdmin || currentUser?.username === user.username) && (
           <div className="ms-auto dropdown">
             <button className="btn btn-sm btn-outline-secondary" data-bs-toggle="dropdown">
               <i className="bi bi-three-dots-vertical" />
@@ -110,12 +113,12 @@ export default function UserInfoPage() {
                   <i className="bi bi-pencil me-2" />Edit
                 </button>
               </li>
-              <li>
+              {isAdmin && <li>
                 <button className="dropdown-item text-danger"
                         onClick={() => setModal({ type: 'delete' })}>
                   <i className="bi bi-trash me-2" />Delete
                 </button>
-              </li>
+              </li>}
             </ul>
           </div>
         )}
