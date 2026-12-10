@@ -11,7 +11,7 @@ from ..model.database import Session
 from ..model.sourcerepository import SourceRepository
 from ..model.build import Build
 from ..molior.core import get_maintainer, get_target_config
-from ..molior.queues import enqueue_task
+from ..molior.scheduler import scheduler
 
 
 async def run_git(cmd, cwd, build, write_output_log=True):
@@ -91,8 +91,7 @@ async def GitClone(build_id, repo_id, session):
         repo.set_ready()
         session.commit()
 
-        args = {"buildlatest": [repo.id, build.id]}
-        await enqueue_task(args)
+        await scheduler.build_latest(repo.id, build.id)
 
 
 async def GitCleanLocal(repo_path, build):

@@ -19,7 +19,8 @@ from ..aptly import AptlyApi, TaskState, get_aptly_connection, get_snapshot_name
 from ..aptly.errors import AptlyError, NotFoundError
 from .debianrepository import DebianRepository
 from .notifier import Subject, Event, notify
-from ..molior.queues import enqueue_task, enqueue_aptly, dequeue_aptly, buildlog, buildlogtitle, buildlogdone, enqueue_backend
+from ..molior.queues import dequeue_aptly, buildlog, buildlogtitle, buildlogdone
+from ..molior.scheduler import scheduler
 from ..molior.configuration import Configuration
 
 from ..model.database import Session
@@ -825,7 +826,7 @@ async def create_chroots(mirror, build, mirror_project, mirror_version, session)
             await build.log(f"W: {arch_name}: {len(chroots) - 1} more build environment entries removed\n")
 
         # create chroot build envs
-        args = {"buildenv": [
+        await scheduler.buildenv(
                 chroot.id,
                 chroot_build.id,
                 mirror.mirror_distribution,
@@ -834,9 +835,7 @@ async def create_chroots(mirror, build, mirror_project, mirror_version, session)
                 arch_name,
                 mirror.mirror_components,
                 chroot.get_mirror_url(),
-                chroot.get_mirror_keys(),
-                ]}
-        await enqueue_task(args)
+                chroot.get_mirror_keys())
 
     await build.log(f"I: {len(archs)} build environments scheduled, the builds of {mirror_project}/{mirror_version} "
                     "wait until they are built\n")
@@ -1187,8 +1186,7 @@ class AptlyWorker:
             await mirror.set_mirror_state("created")
             session.commit()
 
-        args = {"update_mirror": [mirror_id, build_id]}
-        await enqueue_aptly(args)
+        await scheduler.update_mirror(mirror_id, build_id)
         return True
 
     async def _update_mirror(self, args):
@@ -1323,7 +1321,7 @@ class AptlyWorker:
             if buildtype == "source":
                 await self._log_done(parent_id, no_header_newline=True)
             else:
-                await enqueue_task({"schedule": []})
+                await scheduler.schedule()
         except Exception as exc2:
             logger.exception(exc2)
 
@@ -1401,8 +1399,7 @@ class AptlyWorker:
             return False
 
         # Schedule builds
-        args = {"schedule": []}
-        await enqueue_task(args)
+        await scheduler.schedule()
         return True
 
     async def _publish(self, args):
@@ -1515,8 +1512,7 @@ class AptlyWorker:
             session.commit()
 
         # Schedule builds
-        args = {"schedule": []}
-        await enqueue_task(args)
+        await scheduler.schedule()
 
     async def _init_repository(self, args):
         basemirror_name = args[0]
@@ -1556,8 +1552,7 @@ class AptlyWorker:
             with Session() as session:
                 builds = session.query(Build).filter(Build.id.in_(trigger_builds)).all()
                 for build in builds:
-                    args = {"build": [build.id, build.sourcerepository_id, f"v{build.version}", "", targets, False]}
-                    await enqueue_task(args)
+                    await scheduler.build(build.id, build.sourcerepository_id, f"v{build.version}", "", targets, False)
             if build_id:
                 await buildlog(build_id, "I: started %d rebuilds, they are built and published as separate builds\n"
                                % len(builds))
@@ -2251,7 +2246,7 @@ class AptlyWorker:
             for deb in srcbuild.children:
                 # abort on build node
                 if deb.buildstate in ["building", "scheduled"]:
-                    await enqueue_backend({"abort": deb.id})
+                    await scheduler.abort_build_job(deb.id)
 
                 if deb.buildstate in ["new", "needs_build", "scheduled"]:
                     await deb.set_failed()
@@ -2279,7 +2274,7 @@ class AptlyWorker:
             ).all()
             for deb in debs:
                 if deb.buildstate in ["building", "scheduled"]:
-                    await enqueue_backend({"abort": deb.id})
+                    await scheduler.abort_build_job(deb.id)
                 if deb.buildtask:
                     session.delete(deb.buildtask)
                 topbuild = deb.parent.parent if deb.parent else None

@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from molior.molior import mirror_update
+from molior.molior import scheduler as scheduler_module
 
 
 class FakeBuild:
@@ -63,7 +64,7 @@ def start(mirror_state, build=None, reusable=None, **kwargs):
     db.commit.side_effect = commit
     enqueue_aptly = AsyncMock()
     with patch.object(mirror_update, "Build", FakeBuild), \
-            patch.object(mirror_update, "enqueue_aptly", enqueue_aptly):
+            patch.object(scheduler_module, "enqueue_aptly", enqueue_aptly):
         build_id = asyncio.run(mirror_update.start_mirror_update(db, mirror, build, **kwargs))
     return build_id, db, enqueue_aptly
 

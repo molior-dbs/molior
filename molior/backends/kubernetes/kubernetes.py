@@ -12,7 +12,8 @@ from kubernetes.client.rest import ApiException
 
 from ...logger import logger
 from ...molior.configuration import Configuration
-from ...molior.queues import enqueue_buildtask, dequeue_buildtask, buildlog, enqueue_backend, enqueue_buildlog_nowait
+from ...molior.queues import enqueue_buildtask, dequeue_buildtask, buildlog, enqueue_buildlog_nowait
+from ...molior.scheduler import scheduler
 
 
 def build_job_name(build_id, repository_name, version, distrelease, distversion, arch):
@@ -456,7 +457,7 @@ class KubernetesBackend:
 
         async def on_started(pod_name):
             if not task["building"]:
-                await enqueue_backend({"started": build_id})
+                await scheduler.build_started(build_id)
             ctx["log"] = call(self.stream_pod_logs, loop, build_id, pod_name, self.namespace, since)
 
         return await self.wait_for_job(build_id, job_name, self.namespace, node_label, call, on_started)
@@ -524,7 +525,7 @@ class KubernetesBackend:
         loop = asyncio.get_running_loop()
 
         async def on_started(pod_name):
-            await enqueue_backend({"started": build_id})
+            await scheduler.build_started(build_id)
             ctx["log"] = call(self.stream_pod_logs, loop, build_id, pod_name, namespace)
 
         return await self.wait_for_job(build_id, job_name, namespace, node_label, call, on_started)
@@ -544,7 +545,10 @@ class KubernetesBackend:
             await asyncio.wait({ctx["log"]}, timeout=self.log_timeout)
         if not ok and message:
             await buildlog(build_id, f"\nE: {message}\n")
-        await enqueue_backend({"succeeded" if ok else "failed": build_id})
+        if ok:
+            await scheduler.build_succeeded(build_id)
+        else:
+            await scheduler.build_failed(build_id)
         await buildlog(build_id, None)  # signal end of logs
         if job_name and ok:
             await call(self.delete_job, job_name, self.namespace)

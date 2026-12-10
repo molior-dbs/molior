@@ -6,7 +6,8 @@ from contextlib import suppress
 
 from ...logger import logger
 from ...molior.configuration import Configuration
-from ...molior.queues import enqueue_buildtask, dequeue_buildtask, buildlog, enqueue_backend
+from ...molior.queues import enqueue_buildtask, dequeue_buildtask, buildlog
+from ...molior.scheduler import scheduler
 
 
 class DockerBackend:
@@ -83,7 +84,7 @@ class DockerBackend:
 
                 build_id = task["build_id"]
                 arch = task['architecture']
-                await enqueue_backend({"started": build_id})
+                await scheduler.build_started(build_id)
 
                 await buildlog(build_id, "\x1b[36m\x1b[1mPulling build container ...\x1b[0m\n")
 
@@ -144,7 +145,7 @@ class DockerBackend:
                 if not ret == 0 and not has_output:
                     await buildlog(build_id, "E: error pulling docker build image "
                                    f"{registry}/molior/{task['distrelease']}-{arch}:{task['distversion']}")
-                    await enqueue_backend({"failed": build_id})
+                    await scheduler.build_failed(build_id)
 
                 else:
                     await buildlog(build_id, "\n")
@@ -155,9 +156,9 @@ class DockerBackend:
 
                     if not ret == 0:
                         await buildlog(build_id, f"E: error running docker command {shlex.join(cmd)}\n")
-                        await enqueue_backend({"failed": build_id})
+                        await scheduler.build_failed(build_id)
                     else:
-                        await enqueue_backend({"succeeded": build_id})
+                        await scheduler.build_succeeded(build_id)
 
                 await buildlog(build_id, None)  # signal end of logs
 

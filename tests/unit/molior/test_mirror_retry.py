@@ -16,7 +16,7 @@ fastapi = pytest.importorskip("fastapi")
 HTTPException = fastapi.HTTPException
 from molior.fastapi.routers.v2 import build as build_router  # noqa: E402
 from molior.model.build import Build  # noqa: E402
-from molior.molior import mirror_update  # noqa: E402
+from molior.molior import scheduler as scheduler_module  # noqa: E402
 
 
 class FakeBuild:
@@ -56,8 +56,8 @@ def retry(build, is_admin=True):
     db = MagicMock()
     enqueue_task = AsyncMock()
     enqueue_aptly = AsyncMock()
-    with patch.object(build_router, "enqueue_task", enqueue_task), \
-            patch.object(mirror_update, "enqueue_aptly", enqueue_aptly):
+    with patch.object(scheduler_module, "enqueue_task", enqueue_task), \
+            patch.object(scheduler_module, "enqueue_aptly", enqueue_aptly):
         result = asyncio.run(build_router._retry_mirror_build(build, user, db))
     return result, enqueue_task, enqueue_aptly, db
 
@@ -122,8 +122,8 @@ def test_rebuild_endpoint_uses_the_mirror_retry():
     db = MagicMock()
     db.query.return_value.filter.return_value.first.return_value = build
     user = SimpleNamespace(is_admin=True)
-    with patch.object(build_router, "enqueue_task", AsyncMock()) as enqueue_task, \
-            patch.object(mirror_update, "enqueue_aptly", AsyncMock()):
+    with patch.object(scheduler_module, "enqueue_task", AsyncMock()) as enqueue_task, \
+            patch.object(scheduler_module, "enqueue_aptly", AsyncMock()):
         asyncio.run(build_router.rebuild_build(100, user, db))
     assert {"rebuild": [100, "build_failed"]} not in [c.args[0] for c in enqueue_task.call_args_list]
     assert enqueue_task.call_count == 2

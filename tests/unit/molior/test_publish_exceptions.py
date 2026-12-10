@@ -113,6 +113,7 @@ def env():
     molior_pkg.__path__ = [str(ROOT / "molior")]
     stubs["molior.molior"] = molior_pkg
     with patch.dict(sys.modules, stubs):
+        sys.modules.pop("molior.molior.scheduler", None)  # imported again with the stubbed queues
         spec = importlib.util.spec_from_file_location("molior.molior.worker_aptly", ROOT / "molior" / "worker_aptly.py")
         module = importlib.util.module_from_spec(spec)
         sys.modules["molior.molior.worker_aptly"] = module

@@ -33,6 +33,7 @@ from molior.model.mirror import Mirror, MirrorVersion  # noqa: E402
 from molior.model.project import Project  # noqa: E402
 from molior.model.projectversion import ProjectVersion  # noqa: E402
 from molior.fastapi.routers.v2 import mirror as mirror_router  # noqa: E402
+from molior.molior import scheduler as scheduler_module  # noqa: E402
 from molior.molior import worker_aptly  # noqa: E402
 
 NOW = datetime.now(timezone.utc)  # SQLite needs a datetime (the column default is the SQL now())
@@ -78,7 +79,7 @@ def basemirror(db, state="ready", is_locked=False, chroots=(("amd64", 1), ("arm6
 
 def rebuild(db, user=ADMIN):
     enqueue_task = AsyncMock()
-    with patch.object(worker_aptly, "enqueue_task", enqueue_task), \
+    with patch.object(scheduler_module, "enqueue_task", enqueue_task), \
          patch.object(Chroot, "get_mirror_url", lambda self: "http://aptly/trixie/13"), \
          patch.object(Chroot, "get_mirror_keys", lambda self: "http://aptly/molior.asc"), \
          patch("molior.model.build.buildlog_header"), patch("molior.model.build.notify", AsyncMock()), \

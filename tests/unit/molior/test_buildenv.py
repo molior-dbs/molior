@@ -148,6 +148,7 @@ def run_buildenv(build_rc, publish_rc, sibling_states=()):
     }
     with patch.dict(sys.modules, stubs):
         sys.modules.pop("molior.ops.buildenv", None)
+        sys.modules.pop("molior.molior.scheduler", None)  # imported again with the stubbed queues
         # load buildenv.py alone (molior/ops/__init__.py imports all ops and the real models)
         spec = importlib.util.spec_from_file_location("molior.ops.buildenv", BUILDENV_PY)
         buildenv = importlib.util.module_from_spec(spec)
