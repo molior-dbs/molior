@@ -40,6 +40,9 @@ backend_http:
 max_parallel_chroots: 4
 # source builds running at the same time (git, dpkg-buildpackage -S, download); 0 or unset: no limit
 max_parallel_source_builds: 4
+# aptly tasks running at the same time (publishing and repository work of different projectversions, mirror
+# init and delete); tasks on the same projectversion or mirror run one after the other; unset or 0: 4
+max_parallel_aptly_tasks: 4
 
 # Aptly settings
 aptly:

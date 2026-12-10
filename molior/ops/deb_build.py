@@ -1054,3 +1054,26 @@ async def ScheduleBuilds():
             if ready:
                 # build.log_state("scheduler: found all required build order dependencies, scheduling...")
                 await schedule_build(build, session)
+
+
+# one scheduler run at a time: a request during a run starts one more run after it (the state may have changed)
+scheduler_running = False
+scheduler_requested = False
+
+
+async def run_scheduler():
+    """Runs ScheduleBuilds, or asks the running one to run once more."""
+    global scheduler_running, scheduler_requested
+    scheduler_requested = True
+    if scheduler_running:
+        return
+    scheduler_running = True
+    try:
+        while scheduler_requested:
+            scheduler_requested = False
+            try:
+                await ScheduleBuilds()
+            except Exception as exc:
+                logger.exception(exc)
+    finally:
+        scheduler_running = False
