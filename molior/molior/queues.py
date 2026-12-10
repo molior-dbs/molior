@@ -11,7 +11,6 @@ from ..molior.configuration import Configuration
 
 # worker queues
 task_queue = asyncio.Queue()
-aptly_queue = asyncio.Queue()
 notification_queue = asyncio.Queue()
 backend_queue = asyncio.Queue()
 
@@ -44,12 +43,11 @@ async def dequeue_task():
     return await dequeue(task_queue)
 
 
-async def enqueue_aptly(task):
-    await aptly_queue.put(task)
-
-
-async def dequeue_aptly():
-    return await dequeue(aptly_queue)
+async def enqueue_aptly(msg):
+    """Adds an aptly message ({name: args}) to the lists of the projectversions it works on (aptly_queue)."""
+    from .aptly_queue import aptly_queue, items_for  # the models import this module
+    for item in items_for(msg):
+        aptly_queue.put(item)
 
 
 async def enqueue_notification(msg):
