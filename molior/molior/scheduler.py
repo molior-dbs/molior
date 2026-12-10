@@ -120,10 +120,12 @@ class MoliorScheduler:
 
     async def start_build_job(self, build_id, token, build_version, apt_server, arch, arch_any_only,
                               distrelease_name, distrelease_version, project_dist, sourcename, project_name,
-                              project_version, apt_urls, apt_keys, run_lintian):
+                              project_version, apt_urls, apt_keys, run_lintian, priority=0):
+        """priority: builds with a higher priority get a build slot first (number of builds waiting for this one)"""
         await self._backend({"schedule": [build_id, token, build_version, apt_server, arch, arch_any_only,
                                           distrelease_name, distrelease_version, project_dist, sourcename,
-                                          project_name, project_version, apt_urls, apt_keys, run_lintian]})
+                                          project_name, project_version, apt_urls, apt_keys, run_lintian,
+                                          priority]})
 
     async def abort_build_job(self, build_id):
         await self._backend({"abort": build_id})

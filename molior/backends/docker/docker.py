@@ -34,7 +34,8 @@ class DockerBackend:
                     self.scheduler[arch].append(asyncio.create_task(self.consumer(arch, internal_apt_sources)))
 
     async def build(self, build_id, token, build_version, apt_server, arch, arch_any_only, distrelease_name, distrelease_version,
-                    project_dist, sourcename, project_name, project_version, apt_urls, apt_keys, run_lintian):
+                    project_dist, sourcename, project_name, project_version, apt_urls, apt_keys, run_lintian,
+                    priority=0):
         task_id = "build_%d" % build_id
         if arch == "i386" or arch == "amd64":
             queue_arch = "amd64"
@@ -58,7 +59,7 @@ class DockerBackend:
                                              "apt_urls": apt_urls,
                                              "apt_keys": apt_keys,
                                              "task_id": task_id,
-                                             "run_lintian": run_lintian})
+                                             "run_lintian": run_lintian}, priority)
 
     async def abort(self, build_id):
         logger.error(f"aborting build {build_id}: NOT IMPLEMENTED")

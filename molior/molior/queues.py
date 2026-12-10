@@ -1,4 +1,5 @@
 import asyncio
+import itertools
 
 from datetime import datetime
 from aiofile import AIOFile, Writer
@@ -17,8 +18,10 @@ backend_queue = asyncio.Queue()
 # build log queues
 buildlogs = {}
 
-# buildtask queues
-buildtasks = {"amd64": asyncio.Queue(), "arm64": asyncio.Queue()}
+# buildtask queues: one per architecture, the build slots (consumers of the backend) take the build with the highest
+# priority first, builds of the same priority in the order they were queued
+buildtasks = {"amd64": asyncio.PriorityQueue(), "arm64": asyncio.PriorityQueue()}
+buildtask_order = itertools.count()
 
 
 async def enqueue(queue, item):
@@ -165,11 +168,15 @@ def buildlog_header(build_id, title):
         f.write(format_logtitle(title))
 
 
-async def enqueue_buildtask(arch, task):
+async def enqueue_buildtask(arch, task, priority=0):
+    """priority: higher is taken first (the scheduler uses the number of builds waiting for the build)"""
     if arch not in buildtasks:
         return
-    await enqueue(buildtasks[arch], task)
+    await enqueue(buildtasks[arch], (-priority, next(buildtask_order), task))
 
 
 async def dequeue_buildtask(arch):
-    return await dequeue(buildtasks[arch])
+    item = await dequeue(buildtasks[arch])
+    if item is None:
+        return None
+    return item[2]
