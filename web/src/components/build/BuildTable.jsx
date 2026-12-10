@@ -21,12 +21,13 @@ import { fetchBuilds, deleteBuild, abortBuild, rebuildBuild, buildLatest } from 
 import ContextMenu from '../common/ContextMenu';
 import Pagination from '../common/Pagination';
 import { subscribe } from '../../lib/websocket';
+import { useAuth } from '../../context/AuthContext';
 import useDebounce from '../../lib/useDebounce';
 import useSerialLoad from '../../lib/useSerialLoad';
 import {
   buildIcon, buildTypeIcon, buildTypeLabel, buildLabel,
   rowBackground, formatDuration, formatStartTime,
-  BUILD_STATE_GROUPS, expandBuildStateGroup,
+  BUILD_STATE_GROUPS, expandBuildStateGroup, canDeleteBuild, canAbortBuild, canRetryBuild,
 } from '../../lib/buildUtils';
 import ConfirmModal from './ConfirmModal';
 import TriggerBuildModal from '../repo/TriggerBuildModal';
@@ -41,6 +42,8 @@ const TYPE_INDENT = { build: 0, source: 1, deb: 2, mirror: 0, debootstrap: 0, ch
 
 export default function BuildTable({ projectversion, repository }) {
   const navigate = useNavigate();
+  const { currentUser } = useAuth();
+  const isAdmin = !!currentUser?.is_admin;
 
   // ── Data ──────────────────────────────────────────────────────────────────
   const [builds, setBuilds]     = useState([]);
@@ -219,9 +222,9 @@ export default function BuildTable({ projectversion, repository }) {
       {ctxMenu && (
         <ContextMenu x={ctxMenu.x} y={ctxMenu.y} onClose={() => setCtxMenu(null)}>
           <li><button className="dropdown-item" onClick={() => { navigate(`/build/${ctxMenu.build.id}`); setCtxMenu(null); }}><i className="bi bi-list me-2" />Details</button></li>
-          <li><button className="dropdown-item" onClick={() => { setModal({ type: 'delete', build: ctxMenu.build }); setCtxMenu(null); }}><i className="bi bi-trash me-2" />Delete</button></li>
-          <li><button className="dropdown-item" onClick={() => { setModal({ type: 'abort', build: ctxMenu.build }); setCtxMenu(null); }}><i className="bi bi-slash-circle me-2" />Abort Build</button></li>
-          <li><button className="dropdown-item" onClick={() => { setModal({ type: 'rebuild', build: ctxMenu.build }); setCtxMenu(null); }}><i className="bi bi-arrow-counterclockwise me-2" />Retry Build</button></li>
+          {canDeleteBuild(ctxMenu.build) && <li><button className="dropdown-item" onClick={() => { setModal({ type: 'delete', build: ctxMenu.build }); setCtxMenu(null); }}><i className="bi bi-trash me-2" />Delete</button></li>}
+          {canAbortBuild(ctxMenu.build) && <li><button className="dropdown-item" onClick={() => { setModal({ type: 'abort', build: ctxMenu.build }); setCtxMenu(null); }}><i className="bi bi-slash-circle me-2" />Abort Build</button></li>}
+          {canRetryBuild(ctxMenu.build, isAdmin) && <li><button className="dropdown-item" onClick={() => { setModal({ type: 'rebuild', build: ctxMenu.build }); setCtxMenu(null); }}><i className="bi bi-arrow-counterclockwise me-2" />Retry Build</button></li>}
           {ctxMenu.build.sourcerepository_id && <li><hr className="dropdown-divider" /></li>}
           {ctxMenu.build.sourcerepository_id && <li><button className="dropdown-item" onClick={() => { buildLatest(ctxMenu.build.sourcerepository_id); setCtxMenu(null); }}><i className="bi bi-arrow-repeat me-2" />Check for new builds</button></li>}
           {ctxMenu.build.sourcerepository_id && <li><button className="dropdown-item" onClick={() => { setModal({ type: 'trigger', build: ctxMenu.build }); setCtxMenu(null); }}><i className="bi bi-play me-2" />Trigger build</button></li>}
@@ -438,21 +441,27 @@ export default function BuildTable({ projectversion, repository }) {
                             <i className="bi bi-list me-2" />Details
                           </button>
                         </li>
-                        <li>
-                          <button className="dropdown-item" onClick={() => setModal({ type: 'delete', build })}>
-                            <i className="bi bi-trash me-2" />Delete
-                          </button>
-                        </li>
-                        <li>
-                          <button className="dropdown-item" onClick={() => setModal({ type: 'abort', build })}>
-                            <i className="bi bi-slash-circle me-2" />Abort Build
-                          </button>
-                        </li>
-                        <li>
-                          <button className="dropdown-item" onClick={() => setModal({ type: 'rebuild', build })}>
-                            <i className="bi bi-arrow-counterclockwise me-2" />Retry Build
-                          </button>
-                        </li>
+                        {canDeleteBuild(build) && (
+                          <li>
+                            <button className="dropdown-item" onClick={() => setModal({ type: 'delete', build })}>
+                              <i className="bi bi-trash me-2" />Delete
+                            </button>
+                          </li>
+                        )}
+                        {canAbortBuild(build) && (
+                          <li>
+                            <button className="dropdown-item" onClick={() => setModal({ type: 'abort', build })}>
+                              <i className="bi bi-slash-circle me-2" />Abort Build
+                            </button>
+                          </li>
+                        )}
+                        {canRetryBuild(build, isAdmin) && (
+                          <li>
+                            <button className="dropdown-item" onClick={() => setModal({ type: 'rebuild', build })}>
+                              <i className="bi bi-arrow-counterclockwise me-2" />Retry Build
+                            </button>
+                          </li>
+                        )}
                         {build.sourcerepository_id && <li><hr className="dropdown-divider" /></li>}
                         {build.sourcerepository_id && (
                           <li>

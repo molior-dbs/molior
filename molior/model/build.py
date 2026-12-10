@@ -259,7 +259,8 @@ class Build(Base):
         data = {
             "id": self.id,
             "parent_id": self.parent_id,
-            # circular dep "can_rebuild": self.can_rebuild(request.cirrina.web_session, request.cirrina.db_session),
+            # the web UI shows Retry Build only when the server can retry it (PUT /api2/build/{id})
+            "can_rebuild": self.can_rebuild(None, None),
             "buildstate": self.buildstate,
             "buildtype": self.buildtype,
             "startstamp": self.startstamp.strftime(DATETIME_FORMAT) if self.startstamp else "",
