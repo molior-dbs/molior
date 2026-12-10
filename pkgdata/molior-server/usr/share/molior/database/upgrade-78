@@ -1,0 +1,11 @@
+#!/bin/sh
+
+# build.has_arch_all: whether a source build has Architecture: all packages (from its .dsc, set after the source
+# build). A deb build waits for the build of a build order dependency that builds the all packages only if the
+# dependency has some. NULL (the existing builds, unknown) counts as true.
+
+psql -v ON_ERROR_STOP=1 molior <<EOSQL
+
+ALTER TABLE build ADD COLUMN has_arch_all boolean;
+
+EOSQL
