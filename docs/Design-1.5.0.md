@@ -124,7 +124,7 @@ Access is granted per project. Every logged-in user can see all projects, mirror
 - A **project token** acts on one project, for example a CI system that triggers builds after a push.
 - A **global token** may create projects and mirrors, for example molior-tools setting up a new product.
 
-**Maintenance mode** lets an administrator stop new work (for example before an upgrade). Non-administrators see a maintenance notice instead of the UI.
+**Maintenance mode** lets an administrator stop new work (for example before an upgrade). Non-administrators see a maintenance notice instead of the UI and cannot change anything; builds are not triggered, not even by administrators. Work that was started is finished; the recurring jobs (cleanup, mirror updates) do not run.
 
 How people, tools and build jobs prove who they are is described in [13](#13-authentication).
 

@@ -1,1 +1,1 @@
-from .auth import Auth, req_admin, req_role  # noqa: F401
+from .auth import Auth  # noqa: F401

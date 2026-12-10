@@ -1,52 +1,12 @@
 import re
 import pytz
-import json
 
 from launchy import Launchy
-from aiohttp.web import json_response
 
 from .logger import logger
 from .molior.configuration import Configuration
 
 local_tz = None
-
-
-def OKResponse(msg="", status=200):
-    return json_response(status=status, text=json.dumps(msg))
-
-
-def ErrorResponse(status, msg):
-    logger.info("API Error: %s", msg)
-    return json_response(status=status, text=json.dumps(msg))
-
-
-def paginate(request, query):
-    page = request.GET.getone("page", None)
-    page_size = request.GET.getone("page_size", None)
-
-    if not page:
-        return query
-
-    if not page_size:
-        page_size = request.GET.getone("per_page", None)
-        if not page_size:
-            return query
-
-    try:
-        page = int(page)
-        if page < 1:
-            page = 1
-    except (ValueError, TypeError):
-        page = 1
-
-    try:
-        page_size = int(page_size)
-        if page_size < 1:
-            page_size = 10
-    except (ValueError, TypeError):
-        page_size = 10
-
-    return query.limit(page_size).offset((page - 1) * page_size)
 
 
 def parse_int(value):

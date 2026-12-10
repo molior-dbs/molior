@@ -4,7 +4,6 @@ from datetime import datetime
 
 from ..logger import logger
 from ..tools import get_local_tz, db2array
-# from .tools import check_user_role
 from ..molior.notifier import Subject, Event, notify
 from ..molior.queues import buildlog, buildlogtitle, buildlogdone, buildlog_header
 
@@ -251,9 +250,6 @@ class Build(Base):
 
         if is_locked:
             return False
-
-#        if project_id:
-#            return check_user_role(web_session, db_session, project_id, ["member", "owner"])
 
         return True
 

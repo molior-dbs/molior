@@ -18,6 +18,7 @@ from ...responses import PaginationParams
 from ...auth import CurrentUser, require_admin
 from ...db import get_db
 from ....aptly.api import get_aptly_connection
+from ....model.metadata import maintenance_active
 from ....molior.backend import Backend
 from ....molior.configuration import Configuration
 from ....version import MOLIOR_VERSION
@@ -51,14 +52,10 @@ def _server_info():
 
 @router.get("/api/status")
 async def get_status(db: Session = Depends(get_db)):
-    maintenance_mode = False
+    maintenance_mode = maintenance_active(db)
     maintenance_message = ""
 
     q = text("SELECT value FROM metadata WHERE name = :key")
-    for row in db.execute(q, {"key": "maintenance_mode"}):
-        if row[0] == "true":
-            maintenance_mode = True
-        break
     for row in db.execute(q, {"key": "maintenance_message"}):
         maintenance_message = row[0]
         break
