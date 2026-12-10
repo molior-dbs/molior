@@ -636,7 +636,7 @@ def test_update_flat_mirror_has_no_components():
     build, mirror = make_trixie_mirror("ready")
     mirror.mirror_distribution = "./"
     mirror.mirror_components = ""
-    update_mirror = AsyncMock()
+    update_mirror = AsyncMock(return_value=None)
     with patch.object(worker_aptly, "update_mirror", update_mirror):
         run_worker("_update_mirror", aptly, build, mirror)
     assert update_mirror.call_args.args[5] == []

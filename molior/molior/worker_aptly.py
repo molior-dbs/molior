@@ -3,6 +3,7 @@ import aiohttp
 import operator
 import re
 import time
+from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
@@ -19,6 +20,7 @@ from ..aptly import AptlyApi, TaskState, get_aptly_connection, get_snapshot_name
 from ..aptly.errors import AptlyError, NotFoundError
 from .debianrepository import DebianRepository
 from .notifier import Subject, Event, notify
+from .aptly_dispatcher import AptlyTask, AptlyDispatcher, MAX_PARALLEL_DEFAULT
 from ..molior.queues import dequeue_aptly, buildlog, buildlogtitle, buildlogdone
 from ..molior.scheduler import scheduler
 from ..molior.configuration import Configuration
@@ -34,6 +36,9 @@ from ..model.buildtask import BuildTask
 from ..model.sourepprover import SouRepProVer
 from ..model.metadata import MetaData, maintenance_active
 
+
+# build logs closed during the current publish; every aptly task runs in its own asyncio task with its own value
+logs_done_var = ContextVar("logs_done", default=None)
 
 # startup_mirror: aptly may start after molior
 STARTUP_APTLY_ATTEMPTS = 6
@@ -255,6 +260,8 @@ async def startup_mirror():
 
     Mirror builds left in building or publishing without tasks on aptly are failed here (cleanup_builds()
     skips mirror builds, so that a running mirror is not failed at startup).
+
+    Returns {mirror id: finalize_mirror task}, the aptly worker keeps the mirror busy until it ends.
     """
     loop = asyncio.get_event_loop()
     aptly = get_aptly_connection()
@@ -274,6 +281,7 @@ async def startup_mirror():
 
     pending = (TaskState.INIT.value, TaskState.RUNNING.value)
     continued = []
+    finalizing = {}
     with Session() as session:
         query = session.query(ProjectVersion)
         query = query.join(Project, Project.id == ProjectVersion.project_id)
@@ -330,7 +338,7 @@ async def startup_mirror():
 
             await build.log("W: continuing active mirroring\n")
 
-            loop.create_task(
+            finalizing[mirror.id] = loop.create_task(
                 finalize_mirror(
                     build.id,
                     base_mirror,
@@ -358,6 +366,8 @@ async def startup_mirror():
             await build.logdone()
             session.commit()
 
+    return finalizing
+
 
 async def update_mirror(build_id, base_mirror, base_mirror_version, mirror, version, components, architectures):
     """
@@ -370,7 +380,7 @@ async def update_mirror(build_id, base_mirror, base_mirror_version, mirror, vers
         components (list): The mirror's components
 
     Returns:
-        bool: True if the update was started, False if already up to date and skipped.
+        the finalize_mirror task if the update was started, None if already up to date and skipped.
     """
 
     aptly = get_aptly_connection()
@@ -423,8 +433,8 @@ async def update_mirror(build_id, base_mirror, base_mirror_version, mirror, vers
                     await pv.set_mirror_state("ready")
                     logger.info("update_mirror: mirror set to ready")
                     session.commit()
-                    logger.info("update_mirror: committed in early return path, returning False")
-                    return False
+                    logger.info("update_mirror: committed in early return path, returning None")
+                    return None
                 mv.last_update = release_date
                 session.commit()
                 await build.log("I: mirror date from Release file: {}\n".format(release_date.isoformat()))
@@ -434,9 +444,8 @@ async def update_mirror(build_id, base_mirror, base_mirror_version, mirror, vers
 
     logger.debug("start update progress: aptly tasks %s", str(task_ids))
     loop = asyncio.get_event_loop()
-    loop.create_task(finalize_mirror(build_id, base_mirror, base_mirror_version,
-                                     mirror, version, components, architectures, task_ids))
-    return True
+    return loop.create_task(finalize_mirror(build_id, base_mirror, base_mirror_version,
+                                            mirror, version, components, architectures, task_ids))
 
 
 async def finalize_mirror(build_id, base_mirror, base_mirror_version,
@@ -1083,16 +1092,18 @@ class AptlyWorker:
 
     def __init__(self):
         self.threadexc = ThreadPoolExecutor(max_workers=5)
-        # build logs closed during the current publish (the worker handles one task at a time)
-        self._logs_done = set()
 
     async def _log_done(self, build_id, no_header_newline):
         """
         Writes the "Done" footer and closes the build log. The footer is written only once
         per publish, but the log is always closed (a message written to a closed log opens a new writer).
         """
-        if build_id not in self._logs_done:
-            self._logs_done.add(build_id)
+        logs_done = logs_done_var.get()
+        if logs_done is None:
+            logs_done = set()
+            logs_done_var.set(logs_done)
+        if build_id not in logs_done:
+            logs_done.add(build_id)
             await buildlogtitle(build_id, "Done", no_footer_newline=True, no_header_newline=no_header_newline)
         await buildlogdone(build_id)
 
@@ -1194,6 +1205,13 @@ class AptlyWorker:
         mirror_id = args[0]
         build_id = args[1] if len(args) > 1 else None
 
+        finalizing = await self._start_update_mirror(mirror_id, build_id)
+        if finalizing:
+            # the task ends when the mirror is published, the next task of the mirror waits until then
+            await finalizing
+
+    async def _start_update_mirror(self, mirror_id, build_id):
+        """Starts the update, returns the finalize_mirror task if the download was started."""
         with Session() as session:
 
             build = get_mirror_build(session, mirror_id, build_id)
@@ -1239,9 +1257,9 @@ class AptlyWorker:
                     session.commit()
                     return
 
-                updated = False
+                finalizing = None
                 try:
-                    updated = await update_mirror(
+                    finalizing = await update_mirror(
                         build.id,
                         mirror.basemirror.project.name if mirror.basemirror else "",
                         mirror.basemirror.name if mirror.basemirror else "",
@@ -1267,8 +1285,7 @@ class AptlyWorker:
                     session.commit()
                     return
 
-                logger.info("update_mirror returned: %s (updated=%s)", updated, type(updated).__name__)
-                if updated:
+                if finalizing:
                     logger.info("setting mirror state to updating")
                     await mirror.set_mirror_state("updating")
                     session.commit()
@@ -1284,6 +1301,7 @@ class AptlyWorker:
                     await build.logtitle("Done", no_footer_newline=True)
                     await build.logdone()
                     logger.info("logdone called — build should be complete")
+                return finalizing
 
             else:  # external repo
                 if mirror.is_basemirror:
@@ -1326,7 +1344,7 @@ class AptlyWorker:
             logger.exception(exc2)
 
     async def _src_publish(self, args):
-        self._logs_done = set()
+        logs_done_var.set(set())
         try:
             await self._do_src_publish(args)
         except Exception as exc:
@@ -1403,7 +1421,7 @@ class AptlyWorker:
         return True
 
     async def _publish(self, args):
-        self._logs_done = set()
+        logs_done_var.set(set())
         try:
             await self._do_publish(args)
         except Exception as exc:
@@ -2354,111 +2372,127 @@ class AptlyWorker:
         if not await aptly.wait_task(task_id):
             logger.error(f"Error publishing to S3 endpoint {publish_s3}")
 
+    # the handlers of the queued tasks: name -> method
+    HANDLERS = {
+        "src_publish": "_src_publish",
+        "publish": "_publish",
+        "init_mirror": "_init_mirror",
+        "update_mirror": "_update_mirror",
+        "init_repository": "_init_repository",
+        "snapshot_repository": "_snapshot_repository",
+        "delete_repository": "_delete_repository",
+        "delete_mirror": "_delete_mirror",
+        "delete_build": "_delete_build",
+        "abort": "_abort",
+        "abort_projectversion": "_abort_projectversion",
+        "remove_s3": "_remove_s3",
+        "publish_s3": "_publish_s3",
+        "cleanup": "_cleanup",
+    }
+
+    def task_for(self, msg):
+        """Returns the AptlyTask for a message of the aptly queue ({name: args}), None if it is unknown."""
+        for name, args in msg.items():
+            if name not in self.HANDLERS or not (args or (name == "cleanup" and args == [])):
+                continue
+            handler = getattr(self, self.HANDLERS[name])
+
+            async def run(handler=handler, args=args):
+                await handler(args)
+
+            if name == "cleanup":
+                return AptlyTask(name, run, exclusive=True)
+            try:
+                resources = self.resources(name, args)
+            except Exception as exc:
+                # not known which projectversions it touches: it runs alone
+                logger.warning("aptly worker: resources of %s %s not found (%s), the task runs alone",
+                               name, args, exc)
+                return AptlyTask(name, run, exclusive=True)
+            # a mirror update waits for the download on aptly, which can take hours
+            return AptlyTask(name, run, resources, background=name == "update_mirror")
+        return None
+
+    def resources(self, name, args):
+        """The resources of a task: "pv:<id>" for a projectversion, "mirror:<id>" for a mirror."""
+        if name in ("init_mirror", "update_mirror", "delete_mirror"):
+            return {"mirror:%d" % args[0]}
+        if name in ("delete_repository", "abort_projectversion", "publish_s3", "remove_s3"):
+            return {"pv:%d" % args[0]}
+        with Session() as session:
+            if name in ("src_publish", "publish", "delete_build", "abort"):
+                build = session.query(Build).filter(Build.id == args[0]).first()
+                return {"pv:%d" % pv_id for pv_id in build_projectversions(build)}
+            if name == "init_repository":
+                return {"pv:%d" % projectversion_id(session, args[2], args[3])}
+            if name == "snapshot_repository":
+                return {"pv:%d" % projectversion_id(session, args[2], args[3]), "pv:%d" % args[6]}
+        return set()
+
     async def run(self):
         """
-        Run the worker task.
+        Runs the tasks of the aptly queue with the dispatcher (molior.yml max_parallel_aptly_tasks in parallel).
         """
+        max_parallel = Configuration().max_parallel_aptly_tasks
+        if type(max_parallel) is not int or max_parallel <= 0:
+            max_parallel = MAX_PARALLEL_DEFAULT
+        logger.info("aptly worker: at most %d tasks in parallel", max_parallel)
+        dispatcher = AptlyDispatcher(max_parallel)
 
         try:
-            await startup_mirror()
-        except Exception:
-            pass
-
-        while True:
+            finalizing = {}
             try:
-                task = await dequeue_aptly()
-                if task is None:
-                    break
-
-                handled = False
-                if not handled:
-                    args = task.get("src_publish")
-                    if args:
-                        handled = True
-                        await self._src_publish(args)
-
-                if not handled:
-                    args = task.get("publish")
-                    if args:
-                        handled = True
-                        await self._publish(args)
-
-                if not handled:
-                    args = task.get("init_mirror")
-                    if args:
-                        handled = True
-                        await self._init_mirror(args)
-
-                if not handled:
-                    args = task.get("update_mirror")
-                    if args:
-                        handled = True
-                        await self._update_mirror(args)
-
-                if not handled:
-                    args = task.get("init_repository")
-                    if args:
-                        handled = True
-                        await self._init_repository(args)
-
-                if not handled:
-                    args = task.get("snapshot_repository")
-                    if args:
-                        handled = True
-                        await self._snapshot_repository(args)
-
-                if not handled:
-                    args = task.get("delete_repository")
-                    if args:
-                        handled = True
-                        await self._delete_repository(args)
-
-                if not handled:
-                    args = task.get("delete_mirror")
-                    if args:
-                        handled = True
-                        await self._delete_mirror(args)
-
-                if not handled:
-                    args = task.get("delete_build")
-                    if args:
-                        handled = True
-                        await self._delete_build(args)
-
-                if not handled:
-                    args = task.get("abort")
-                    if args:
-                        handled = True
-                        await self._abort(args)
-
-                if not handled:
-                    args = task.get("abort_projectversion")
-                    if args:
-                        handled = True
-                        await self._abort_projectversion(args)
-
-                if not handled:
-                    args = task.get("remove_s3")
-                    if args:
-                        handled = True
-                        await self._remove_s3(args)
-
-                if not handled:
-                    args = task.get("publish_s3")
-                    if args:
-                        handled = True
-                        await self._publish_s3(args)
-
-                if not handled:
-                    args = task.get("cleanup")
-                    if args == [] or isinstance(args, dict):
-                        handled = True
-                        await self._cleanup(args)
-
-                if not handled:
-                    logger.error("aptly worker got unknown task %s", str(task))
-
+                finalizing = await startup_mirror()
             except Exception as exc:
                 logger.exception(exc)
+            for mirror_id, future in finalizing.items():
+                async def finalize(future=future):
+                    await future
+                dispatcher.submit(AptlyTask("finalize_mirror", finalize, {"mirror:%d" % mirror_id}, background=True))
+
+            while True:
+                try:
+                    msg = await dequeue_aptly()
+                    if msg is None:
+                        break
+                    task = self.task_for(msg)
+                    if not task:
+                        logger.error("aptly worker got unknown task %s", str(msg))
+                        continue
+                    dispatcher.submit(task)
+                except Exception as exc:
+                    logger.exception(exc)
+        finally:
+            await dispatcher.stop()
 
         logger.info("aptly task terminated")
+
+
+def build_projectversions(build):
+    """The ids of the projectversions a build (top, source or deb build) is published in, none if build is None."""
+    pv_ids = set()
+    if not build:
+        return pv_ids
+    builds = [build]
+    while builds:
+        build = builds.pop()
+        if build.projectversion_id:
+            pv_ids.add(build.projectversion_id)
+        projectversions = build.projectversions
+        if isinstance(projectversions, str):
+            projectversions = db2array(projectversions)
+        pv_ids.update(int(pv_id) for pv_id in projectversions or [])
+        if build.buildtype in ("build", "source"):
+            builds.extend(build.children)
+    return pv_ids
+
+
+def projectversion_id(session, project_name, project_version):
+    """The id of a projectversion (not a mirror), raises if it does not exist."""
+    pv = session.query(ProjectVersion).join(Project).filter(
+        func.lower(Project.name) == project_name.lower(),
+        func.lower(ProjectVersion.name) == project_version.lower(),
+        Project.is_mirror.is_(False)).first()
+    if not pv:
+        raise Exception("projectversion %s/%s not found" % (project_name, project_version))
+    return pv.id

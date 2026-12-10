@@ -8,7 +8,7 @@ from pathlib import Path
 from ..giturl import parse_git_url, GitUrlError
 from ..logger import logger
 from ..ops import GitClone, GitChangeUrl, get_latest_tag
-from ..ops import PrepareBuilds, BuildPreparationState, CreateBuilds, BuildSourcePackage, ScheduleBuilds, CreateBuildEnv
+from ..ops import PrepareBuilds, BuildPreparationState, CreateBuilds, BuildSourcePackage, CreateBuildEnv, run_scheduler
 from ..ops import scheduler_messages
 from ..molior.backend import Backend
 from ..molior.configuration import Configuration
@@ -486,7 +486,7 @@ class Worker:
             session.commit()
 
     async def _schedule(self, _):
-        asyncio.ensure_future(ScheduleBuilds())
+        asyncio.ensure_future(run_scheduler())
 
     async def _buildenv(self, args):
         cfg = Configuration()
