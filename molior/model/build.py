@@ -60,6 +60,8 @@ class Build(Base):
     children = relationship("Build", backref=backref("parent", remote_side=[id]), remote_side=[parent_id])
     is_ci = Column(Boolean, default=False)
     builddeps = Column(String)
+    # source build: has Architecture: all packages (from the .dsc); None: unknown, counts as true (upgrade-78)
+    has_arch_all = Column(Boolean)
     buildtask = relationship(BuildTask, uselist=False, back_populates="build")
     architecture = Column(String)
     debianpackages = relationship(Debianpackage, secondary=BuildDebianpackage)

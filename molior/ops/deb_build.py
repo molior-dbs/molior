@@ -251,6 +251,22 @@ async def DownloadDebSrc(repo_id, sourcedir, sourcename, build_id, version, base
     return ret == 0
 
 
+def dsc_has_arch_all(sourcedir, sourcename, version):
+    """
+    Returns whether the source package has Architecture: all packages (the Architecture field of its .dsc lists the
+    architectures of its binary packages), None if the .dsc cannot be read.
+    """
+    dsc = Path(sourcedir) / "{}_{}.dsc".format(sourcename, strip_epoch_version(version))
+    try:
+        with open(dsc, errors="replace") as f:
+            for line in f:
+                if line.startswith("Architecture:"):
+                    return "all" in line.split(":", 1)[1].split()
+    except OSError as exc:
+        logger.warning("cannot read %s: %s", dsc, exc)
+    return None
+
+
 class BuildPreparationState(Enum):
 
     OK = 0
@@ -702,6 +718,7 @@ async def BuildSourcePackage(build_id):
         repo_id = build.sourcerepository_id
         src_path = build.sourcerepository.src_path
         version = build.version
+        build_sourcename = build.sourcename
         is_ci = build.is_ci
         firstname = build.maintainer.firstname
         lastname = build.maintainer.surname
@@ -758,6 +775,10 @@ async def BuildSourcePackage(build_id):
             logger.error("source repository %d not found", repo_id)
             return
 
+        # the .dsc is next to the checkout (BuildDebSrc) or moved there (DownloadDebSrc)
+        build.has_arch_all = dsc_has_arch_all(Path(src_path).parent, build_sourcename, version)
+        if build.has_arch_all is not None:
+            await build.parent.log("I: Architecture: all packages: {}\n".format("yes" if build.has_arch_all else "no"))
         await build.set_needs_publish()
         db.commit()
 
@@ -807,12 +828,34 @@ def find_buildorder_repo(session, builddep, projectversion_ids):
     return None
 
 
+def builds_for(dep, arch, session, all_archs=None):
+    """
+    Returns whether the deb build dep of a build order dependency builds packages which a deb build on the
+    architecture arch needs: the packages of the same architecture, or the Architecture: all packages (built by the
+    deb build on the target architecture of the repository in its projectversion, get_target_arch) if the source
+    has some (has_arch_all of the source build; unknown counts as yes).
+    all_archs caches the target architecture per (repository, projectversion) during a scheduler run.
+    """
+    if dep.architecture == arch:
+        return True
+    if dep.parent is not None and dep.parent.has_arch_all is False:
+        return False
+    if all_archs is None:
+        all_archs = {}
+    key = (dep.sourcerepository_id, dep.projectversion_id)
+    if key not in all_archs:
+        all_archs[key] = get_target_arch(dep, session)
+    return dep.architecture == all_archs[key]
+
+
 async def abort_waiting_builds(build, session):
     """
     Aborts the builds waiting on a failed (or aborted) deb or source build: deb builds in needs_build or scheduled
     with a build order dependency (build_after in debian/molior.yml) on its repository, in its projectversions or in
     projectversions depending on them. The abort task of the aptly worker aborts them, their failure aborts the builds
     waiting on them. A waiting build is not aborted when the repository has a successful build for it.
+    A failed deb build aborts only the builds on the architectures which need its packages (builds_for), unless a
+    successful build of the repository builds them.
     """
     repo = build.sourcerepository
     if not repo:
@@ -825,11 +868,14 @@ async def abort_waiting_builds(build, session):
     msg = "E: aborting build: build order dependency {} failed (build {})\n".format(repo.name, build.id)
 
     aborted = set()
+    all_archs = {}
     waiting = session.query(Build).filter(Build.buildtype == "deb",
                                           Build.buildstate.in_(["needs_build", "scheduled"])).all()
     for deb in waiting:
         top = deb.parent.parent if deb.parent else None
         if not top or top in aborted or top is topbuild or not deb.parent.builddeps:
+            continue
+        if build.buildtype == "deb" and not builds_for(build, deb.architecture, session, all_archs):
             continue
         buildorder_projectversions = [deb.projectversion_id]
         get_dependencies_recursive(deb.projectversion.dependencies, buildorder_projectversions)
@@ -842,7 +888,9 @@ async def abort_waiting_builds(build, session):
             successful = session.query(Build).filter(Build.buildtype == "deb",
                                                      Build.buildstate == "successful",
                                                      Build.sourcerepository_id == repo.id,
-                                                     Build.projectversion_id.in_(buildorder_projectversions)).first()
+                                                     Build.projectversion_id.in_(buildorder_projectversions)).all()
+            if build.buildtype == "deb":
+                successful = [b for b in successful if builds_for(b, deb.architecture, session, all_archs)]
             if not successful:
                 logger.info("build %d failed, aborting build %d waiting on it", build.id, top.id)
                 aborted.add(top)
@@ -950,6 +998,7 @@ async def ScheduleBuilds():
         # forget the messages of builds which do not wait any more
         for build_id in set(scheduler_messages) - {build.id for build in needed_builds}:
             del scheduler_messages[build_id]
+        all_archs = {}  # target architecture (Architecture: all packages) per (repository, projectversion)
 
         for build in needed_builds:
             if not await chroot_ready(build, session):
@@ -999,24 +1048,16 @@ async def ScheduleBuilds():
                     logger.warning("scheduler: repo %d not found", dep_repo_id)
                     continue
 
-                # FIXME: buildconfig arch dependent!
+                # the builds of the dependency which build packages this build needs: the same architecture, and the
+                # architecture which builds the Architecture: all packages if the dependency has some
+                dep_builds = [b for b in session.query(Build).filter(
+                                  Build.buildtype == "deb",
+                                  Build.sourcerepository_id == dep_repo_id,
+                                  Build.projectversion_id.in_(buildorder_projectversions)).all()
+                              if builds_for(b, build.architecture, session, all_archs)]
 
-                # find running builds in the same projectversion
-                # FIXME: check also dependencies which are not mirrors
-
-                # check no build order dep is needs_build, building, publishing, ...
-                # FIXME: this needs maybe checking of source packages as well?
-                running_builds = session.query(Build).filter(or_(
-                            Build.buildstate == "new",
-                            Build.buildstate == "needs_build",
-                            Build.buildstate == "scheduled",
-                            Build.buildstate == "building",
-                            Build.buildstate == "needs_publish",
-                            Build.buildstate == "publishing",
-                        ), Build.buildtype == "deb",
-                        Build.sourcerepository_id == dep_repo_id,
-                        Build.projectversion_id.in_(buildorder_projectversions)).all()
-
+                running_builds = [b for b in dep_builds if b.buildstate in
+                                  ("new", "needs_build", "scheduled", "building", "needs_publish", "publishing")]
                 if running_builds:
                     ready = False
                     builds = [str(b.id) for b in running_builds]
@@ -1024,29 +1065,20 @@ async def ScheduleBuilds():
                                    format(dep_repo.name, ", ".join(builds), pvname))
                     continue
 
-                # find successful builds in the same and dependent projectversions
-                # FIXME: search same architecture as well
-                found = False
-                successful_builds = session.query(Build).filter(
-                        Build.buildstate == "successful",
+                # a successful build is needed, unless the dependency builds nothing for this architecture: no build
+                # of it for this architecture, and no Architecture: all packages (only known after its source build)
+                if dep_builds and not any(b.buildstate == "successful" for b in dep_builds):
+                    ready = False
+                    await log_once(build, "W: waiting for repo {} to be built in projectversion {} or dependencies\n".format(
+                                   dep_repo.name, pvname))
+                    continue
+
+                if not dep_builds and not session.query(Build).filter(
                         Build.buildtype == "deb",
                         Build.sourcerepository_id == dep_repo_id,
-                        Build.projectversion_id.in_(buildorder_projectversions))
-                successful_builds = successful_builds.all()
-
-                if successful_builds:
-                    found = True
-
-                if not found:
+                        Build.projectversion_id.in_(buildorder_projectversions)).first():
+                    # the dependency has no deb build yet (not built, or its source build is running)
                     ready = False
-                    projectversion = session.query(ProjectVersion).filter(
-                            ProjectVersion.id == build.projectversion_id).first()
-                    if not projectversion:
-                        pvname = "unknown"
-                        logger.warning("scheduler: projectversion %d not found", build.projectversion_id)
-                    else:
-                        pvname = projectversion.fullname
-
                     await log_once(build, "W: waiting for repo {} to be built in projectversion {} or dependencies\n".format(
                                    dep_repo.name, pvname))
                     continue
