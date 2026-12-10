@@ -43,6 +43,8 @@ max_parallel_source_builds: 4
 # aptly tasks running at the same time (publishing and repository work of different projectversions, mirror
 # init and delete); tasks on the same projectversion or mirror run one after the other; unset or 0: 4
 max_parallel_aptly_tasks: 4
+# builds published together in one batch to a projectversion (one repository add, one republish); unset or 0: 50
+publish_batch_size: 50
 
 # Aptly settings
 aptly:

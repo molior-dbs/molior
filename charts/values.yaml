@@ -30,6 +30,8 @@ molior:
   # aptly tasks running at the same time (publishing, repository and mirror work); the tasks of the same
   # projectversion or mirror run one after the other
   maxParallelAptlyTasks: 4
+  # builds published together in one batch to a projectversion (one repository add, one republish)
+  publishBatchSize: 50
   terminationGracePeriodSeconds: 300
   # Auth proxy: users without a password in molior log in through it (e.g. LDAP outside of molior).
   # POST {"username", "password"}; 200 with {"firstname", "lastname", "email"}: ok, 401/403: refused

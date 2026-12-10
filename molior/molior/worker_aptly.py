@@ -3,7 +3,6 @@ import aiohttp
 import operator
 import re
 import time
-from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
@@ -15,13 +14,14 @@ from sqlalchemy import func, or_, desc, text
 
 from ..logger import logger
 from ..tools import db2array, array2db
-from ..ops import DebSrcPublish, DebPublish, DeleteBuildEnv
+from ..ops import DeleteBuildEnv
 from ..aptly import AptlyApi, TaskState, get_aptly_connection, get_snapshot_name
 from ..aptly.errors import AptlyError, NotFoundError
 from .debianrepository import DebianRepository
 from .notifier import Subject, Event, notify
-from .aptly_dispatcher import AptlyTask, AptlyDispatcher, MAX_PARALLEL_DEFAULT
-from ..molior.queues import dequeue_aptly, buildlog, buildlogtitle, buildlogdone
+from .aptly_queue import aptly_queue, MAX_PARALLEL_DEFAULT, PUBLISH_BATCH_SIZE_DEFAULT
+from .publisher import Publisher, log_done
+from ..molior.queues import buildlog
 from ..molior.scheduler import scheduler
 from ..molior.configuration import Configuration
 
@@ -35,10 +35,6 @@ from ..model.mirrorkey import MirrorKey
 from ..model.buildtask import BuildTask
 from ..model.sourepprover import SouRepProVer
 from ..model.metadata import MetaData, maintenance_active
-
-
-# build logs closed during the current publish; every aptly task runs in its own asyncio task with its own value
-logs_done_var = ContextVar("logs_done", default=None)
 
 # startup_mirror: aptly may start after molior
 STARTUP_APTLY_ATTEMPTS = 6
@@ -989,14 +985,16 @@ def cleanup_plan(session, now, cleanup_max):
             "deb_pvs": {deb.id: deb.projectversion_id for deb in debs}}
 
 
-async def retention_cleanup(session, build):
+async def retention_cleanup(session, build, published=()):
     """
     Keeps the newest retention_successful_builds successful versions of the source of a deb build in its
     projectversion and selects the successful deb builds of the older versions for deletion. Failed deb builds are
     left to the weekly cleanup (retention_failed_builds).
 
-    Runs in the publish of each non-CI deb build. The current version counts as successful only if all its deb builds
-    in the projectversion are successful, so the publish of the last architecture does the cleanup.
+    Runs in a publish batch (publisher.Publisher.retention_cleanup), before the republish, for the newest non-CI deb
+    build of each source. The current version counts as successful only if all its deb builds in the projectversion
+    are successful or published in the same batch (published: build ids), so the batch publishing the last
+    architecture does the cleanup.
 
     Returns:
         (build ids, packages of the projectversion) to delete, see retention_delete
@@ -1006,7 +1004,7 @@ async def retention_cleanup(session, build):
         return [], []
 
     siblings = [b for b in build.parent.children if b.projectversion_id == build.projectversion_id and b.id != build.id]
-    if any(b.buildstate != "successful" for b in siblings):
+    if any(b.buildstate != "successful" and b.id not in published for b in siblings):
         return [], []
 
     past_debbuilds = session.query(Build).filter(
@@ -1094,18 +1092,8 @@ class AptlyWorker:
         self.threadexc = ThreadPoolExecutor(max_workers=5)
 
     async def _log_done(self, build_id, no_header_newline):
-        """
-        Writes the "Done" footer and closes the build log. The footer is written only once
-        per publish, but the log is always closed (a message written to a closed log opens a new writer).
-        """
-        logs_done = logs_done_var.get()
-        if logs_done is None:
-            logs_done = set()
-            logs_done_var.set(logs_done)
-        if build_id not in logs_done:
-            logs_done.add(build_id)
-            await buildlogtitle(build_id, "Done", no_footer_newline=True, no_header_newline=no_header_newline)
-        await buildlogdone(build_id)
+        """Writes the "Done" footer once and closes the build log, see publisher.log_done."""
+        await log_done(build_id, no_header_newline)
 
     async def _init_mirror(self, args):
         # [mirror id] or [mirror id, build id]
@@ -1205,10 +1193,9 @@ class AptlyWorker:
         mirror_id = args[0]
         build_id = args[1] if len(args) > 1 else None
 
-        finalizing = await self._start_update_mirror(mirror_id, build_id)
-        if finalizing:
-            # the task ends when the mirror is published, the next task of the mirror waits until then
-            await finalizing
+        # the finalize_mirror task, if the download was started: the mirror stays busy in the aptly queue until the
+        # mirror is published
+        return await self._start_update_mirror(mirror_id, build_id)
 
     async def _start_update_mirror(self, mirror_id, build_id):
         """Starts the update, returns the finalize_mirror task if the download was started."""
@@ -1314,223 +1301,6 @@ class AptlyWorker:
                 await build.log("\n")
                 await build.logtitle("Done", no_footer_newline=True)
                 await build.logdone()
-
-    async def _publish_error(self, build_id, exc):
-        """
-        Called when an exception escaped from _publish or _src_publish.
-        Without it the build would stay in "publishing" (or "needs_publish") and all
-        builds depending on it would wait for it until the next start of molior.
-        """
-        try:
-            with Session() as session:
-                build = session.query(Build).filter(Build.id == build_id).first()
-                if not build:
-                    return
-                if build.buildstate not in ["needs_publish", "publishing"]:
-                    return  # the build was already finished or aborted
-
-                buildtype = build.buildtype
-                parent_id = build.parent_id
-                await buildlog(build_id, "E: internal error while publishing: %s\n" % repr(exc))
-                await build.set_publish_failed()  # sets the top build to failed
-                session.commit()
-
-            await self._log_done(build_id, no_header_newline=(buildtype == "source"))
-            if buildtype == "source":
-                await self._log_done(parent_id, no_header_newline=True)
-            else:
-                await scheduler.schedule()
-        except Exception as exc2:
-            logger.exception(exc2)
-
-    async def _src_publish(self, args):
-        logs_done_var.set(set())
-        try:
-            await self._do_src_publish(args)
-        except Exception as exc:
-            logger.exception(exc)
-            await self._publish_error(args[0], exc)
-
-    async def _do_src_publish(self, args):
-        build_id = args[0]
-
-        with Session() as session:
-            build = session.query(Build).filter(Build.id == build_id).first()
-            if not build:
-                logger.error("aptly worker: build with id %d not found", build_id)
-                return False
-
-            if build.buildstate in ["build_failed", "publish_failed"]:
-                logger.info("aptly worker: build %d was aborted, not publishing", build_id)
-                return False
-
-            await build.set_publishing()
-            session.commit()
-            repo_id = build.sourcerepository_id
-            sourcename = build.sourcename
-            version = build.version
-            projectversions = build.projectversions
-            is_ci = build.is_ci
-            parent_id = build.parent_id
-
-        ret = False
-        try:
-            ret = await DebSrcPublish(build_id, repo_id, sourcename, version, projectversions, is_ci)
-        except Exception as exc:
-            logger.exception(exc)
-
-        if not ret:  # src publish failed, no more logs for parent
-            await self._log_done(parent_id, no_header_newline=True)
-
-        await self._log_done(build_id, no_header_newline=True)
-
-        found_childs = False
-        with Session() as session:
-            build = session.query(Build).filter(Build.id == build_id).first()
-            if not build:
-                logger.error("aptly worker: build with id %d not found", build_id)
-                return False
-            if not ret:
-                await build.set_publish_failed()
-                session.commit()
-                return False
-
-            # publish succeded
-            await build.set_successful()
-            session.commit()
-
-            # schedule child builds
-            childs = session.query(Build).filter(Build.parent_id == build.id).all()
-            if not childs:
-                logger.error("publishsrc_succeeded no build childs found for %d", build_id)
-                await build.parent.set_failed()
-                session.commit()
-
-            for child in childs:
-                found_childs = True
-                await child.set_needs_build()
-                session.commit()
-
-        if not found_childs:
-            await buildlog(parent_id, "E: no deb builds found\n")
-            await self._log_done(parent_id, no_header_newline=True)
-            return False
-
-        # Schedule builds
-        await scheduler.schedule()
-        return True
-
-    async def _publish(self, args):
-        logs_done_var.set(set())
-        try:
-            await self._do_publish(args)
-        except Exception as exc:
-            logger.exception(exc)
-            await self._publish_error(args[0], exc)
-
-    async def _do_publish(self, args):
-        build_id = args[0]
-
-        # builds to delete from db and remove buildlogs
-        builds_to_delete = []
-        # remove src and deb packages from aptly
-        remove_packages = []
-        retention_error = None
-        with Session() as session:
-            build = session.query(Build).filter(Build.id == build_id).first()
-            if not build:
-                logger.error("aptly worker: build with id %d not found", build_id)
-                return
-
-            if build.buildstate in ["build_failed", "publish_failed"]:
-                logger.info("aptly worker: build %d was aborted, not publishing", build_id)
-                return
-
-            await build.set_publishing()
-            session.commit()
-
-            basemirror_name = build.projectversion.basemirror.project.name
-            basemirror_version = build.projectversion.basemirror.name
-            project_name = build.projectversion.project.name
-            project_version = build.projectversion.name
-            archs = db2array(build.projectversion.mirror_architectures)
-            parent_parent_id = build.parent.parent.id
-            buildtype = build.buildtype
-            sourcename = build.sourcename
-            version = build.version
-            architecture = build.architecture
-            is_ci = build.is_ci
-            publish_s3 = None
-            if build.projectversion and build.projectversion.publish_s3:
-                s3_endpoint = build.projectversion.s3_endpoint
-                s3_path = build.projectversion.s3_path
-                publish_s3 = f"{s3_endpoint}:{s3_path.replace('/', '_')}"  # on aptly, directory separatos is _ for publishing
-
-            if not is_ci:
-                # Retention is housekeeping: an error must not fail the publish. Log it and
-                # publish without removing anything, the next publish does the cleanup.
-                try:
-                    builds_to_delete, remove_packages = await retention_cleanup(session, build)
-                except Exception as exc:
-                    logger.exception(exc)
-                    builds_to_delete, remove_packages = [], []
-                    retention_error = repr(exc)
-
-        if retention_error:
-            await buildlog(build_id, "E: retention cleanup failed, obsolete packages are not removed: %s\n"
-                           % retention_error)
-        await buildlog(parent_parent_id, "I: publishing debian packages for %s\n" % architecture)
-
-        ret = False
-        try:
-            ret = await DebPublish(build_id, buildtype, sourcename, version, architecture, is_ci,
-                                   basemirror_name, basemirror_version, project_name, project_version,
-                                   archs, remove_packages, publish_s3=publish_s3)
-        except Exception as exc:
-            logger.exception(exc)
-
-        if not ret:
-            await buildlog(parent_parent_id, "E: publishing build %d failed\n" % build_id)
-            await buildlog(build_id, "E: publishing build failed\n")
-
-        await self._log_done(build_id, no_header_newline=False)
-
-        with Session() as session:
-            # set current buildstate
-            build = session.query(Build).filter(Build.id == build_id).first()
-            if not build:
-                logger.error("aptly worker: build with id %d not found", build_id)
-                return
-            if ret:
-                # remove buildout of obsolete builds
-                def remove_buildout():
-                    for del_id in builds_to_delete:
-                        buildout = "/var/lib/molior/buildout/%d" % del_id
-                        try:
-                            rmtree(buildout)
-                        except Exception:
-                            pass
-                loop = asyncio.get_event_loop()
-                await loop.run_in_executor(self.threadexc, remove_buildout)
-
-                # remove obsolete builds from db
-                for del_id in builds_to_delete:
-                    del_build = session.query(Build).filter(Build.id == del_id).first()
-                    if not del_build:
-                        logger.warning("aptly worker: build with id %d not found", del_id)
-                        continue
-                    del_build.debianpackages = []
-                    if del_build.buildtask:
-                        session.delete(del_build.buildtask)
-                    session.delete(del_build)
-
-                await build.set_successful()
-            else:
-                await build.set_publish_failed()
-            session.commit()
-
-        # Schedule builds
-        await scheduler.schedule()
 
     async def _init_repository(self, args):
         basemirror_name = args[0]
@@ -2257,8 +2027,9 @@ class AptlyWorker:
 
             await buildlog(build_id, reason)
 
-            # a source package waiting for its publish is not published
-            if srcbuild.buildstate == "needs_publish":
+            # a source package waiting for its publish or publishing is not published (the publish batch checks
+            # the state again before it sets the result)
+            if srcbuild.buildstate in ["needs_publish", "publishing"]:
                 await srcbuild.set_publish_failed()
 
             for deb in srcbuild.children:
@@ -2269,8 +2040,8 @@ class AptlyWorker:
                 if deb.buildstate in ["new", "needs_build", "scheduled"]:
                     await deb.set_failed()
 
-                # a build waiting for its publish is not published
-                if deb.buildstate == "needs_publish":
+                # a build waiting for its publish or publishing is not published
+                if deb.buildstate in ["needs_publish", "publishing"]:
                     await deb.set_publish_failed()
 
                 if deb.buildtask:
@@ -2298,7 +2069,7 @@ class AptlyWorker:
                 topbuild = deb.parent.parent if deb.parent else None
                 if topbuild:
                     await topbuild.log("E: aborting build on user request\n")
-                if deb.buildstate == "needs_publish":
+                if deb.buildstate in ["needs_publish", "publishing"]:
                     await deb.set_publish_failed()  # it is built, only the publish is aborted
                 else:
                     await deb.set_failed()
@@ -2314,7 +2085,7 @@ class AptlyWorker:
             for source in sources:
                 if source.parent:
                     await source.parent.log("E: aborting build on user request\n")
-                if source.buildstate == "needs_publish":
+                if source.buildstate in ["needs_publish", "publishing"]:
                     await source.set_publish_failed()
                 else:
                     await source.set_failed()
@@ -2374,8 +2145,6 @@ class AptlyWorker:
 
     # the handlers of the queued tasks: name -> method
     HANDLERS = {
-        "src_publish": "_src_publish",
-        "publish": "_publish",
         "init_mirror": "_init_mirror",
         "update_mirror": "_update_mirror",
         "init_repository": "_init_repository",
@@ -2390,109 +2159,46 @@ class AptlyWorker:
         "cleanup": "_cleanup",
     }
 
-    def task_for(self, msg):
-        """Returns the AptlyTask for a message of the aptly queue ({name: args}), None if it is unknown."""
-        for name, args in msg.items():
-            if name not in self.HANDLERS or not (args or (name == "cleanup" and args == [])):
-                continue
-            handler = getattr(self, self.HANDLERS[name])
-
-            async def run(handler=handler, args=args):
-                await handler(args)
-
-            if name == "cleanup":
-                return AptlyTask(name, run, exclusive=True)
-            try:
-                resources = self.resources(name, args)
-            except Exception as exc:
-                # not known which projectversions it touches: it runs alone
-                logger.warning("aptly worker: resources of %s %s not found (%s), the task runs alone",
-                               name, args, exc)
-                return AptlyTask(name, run, exclusive=True)
-            # a mirror update waits for the download on aptly, which can take hours
-            return AptlyTask(name, run, resources, background=name == "update_mirror")
-        return None
-
-    def resources(self, name, args):
-        """The resources of a task: "pv:<id>" for a projectversion, "mirror:<id>" for a mirror."""
-        if name in ("init_mirror", "update_mirror", "delete_mirror"):
-            return {"mirror:%d" % args[0]}
-        if name in ("delete_repository", "abort_projectversion", "publish_s3", "remove_s3"):
-            return {"pv:%d" % args[0]}
-        with Session() as session:
-            if name in ("src_publish", "publish", "delete_build", "abort"):
-                build = session.query(Build).filter(Build.id == args[0]).first()
-                return {"pv:%d" % pv_id for pv_id in build_projectversions(build)}
-            if name == "init_repository":
-                return {"pv:%d" % projectversion_id(session, args[2], args[3])}
-            if name == "snapshot_repository":
-                return {"pv:%d" % projectversion_id(session, args[2], args[3]), "pv:%d" % args[6]}
-        return set()
+    async def process(self, items):
+        """
+        Runs items of the aptly queue: a publish batch or one message. Returns the finalize_mirror task of a mirror
+        update, the mirror stays busy until it ends.
+        """
+        item = items[0]
+        if item.publish:
+            await self.publisher.run_items(items)
+            return None
+        if item.name not in self.HANDLERS:
+            logger.error("aptly worker got unknown task %s %s", item.name, item.args)
+            return None
+        ret = await getattr(self, self.HANDLERS[item.name])(item.args)
+        return ret if asyncio.isfuture(ret) else None
 
     async def run(self):
         """
-        Runs the tasks of the aptly queue with the dispatcher (molior.yml max_parallel_aptly_tasks in parallel).
+        Runs the messages of the aptly queue (aptly_queue.AptlyQueue): molior.yml max_parallel_aptly_tasks units in
+        parallel, at most publish_batch_size builds in one publish batch.
         """
-        max_parallel = Configuration().max_parallel_aptly_tasks
+        config = Configuration()
+        max_parallel = config.max_parallel_aptly_tasks
         if type(max_parallel) is not int or max_parallel <= 0:
             max_parallel = MAX_PARALLEL_DEFAULT
-        logger.info("aptly worker: at most %d tasks in parallel", max_parallel)
-        dispatcher = AptlyDispatcher(max_parallel)
+        batch_size = config.publish_batch_size
+        if type(batch_size) is not int or batch_size <= 0:
+            batch_size = PUBLISH_BATCH_SIZE_DEFAULT
+        logger.info("aptly worker: at most %d tasks in parallel, %d builds per publish batch", max_parallel, batch_size)
+        aptly_queue.configure(max_parallel, batch_size)
+        self.publisher = Publisher(retention_cleanup, self.threadexc)
+
+        finalizing = {}
+        try:
+            finalizing = await startup_mirror()
+        except Exception as exc:
+            logger.exception(exc)
+        for mirror_id, future in finalizing.items():
+            aptly_queue.hold({mirror_id}, future)
 
         try:
-            finalizing = {}
-            try:
-                finalizing = await startup_mirror()
-            except Exception as exc:
-                logger.exception(exc)
-            for mirror_id, future in finalizing.items():
-                async def finalize(future=future):
-                    await future
-                dispatcher.submit(AptlyTask("finalize_mirror", finalize, {"mirror:%d" % mirror_id}, background=True))
-
-            while True:
-                try:
-                    msg = await dequeue_aptly()
-                    if msg is None:
-                        break
-                    task = self.task_for(msg)
-                    if not task:
-                        logger.error("aptly worker got unknown task %s", str(msg))
-                        continue
-                    dispatcher.submit(task)
-                except Exception as exc:
-                    logger.exception(exc)
+            await aptly_queue.run(self.process)
         finally:
-            await dispatcher.stop()
-
-        logger.info("aptly task terminated")
-
-
-def build_projectversions(build):
-    """The ids of the projectversions a build (top, source or deb build) is published in, none if build is None."""
-    pv_ids = set()
-    if not build:
-        return pv_ids
-    builds = [build]
-    while builds:
-        build = builds.pop()
-        if build.projectversion_id:
-            pv_ids.add(build.projectversion_id)
-        projectversions = build.projectversions
-        if isinstance(projectversions, str):
-            projectversions = db2array(projectversions)
-        pv_ids.update(int(pv_id) for pv_id in projectversions or [])
-        if build.buildtype in ("build", "source"):
-            builds.extend(build.children)
-    return pv_ids
-
-
-def projectversion_id(session, project_name, project_version):
-    """The id of a projectversion (not a mirror), raises if it does not exist."""
-    pv = session.query(ProjectVersion).join(Project).filter(
-        func.lower(Project.name) == project_name.lower(),
-        func.lower(ProjectVersion.name) == project_version.lower(),
-        Project.is_mirror.is_(False)).first()
-    if not pv:
-        raise Exception("projectversion %s/%s not found" % (project_name, project_version))
-    return pv.id
+            logger.info("aptly task terminated")

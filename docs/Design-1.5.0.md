@@ -413,11 +413,11 @@ This chapter shows how the workflows above are implemented, at the level of comp
 Work is done in the background, in queues, so that the API stays responsive:
 
 - **Task worker**: git operations, preparing builds, source packages, scheduling binary builds, and creating build environments.
-- **aptly worker**: every change to repositories (mirrors, creating and deleting versions, publishing builds, snapshots, cleanup). It works **one task at a time**, so that repositories are always changed in a defined order and never by two operations at once.
+- **aptly worker**: every change to repositories (mirrors, creating and deleting versions, publishing builds, snapshots, cleanup). The work waits in **one list per project version** (a mirror is a project version too). The work of one project version runs one after the other, in arrival order, so a project version is always changed in a defined order and never by two operations at once. Different project versions are served in turn and in parallel. The builds waiting for their publish to a project version are published together: one add of all their files and one republish. The cleanup runs alone. An abort runs at once.
 - **Build queue**: binary builds wait here per architecture until a build slot is free.
 - **Notifications**: every change is sent to the connected web UIs as a live update.
 
-Long running work (a mirror download, a binary build) runs alongside the queues and reports its progress. The number of parallel binary builds per architecture, parallel source package builds, and parallel build environment creations are limited by configuration.
+Long running work (a mirror download, a binary build) runs alongside the queues and reports its progress. The number of parallel binary builds per architecture, parallel source package builds, parallel build environment creations, parallel aptly operations (`max_parallel_aptly_tasks`, default 4) and builds per publish (`publish_batch_size`, default 50) are limited by configuration.
 
 ### 8.3 Build backend
 
