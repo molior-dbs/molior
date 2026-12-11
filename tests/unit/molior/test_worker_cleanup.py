@@ -9,7 +9,7 @@ import asyncio
 import importlib
 import sys
 
-from dataclasses import dataclass, fields
+from dataclasses import dataclass
 
 import pytest
 
@@ -226,7 +226,7 @@ def test_top_build_with_source_waiting_for_publish_is_not_failed():
 
 
 def test_top_build_with_source_waiting_for_its_build_is_not_failed():
-    """A retried source build (needs_build, debs still new) is started again after the start (queue_pending_builds)."""
+    """A source build waiting for the pickup (needs_build, debs still new) is started after the start."""
     top, source, debs = tree("needs_build", ["new"])
     session = run_cleanup([top, source, *debs])
     assert top.buildstate == "building"
@@ -235,7 +235,7 @@ def test_top_build_with_source_waiting_for_its_build_is_not_failed():
 
 
 def test_top_build_with_new_source_is_not_failed():
-    """A source build not started yet (e.g. waiting for a source build slot) is started after the start."""
+    """A new source build (created by an older version) is set to needs_build after the start."""
     top, source, debs = tree("new", ["new"])
     run_cleanup([top, source, *debs])
     assert top.buildstate == "building"
@@ -280,27 +280,22 @@ def test_needs_publish_builds_are_queued_in_id_order_then_the_scheduler_runs():
         FakeBuild(40, "successful", "deb"),
         FakeBuild(41, "needs_build", "deb"),
         FakeBuild(42, "needs_publish", "chroot"),  # chroot builds do not use the aptly queue
-        FakeBuild(51, "needs_build", "source"),    # retried source builds are rebuilt, in id order
-        FakeBuild(50, "needs_build", "source"),
-        FakeBuild(52, "new", "source"),            # a new source build of a failed (or no) top build is not queued
-        FakeBuild(53, "needs_build", "chroot"),    # chroot builds in needs_build are failed by cleanup_builds
-        FakeBuild(54, "new", "source"),            # not started yet, its top build is running: queued
+        FakeBuild(50, "needs_build", "source"),    # waits for the pickup (the scheduler run queues it)
+        FakeBuild(52, "new", "source"),            # a new source build of a failed (or no) top build is not revived
+        FakeBuild(54, "new", "source"),            # created by an older version, its top build is running
     ]
     builds[-1].parent = FakeBuild(99, "building", "build")
-    builds[-5].parent = FakeBuild(98, "build_failed", "build")
+    builds[-2].parent = FakeBuild(98, "build_failed", "build")
     session, queued = run_worker("queue_pending_builds", builds)
     assert [(queue, repr(task)) for queue, task in queued] == [
         ("aptly", "PublishTask(build_id=5)"),
         ("aptly", "PublishTask(build_id=10)"),
         ("aptly", "PublishTask(build_id=20)"),
         ("aptly", "PublishTask(build_id=30)"),
-        ("task", "RebuildTask(build_id=50, oldstate='build_failed', schedule=False)"),
-        ("task", "RebuildTask(build_id=51, oldstate='build_failed', schedule=False)"),
-        ("task", "RebuildTask(build_id=54, oldstate='build_failed', schedule=False)"),
         ("task", "ScheduleTask()"),
     ]
-    assert session.commits == 0
-    assert all(b.buildstate in ["needs_publish", "successful", "needs_build", "new"] for b in builds)
+    assert [b.buildstate for b in builds[-3:]] == ["needs_build", "new", "needs_build"]
+    assert session.commits == 1
 
 
 def test_scheduler_runs_also_if_nothing_waits_for_publishing():
@@ -347,11 +342,10 @@ class ChrootSession(FakeSession):
 
 
 def run_rebuild(build, oldstate, chroot=None):
-    """Runs RebuildTask(id, oldstate) for one build. Returns the queued tasks and the started source builds.
+    """Runs RebuildTask(id, oldstate) for one build. Returns the queued tasks.
     chroot: the chroot entry of a chroot build."""
     session = ChrootSession([build], chroot) if chroot else FakeSession([build])
     queued = []
-    started = []
 
     async def enqueue_aptly(task):
         queued.append(("aptly", task))
@@ -359,16 +353,10 @@ def run_rebuild(build, oldstate, chroot=None):
     async def enqueue_task(task):
         queued.append(("task", task))
 
-    async def build_source_package(build_id):
-        started.append(build_id)
-
-    async def no_sleep(_):
-        pass
-
     stubs = {
         "molior.logger": MagicMock(),
-        "molior.ops": MagicMock(BuildSourcePackage=build_source_package),
-        "molior.molior.configuration": MagicMock(Configuration=lambda *a: MagicMock(max_parallel_source_builds=2)),
+        "molior.ops": MagicMock(),
+        "molior.molior.configuration": MagicMock(),
         "molior.molior.queues": MagicMock(enqueue_aptly=enqueue_aptly, enqueue_task=enqueue_task),
         "molior.molior.publisher": MagicMock(PublishTask=PublishTask),
         "molior.model.database": MagicMock(Session=lambda: session),
@@ -381,47 +369,34 @@ def run_rebuild(build, oldstate, chroot=None):
         sys.modules.pop("molior.molior.worker", None)
         sys.modules.pop("molior.molior.scheduler", None)  # imported again with the stubbed queues
         worker = importlib.import_module("molior.molior.worker")
-        real_sleep = asyncio.sleep
-
-        async def run():
-            with patch.object(worker.asyncio, "sleep", no_sleep):
-                await worker.RebuildTask(build.id, oldstate).run(session)
-            for _ in range(5):
-                await real_sleep(0)  # let the ensure_future task (run_source_build) run
-
-        asyncio.run(run())
+        worker.scheduler.pickup_queued = False
+        asyncio.run(worker.RebuildTask(build.id, oldstate).run(session))
         sys.modules.pop("molior.molior.worker", None)
-    return queued, started
+    return queued
 
 
-def test_retry_of_failed_source_starts_the_source_build():
-    """
-    The retry API sets the source to needs_build before it queues the rebuild; a source build task would drop it (it
-    only accepts new and build_failed): the rebuild starts the source build itself.
-    """
+def test_retry_of_failed_source_runs_the_pickup():
+    """The retry API has set needs_build: the pickup starts it, its top build runs again."""
     src = FakeLogBuild(1, "needs_build", "source")
-    queued, started = run_rebuild(src, "build_failed")
-    assert started == [1]
-    assert queued == []           # no src_build task any more
+    src.parent = FakeLogBuild(0, "build_failed", "build")
+
+    async def set_building():
+        src.parent.buildstate = "building"
+    src.parent.set_building = set_building
+    queued = run_rebuild(src, "build_failed")
+    assert [repr(task) for _, task in queued] == ["PickupTask()"]
+    assert src.buildstate == "needs_build"
+    assert src.parent.buildstate == "building"
     assert src.logs == ["header"]  # a new build log
 
 
 def test_retry_of_source_with_repo_in_error_fails():
     src = FakeLogBuild(1, "needs_build", "source", repo_state="error")
     src.set_failed = MagicMock(side_effect=lambda: asyncio.sleep(0))
-    queued, started = run_rebuild(src, "build_failed")
-    assert started == []
+    queued = run_rebuild(src, "build_failed")
+    assert queued == []
     src.set_failed.assert_called_once()
     assert src.logs == ["header", "E: git repo is in error state\n"]
-
-
-def test_retry_of_source_with_busy_repo_is_requeued():
-    src = FakeLogBuild(1, "needs_build", "source", repo_state="busy")
-    queued, started = run_rebuild(src, "build_failed")
-    assert started == []
-    assert [(queue, repr(task)) for queue, task in queued] == [
-        ("task", "RebuildTask(build_id=1, oldstate='build_failed', schedule=True)")]
-    assert src.logs == []         # the log is started again when the retry runs
 
 
 def test_retry_of_publish_failed_source_only_publishes():
@@ -431,8 +406,7 @@ def test_retry_of_publish_failed_source_only_publishes():
     async def set_needs_publish():
         src.buildstate = "needs_publish"
     src.set_needs_publish = set_needs_publish
-    queued, started = run_rebuild(src, "publish_failed")
-    assert started == []
+    queued = run_rebuild(src, "publish_failed")
     assert [(queue, repr(task)) for queue, task in queued] == [("aptly", "PublishTask(build_id=1)")]
     assert src.buildstate == "needs_publish"
 
@@ -468,94 +442,16 @@ class FakeChroot:
 def test_retry_of_a_chroot_build_makes_the_build_environment_not_ready(oldstate):
     """While a build environment builds, the builds of its base mirror wait (the scheduler skips them)."""
     build = FakeLogBuild(1, "needs_build", "chroot")
+
+    async def set_scheduled():
+        build.buildstate = "scheduled"
+    build.set_scheduled = set_scheduled
     chroot = FakeChroot()
-    queued, _ = run_rebuild(build, oldstate, chroot)
+    queued = run_rebuild(build, oldstate, chroot)
     assert chroot.ready is False
     assert chroot.basemirror.mirror_state == "updating"
-    args = [5, 1, "trixie", chroot.basemirror.project.name, "13", "amd64", "main", "http://aptly/trixie/13",
-            "http://aptly/molior.asc"]
-    assert [(type(task).__name__, [getattr(task, f.name) for f in fields(task)]) for _, task in queued] == [
-        ("BuildEnvTask", args)]
-
-
-# ---------------------------------------------------------------- source build slots (max_parallel_source_builds)
-
-def run_slots(limit, builds, abort=None):
-    """
-    Starts run_source_build for all builds at once with max_parallel_source_builds = limit.
-    BuildSourcePackage blocks until released; returns the highest number of builds running at the same time
-    and the started build ids. abort: build ids set to build_failed while they wait.
-    """
-    session = FakeSession(builds)
-    running = []
-    started = []
-    peak = [0]
-
-    async def build_source_package(build_id):
-        started.append(build_id)
-        running.append(build_id)
-        peak[0] = max(peak[0], len(running))
-        await asyncio.sleep(0.01)
-        running.remove(build_id)
-
-    stubs = {
-        "molior.logger": MagicMock(),
-        "molior.ops": MagicMock(BuildSourcePackage=build_source_package),
-        "molior.molior.configuration": MagicMock(Configuration=lambda *a: MagicMock(max_parallel_source_builds=limit)),
-        "molior.molior.queues": MagicMock(),
-        "molior.model.database": MagicMock(Session=lambda: session),
-        "molior.model.build": MagicMock(Build=StubBuild),
-        "molior.model.chroot": MagicMock(),
-        "molior.model.sourcerepository": MagicMock(),
-        "molior.model.sourepprover": MagicMock(),
-    }
-    with patch.dict(sys.modules, stubs):
-        sys.modules.pop("molior.molior.worker", None)
-        sys.modules.pop("molior.molior.scheduler", None)  # imported again with the stubbed queues
-        worker = importlib.import_module("molior.molior.worker")
-
-        async def run():
-            tasks = [asyncio.ensure_future(worker.run_source_build(b.id)) for b in builds]
-            await asyncio.sleep(0)          # the first builds hold the slots, the others wait
-            for b in builds:
-                if abort and b.id in abort:
-                    b.buildstate = "build_failed"
-            await asyncio.gather(*tasks)
-
-        asyncio.run(run())
-        sys.modules.pop("molior.molior.worker", None)
-    return peak[0], started
-
-
-def sources(n, state="new"):
-    return [FakeBuild(i, state, "source") for i in range(1, n + 1)]
-
-
-def test_source_builds_are_limited():
-    peak, started = run_slots(2, sources(6))
-    assert peak == 2
-    assert sorted(started) == [1, 2, 3, 4, 5, 6]
-
-
-def test_source_builds_without_limit_run_all_at_once():
-    for limit in (0, None, {}):     # 0, missing key (Configuration returns {}) or no int: no limit
-        peak, started = run_slots(limit, sources(5))
-        assert peak == 5
-
-
-def test_source_build_aborted_while_waiting_is_not_started():
-    """The abort sets a waiting source build (new) to build_failed: it must not start when it gets a slot."""
-    builds = sources(4)
-    peak, started = run_slots(1, builds, abort={2, 4})
-    assert sorted(started) == [1, 3]
-
-
-def test_retried_source_waits_for_a_slot_too():
-    """needs_build (retry) and build_failed (src_build of a failed build) are started when they get a slot."""
-    builds = [FakeBuild(1, "needs_build", "source"), FakeBuild(2, "build_failed", "source"), FakeBuild(3, "new", "source")]
-    peak, started = run_slots(1, builds)
-    assert peak == 1
-    assert sorted(started) == [1, 2, 3]
+    assert build.buildstate == "scheduled"  # the pickup starts it when a build environment slot is free
+    assert [repr(task) for _, task in queued] == ["PickupTask()"]
 
 
 def test_mirror_builds_are_left_to_startup_mirror():

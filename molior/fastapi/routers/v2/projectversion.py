@@ -496,7 +496,9 @@ async def copy_projectversion(
     await log(f"I: CI builds: {'enabled' if body.cibuilds else 'disabled'}, retention: keep {retention_ok} successful"
               f" versions, failed builds {retention_fail} days\n")
 
-    trigger_builds = []
+    # the rebuilds are new top builds with the copy as target, the pickup starts them. They are committed after the
+    # init of the repositories is queued: the aptly queue runs it before their publish (order per projectversion)
+    builds = []
     if not body.buildlatest:
         await log("I: no rebuild of the latest versions requested, the new repository stays empty\n")
     else:
@@ -513,17 +515,22 @@ async def copy_projectversion(
                 ci_branch=topbuild.ci_branch, is_ci=False, sourcename=topbuild.sourcename,
                 buildstate="new", buildtype="build", title="Molior Build",
                 sourcerepository=topbuild.sourcerepository, maintainer=None,
+                targets=array2db([f"{new_pv.project.name}/{new_pv.name}"]), force_ci=False,
             )
             db.add(build)
-            db.commit()
-            await build.build_added()
-            trigger_builds.append(build.id)
-            await log(f"I:   {topbuild.sourcename} {topbuild.version} (build #{build.id})\n")
-        if not trigger_builds:
+            builds.append(build)
+        db.flush()
+        for build in builds:
+            await log(f"I:   {build.sourcename} {build.version} (build #{build.id})\n")
+        if not builds:
             await log("I:   no successful builds found\n")
 
+    trigger_builds = [build.id for build in builds]
     await scheduler.init_repository(bm.project.name, bm.name, pv.project.name, body.name,
                                     body.architectures, trigger_builds, copy_build.id)
+    db.commit()
+    for build in builds:
+        await build.build_added()
     return {"build_id": copy_build.id, "rebuild_ids": trigger_builds}
 
 
@@ -1011,6 +1018,7 @@ async def add_repository(
             sourcerepository=repo, maintainer=None,
         )
         db.add(build)
+        repo.set_cloning()  # with the top build: the pickup starts it when the clone has ended
         db.commit()
         await build.build_added()
         await scheduler.clone(build.id, repo.id)
@@ -1023,7 +1031,7 @@ async def add_repository(
         db.add(build)
         db.commit()
         await build.build_added()
-        await scheduler.build_latest(repo.id, build.id)
+        await scheduler.pickup()  # builds the latest tag when the repository is ready
 
     return "SourceRepository added"
 

@@ -61,6 +61,10 @@ class Build(Base):
     builddeps = Column(String)
     # source build: has Architecture: all packages (from the .dsc); None: unknown, counts as true (upgrade-78)
     has_arch_all = Column(Boolean)
+    # top build: the projectversions to build for ("project/version", empty: from debian/molior.yml) and a forced CI
+    # build, kept for the start from the database (upgrade-79)
+    targets = Column(String)
+    force_ci = Column(Boolean, default=False)
     buildtask = relationship(BuildTask, uselist=False, back_populates="build")
     architecture = Column(String)
     debianpackages = relationship(Debianpackage, secondary=BuildDebianpackage)

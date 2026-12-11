@@ -193,6 +193,15 @@ class AbortTask(AptlyTask):
                 logger.error("aptly worker: build %d not found" % self.build_id)
                 return
 
+            if not topbuild.children and topbuild.buildstate in ("new", "building") and not self.reason:
+                # not prepared yet (waits for its repository) or being prepared: it is not started any more, a
+                # running preparation creates no builds for a failed top build (pickup.prepare checks the state)
+                await buildlog(self.build_id, reason)
+                await topbuild.set_failed()
+                await topbuild.logdone()
+                session.commit()
+                return
+
             if len(topbuild.children) != 1:
                 logger.error("aptly worker: no source build found for %d" % self.build_id)
                 return
@@ -208,6 +217,10 @@ class AbortTask(AptlyTask):
             # the state again before it sets the result)
             if srcbuild.buildstate in ["needs_publish", "publishing"]:
                 await srcbuild.set_publish_failed()
+            # a source build waiting for the pickup is not started (it starts source builds of running top builds)
+            if srcbuild.buildstate in ["new", "needs_build"]:
+                srcbuild.buildstate = "build_failed"
+                await srcbuild.build_changed()
 
             for deb in srcbuild.children:
                 # abort on build node

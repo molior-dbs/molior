@@ -11,7 +11,6 @@ from ..model.database import Session
 from ..model.sourcerepository import SourceRepository
 from ..model.build import Build
 from ..molior.core import get_maintainer, get_target_config
-from ..molior.scheduler import scheduler
 
 
 async def run_git(cmd, cwd, build, write_output_log=True):
@@ -40,7 +39,8 @@ async def run_git_cmds(git_commands, repo_path, build, write_output_log=True):
     return True
 
 
-async def GitClone(build_id, repo_id, session):
+async def GitClone(build_id, repo_id):
+    """Clones the repository (busy while it clones, then ready, error on failure). The caller runs the pickup."""
     with Session() as session:
         build = session.query(Build).filter(Build.id == build_id).first()
         if not build:
@@ -90,8 +90,6 @@ async def GitClone(build_id, repo_id, session):
 
         repo.set_ready()
         session.commit()
-
-        await scheduler.build_latest(repo.id, build.id)
 
 
 async def GitCleanLocal(repo_path, build):

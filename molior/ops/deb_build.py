@@ -267,6 +267,10 @@ def dsc_has_arch_all(sourcedir, sourcename, version):
     return None
 
 
+# a source build in one of these states runs (or waits for it): a top build of the same version waits (RETRY)
+RUNNING = ("new", "needs_build", "building", "needs_publish", "publishing")
+
+
 class BuildPreparationState(Enum):
 
     OK = 0
@@ -290,9 +294,8 @@ async def PrepareBuilds(session, parent, repo, git_ref, ci_branch, custom_target
         if existing_src_build:
             if existing_src_build.buildstate == "successful":
                 source_exists = True
-            elif existing_src_build.buildstate == "new" or existing_src_build.buildstate == "building" or \
-                    existing_src_build.buildstate == "needs_publish" or existing_src_build.buildstate == "publishing":
-                logger.info(f"retry because of src build ({existing_src_build.id}) in new, building, needs_publish or publishing")
+            elif existing_src_build.buildstate in RUNNING:
+                logger.info(f"retry because of src build ({existing_src_build.id}) in {existing_src_build.buildstate}")
                 return BuildPreparationState.RETRY, info
             elif existing_src_build.buildstate == "build_failed" or existing_src_build.buildstate == "publish_failed":
                 logger.info(f"abort because of src build ({existing_src_build.id}) in state build_failed or publish_failed")
@@ -322,9 +325,6 @@ async def PrepareBuilds(session, parent, repo, git_ref, ci_branch, custom_target
     if not source_exists:
         await buildlog(parent.id, "I: git checkout {}\n".format(git_ref))
 
-        repo.set_busy()
-        session.commit()
-
         # Checkout
         ret = await asyncio.ensure_future(GitCheckout(repo.src_path, git_ref, parent.id))
         if not ret:
@@ -333,7 +333,6 @@ async def PrepareBuilds(session, parent, repo, git_ref, ci_branch, custom_target
             await buildlogdone(parent.id)
 
             await parent.set_failed()
-            repo.set_ready()
             session.commit()
             return BuildPreparationState.ERROR, info
 
@@ -353,8 +352,6 @@ async def PrepareBuilds(session, parent, repo, git_ref, ci_branch, custom_target
     if not info:
         await parent.set_failed()
         await buildlog(parent.id, "E: Error finding build information\n")
-        if not source_exists:
-            repo.set_ready()
         session.commit()
         logger.info("abort because of no build info found")
         return BuildPreparationState.ERROR, info
@@ -395,7 +392,6 @@ async def PrepareBuilds(session, parent, repo, git_ref, ci_branch, custom_target
             await parent.logtitle("Done", no_footer_newline=True, no_header_newline=False)
             await parent.logdone()
             await parent.set_successful()
-            repo.set_ready()
             session.commit()
             return BuildPreparationState.ERROR, info
 
@@ -412,13 +408,10 @@ async def PrepareBuilds(session, parent, repo, git_ref, ci_branch, custom_target
                                                          Build.version == info.version,
                                                          Build.is_deleted.is_(False)).first()
         if existing_src_build:
-            repo.set_ready()
-            session.commit()
             if existing_src_build.buildstate == "successful":
                 source_exists = True
-            elif existing_src_build.buildstate == "new" or existing_src_build.buildstate == "building" or \
-                    existing_src_build.buildstate == "needs_publish" or existing_src_build.buildstate == "publishing":
-                logger.info(f"retry because of src build ({existing_src_build.id}) in new, building, needs_publish or publishing")
+            elif existing_src_build.buildstate in RUNNING:
+                logger.info(f"retry because of src build ({existing_src_build.id}) in {existing_src_build.buildstate}")
                 return BuildPreparationState.RETRY, info
             elif existing_src_build.buildstate == "build_failed" or existing_src_build.buildstate == "publish_failed":
                 await parent.log(f"E: abort because of src build ({existing_src_build.id}) in state failed\n")
@@ -433,8 +426,6 @@ async def PrepareBuilds(session, parent, repo, git_ref, ci_branch, custom_target
         await parent.log("   %s\n" % str(info.plain_targets))
         await parent.logtitle("Done", no_footer_newline=True, no_header_newline=False)
         await parent.logdone()
-        if not source_exists:
-            repo.set_ready()
         await parent.set_nothing_done()
         session.commit()
         return BuildPreparationState.ERROR, info
@@ -468,7 +459,6 @@ async def PrepareBuilds(session, parent, repo, git_ref, ci_branch, custom_target
             await parent.logtitle("Done", no_footer_newline=True, no_header_newline=False)
             await parent.logdone()
             await parent.set_nothing_done()
-            repo.set_ready()
             session.commit()
             return BuildPreparationState.ERROR, info
 
@@ -492,18 +482,14 @@ async def PrepareBuilds(session, parent, repo, git_ref, ci_branch, custom_target
             await parent.logtitle("Done", no_footer_newline=True, no_header_newline=False)
             await parent.logdone()
 
-            # FIXME: is this needed ?
-            repo.set_ready()
-
             if existing_src_build.parent:
                 other_build = existing_src_build.parent
                 if other_build.buildstate == "successful":
                     await parent.set_already_exists()
                     session.commit()
                     return BuildPreparationState.ALREADY_DONE, info
-                elif other_build.buildstate == "new" or other_build.buildstate == "building" or \
-                        other_build.buildstate == "needs_publish" or other_build.buildstate == "publishing":
-                    logger.info(f"retry because of src build ({other_build.id}) in new, building, needs_publish or publishing")
+                elif other_build.buildstate in RUNNING:
+                    logger.info(f"retry because of build ({other_build.id}) in {other_build.buildstate}")
                     return BuildPreparationState.RETRY, info
                 elif other_build.buildstate == "build_failed" or other_build.buildstate == "publish_failed":
                     await parent.set_already_failed()
@@ -543,7 +529,7 @@ async def CreateBuilds(session, parent, repo, info, git_ref, ci_branch, custom_t
         ci_branch=ci_branch,
         is_ci=parent.is_ci,
         sourcename=info.sourcename,
-        buildstate="new",
+        buildstate="new",  # needs_build when its deb builds are created (the pickup starts it then)
         buildtype="source",
         title="Source Build",
         parent=parent,
@@ -657,7 +643,6 @@ async def CreateBuilds(session, parent, repo, info, git_ref, ci_branch, custom_t
             await parent.set_failed()
         else:
             await parent.set_nothing_done()
-        repo.set_ready()
         session.commit()
         return
 
@@ -666,11 +651,8 @@ async def CreateBuilds(session, parent, repo, info, git_ref, ci_branch, custom_t
     await build.build_added()
     for deb_build in debbuilds:
         await deb_build.build_added()
+    await build.set_needs_build()
     session.commit()
-
-    build_id = build.id
-
-    await scheduler.source_build(build_id)
 
 
 async def BuildSourcePackage(build_id):
@@ -687,11 +669,6 @@ async def BuildSourcePackage(build_id):
             if not parent:
                 logger.error("BuildProcess: parent build {} not found".format(build.parent_id))
                 return
-            repo = db.query(SourceRepository) .filter(SourceRepository.id == repo_id) .first()
-            if not repo:
-                logger.error("source repository %d not found", repo_id)
-                return
-
             if source_exists:
                 await parent.log("E: downloading source package failed\n")
             else:
@@ -699,7 +676,6 @@ async def BuildSourcePackage(build_id):
             await build.logtitle("Done", no_footer_newline=True, no_header_newline=True)
             await parent.logtitle("Done", no_footer_newline=True, no_header_newline=True)
             await parent.logdone()
-            repo.set_ready()
             await build.set_failed()
             db.commit()
             # FIXME: cancel deb builds, or only create deb builds after source build ok
@@ -718,9 +694,11 @@ async def BuildSourcePackage(build_id):
         firstname = build.maintainer.firstname
         lastname = build.maintainer.surname
         email = build.maintainer.email
+        git_ref = build.git_ref
 
-        await build.set_building()
-        db.commit()
+        if build.buildstate != "building":
+            await build.set_building()
+            db.commit()
 
         src_build = db.query(Build).filter(Build.sourcerepository_id == repo_id,
                                            Build.version == version,
@@ -747,6 +725,11 @@ async def BuildSourcePackage(build_id):
 
     try:
         if not source_exists:
+            # the shared clone may have been used by other builds since the preparation: its own commit
+            if git_ref and not await GitCheckout(src_path, git_ref, build_id):
+                await buildlog(build_id, f"E: git checkout of {git_ref} failed\n")
+                await fail()
+                return
             ret = await BuildDebSrc(repo_id, src_path, build_id, version, is_ci,
                                     "{} {}".format(firstname, lastname), email)
         else:
@@ -765,19 +748,11 @@ async def BuildSourcePackage(build_id):
         if not build:
             logger.error("BuildProcess: build {} not found".format(build_id))
             return
-        repo = db.query(SourceRepository) .filter(SourceRepository.id == repo_id) .first()
-        if not repo:
-            logger.error("source repository %d not found", repo_id)
-            return
-
         # the .dsc is next to the checkout (BuildDebSrc) or moved there (DownloadDebSrc)
         build.has_arch_all = dsc_has_arch_all(Path(src_path).parent, build_sourcename, version)
         if build.has_arch_all is not None:
             await build.parent.log("I: Architecture: all packages: {}\n".format("yes" if build.has_arch_all else "no"))
         await build.set_needs_publish()
-        db.commit()
-
-        repo.set_ready()
         db.commit()
 
     await buildlog(parent_build_id, "I: publishing source package\n")
