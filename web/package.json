@@ -10,7 +10,7 @@
     "react-router-dom": "^7.18.7"
   },
   "optionalDependencies": {
-    "webpack-dev-server": "^6.2.0"
+    "webpack-dev-server": "^6.2.1"
   },
   "peerDependencies": {
     "@babel/core":            "^7",
