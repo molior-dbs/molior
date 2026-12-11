@@ -192,6 +192,8 @@ function AddDependencyModal({ pv, onClose }) {
                      onChange={e => { setQuery(e.target.value); setSelected(''); }} />
               <select className="form-select" size={6} value={selected}
                       onChange={e => setSelected(e.target.value)}>
+                {/* matches the empty value: without it React selects the first entry, a click on it fires no change */}
+                <option value="" disabled hidden />
                 {options.map(o => (
                   <option key={o.id} value={`${o.project_name}/${o.name}`}>
                     {o.is_mirror ? '📁 ' : '📦 '}
