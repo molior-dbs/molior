@@ -2,7 +2,7 @@
 The pickup of the task worker: starts the work that waits in the database, nothing waits in memory.
 
 - source builds in needs_build (their top build is building): when a source build slot is free and the repository
-  is ready
+  is ready; the projectversions take turns, within one the builds with the most builds waiting for them first
 - top builds in new (not prepared yet): when their repository is ready
 - build environments (chroot builds in scheduled): when a build environment slot is free
 
@@ -13,9 +13,11 @@ environment or a merge ends, at each scheduler run and at the start of the serve
 """
 import asyncio
 
+from itertools import count
+
 from ..logger import logger
 from ..tools import db2array
-from ..ops import get_latest_tag
+from ..ops import get_latest_tag, find_buildorder_repo, pending_waiters
 from ..ops import PrepareBuilds, BuildPreparationState, CreateBuilds, BuildSourcePackage, CreateBuildEnv
 from .configuration import Configuration
 from .scheduler import scheduler
@@ -40,23 +42,72 @@ async def pickup(session):
     await pickup_build_envs(session)
 
 
+# projectversion id -> number of the pickup start of its last source build (the round robin of the source builds)
+served = {}
+starts = count(1)
+
+
+def source_projectversion(build):
+    """The projectversion of a source build for the round robin: the first one of its top build."""
+    projectversions = db2array(build.projectversions) or db2array(build.parent.projectversions)
+    return int(projectversions[0]) if projectversions else None
+
+
+def source_priorities(session, builds):
+    """The number of deb builds waiting directly for the repository of each source build (in its projectversion or
+    one depending on it): {build id: count}."""
+    cache = {}
+
+    def buildorder_repo(builddep, projectversion_ids):
+        key = (builddep, tuple(projectversion_ids))
+        if key not in cache:
+            cache[key] = find_buildorder_repo(session, builddep, projectversion_ids)
+        return cache[key]
+
+    waiters = pending_waiters(session, buildorder_repo)
+    return {build.id: len(waiters.get((build.sourcerepository_id, source_projectversion(build)), ())) for build in builds}
+
+
 async def pickup_source_builds(session):
-    """Starts the source builds in needs_build of running top builds, in id order."""
+    """
+    Starts the source builds in needs_build of running top builds. The projectversions take turns (the one whose
+    last source build started longest ago first), within a projectversion the source build with the most deb builds
+    waiting for it first, then by id (the copy creates its top builds by priority).
+    """
     max_parallel = limit(Configuration().max_parallel_source_builds)
     running = session.query(Build).filter(Build.buildtype == "source", Build.buildstate == "building").count()
     tops = session.query(Build.id).filter(Build.buildtype == "build", Build.buildstate == "building")
     builds = session.query(Build).filter(Build.buildtype == "source", Build.buildstate == "needs_build",
                                          Build.parent_id.in_(tops)).order_by(Build.id).all()
+    builds = [build for build in builds if build.sourcerepository and build.sourcerepository.state == "ready"]
+    free = max_parallel - running if max_parallel else len(builds)
+    if free <= 0 or not builds:
+        return
+    priorities = source_priorities(session, builds) if len(builds) > free else {}
+    waiting = {}
     for build in builds:
-        if max_parallel and running >= max_parallel:
-            break
-        repo = build.sourcerepository
-        if not repo or repo.state != "ready":
+        waiting.setdefault(source_projectversion(build), []).append(build)
+    for pv_builds in waiting.values():
+        pv_builds.sort(key=lambda b: (-priorities.get(b.id, 0), b.id))
+
+    taken = set()  # repositories (a repository builds one source at a time)
+    while free > 0 and waiting:
+        projectversion = min(waiting, key=lambda pv: (served.get(pv, 0), waiting[pv][0].id))
+        pv_builds = waiting[projectversion]
+        build = next((b for b in pv_builds if b.sourcerepository_id not in taken), None)
+        if build is None:
+            del waiting[projectversion]
             continue
+        pv_builds.remove(build)
+        if not pv_builds:
+            del waiting[projectversion]
+        repo = build.sourcerepository
+        taken.add(repo.id)
+        served[projectversion] = next(starts)
         repo.set_busy()
         await build.set_building()
         session.commit()
-        running += 1
+        free -= 1
         asyncio.ensure_future(run_source_build(build.id, repo.id))
 
 

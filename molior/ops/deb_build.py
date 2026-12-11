@@ -963,17 +963,14 @@ def get_dependencies_recursive(dependencies, array):
         get_dependencies_recursive(dep.dependencies, array)
 
 
-def waiting_builds(session, builds, buildorder_repo, all_archs):
+def pending_waiters(session, buildorder_repo):
     """
-    The number of deb builds waiting directly for each given build (its priority): deb builds in new or needs_build
-    with a build order dependency (build_after) on its repository in its projectversion or a projectversion depending
-    on it, on an architecture which needs its packages (builds_for). Returns {build id: count}.
-
+    The deb builds in new or needs_build per build order dependency: {(repository id, projectversion id): set of
+    builds}, the dependency resolved in the projectversion of the build and the projectversions it depends on.
     buildorder_repo(builddep, projectversion_ids) resolves a dependency to a repository (cached by the caller).
     """
     pending = session.query(Build).filter(Build.buildtype == "deb",
                                           Build.buildstate.in_(["new", "needs_build"])).all()
-    # (repository id, projectversion id) of a dependency -> the pending builds waiting for it
     waiters = {}
     for build in pending:
         if not build.parent or not build.parent.builddeps or not build.projectversion:
@@ -986,7 +983,18 @@ def waiting_builds(session, builds, buildorder_repo, all_archs):
                 continue
             for projectversion_id in projectversions:
                 waiters.setdefault((repo.id, projectversion_id), set()).add(build)
+    return waiters
 
+
+def waiting_builds(session, builds, buildorder_repo, all_archs):
+    """
+    The number of deb builds waiting directly for each given build (its priority): deb builds in new or needs_build
+    with a build order dependency (build_after) on its repository in its projectversion or a projectversion depending
+    on it, on an architecture which needs its packages (builds_for). Returns {build id: count}.
+
+    buildorder_repo(builddep, projectversion_ids) resolves a dependency to a repository (cached by the caller).
+    """
+    waiters = pending_waiters(session, buildorder_repo)
     return {build.id: sum(1 for waiter in waiters.get((build.sourcerepository_id, build.projectversion_id), ())
                           if waiter.id != build.id and builds_for(build, waiter.architecture, session, all_archs))
             for build in builds}

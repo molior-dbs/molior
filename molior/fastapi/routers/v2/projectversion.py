@@ -38,6 +38,7 @@ from ....aptly.api import get_aptly_connection
 from ....molior.queues import buildlog, buildlogdone, buildlogtitle
 from ....molior.scheduler import scheduler
 from ....molior.versions import older_version
+from ....ops.deb_build import find_buildorder_repo, get_dependencies_recursive
 from ....tools import array2db, db2array, escape_for_like, is_name_valid
 
 # Session factory for background tasks (no request context / no get_db dependency)
@@ -48,6 +49,27 @@ router = APIRouter(prefix="/api2", tags=["projectversions"])
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+def _copy_dependants(db, pv, topbuilds):
+    """
+    The number of copied repositories waiting directly for each copied repository (build_after of their latest source
+    build, resolved as the scheduler does in the projectversion and its dependencies). Returns {repository id: count}.
+    topbuilds: (top build, source build) of the latest builds.
+    """
+    projectversion_ids = [pv.id]
+    get_dependencies_recursive(pv.dependencies, projectversion_ids)
+    copied = {topbuild.sourcerepository_id for topbuild, _ in topbuilds}
+    waiting = {}
+    resolved = {}
+    for topbuild, source in topbuilds:
+        for builddep in source.builddeps or []:
+            if builddep not in resolved:
+                resolved[builddep] = find_buildorder_repo(db, builddep, projectversion_ids)
+            repo = resolved[builddep]
+            if repo and repo.id in copied and repo.id != topbuild.sourcerepository_id:
+                waiting.setdefault(repo.id, set()).add(topbuild.sourcerepository_id)
+    return {repo_id: len(waiters) for repo_id, waiters in waiting.items()}
 
 
 def _latest_project_builds(db, projectversion_id):
@@ -503,6 +525,7 @@ async def copy_projectversion(
         await log("I: no rebuild of the latest versions requested, the new repository stays empty\n")
     else:
         await log("I: rebuilding the latest versions of the source repositories:\n")
+        topbuilds = []
         for latest_build in _latest_project_builds(db, pv.id):
             topbuild = latest_build.parent.parent
             if topbuild.sourcerepository is None:
@@ -510,6 +533,12 @@ async def copy_projectversion(
                 continue
             if topbuild.sourcerepository not in new_pv.sourcerepositories:
                 continue
+            topbuilds.append((topbuild, latest_build.parent))
+        # most dependants first: the ids follow this order, the pickup and the scheduler start builds in id order
+        # within a priority, so the builds that others wait for are built first
+        dependants = _copy_dependants(db, pv, topbuilds)
+        topbuilds.sort(key=lambda t: (-dependants.get(t[0].sourcerepository_id, 0), t[0].sourcename))
+        for topbuild, _ in topbuilds:
             build = Build(
                 version=topbuild.version, git_ref=topbuild.git_ref,
                 ci_branch=topbuild.ci_branch, is_ci=False, sourcename=topbuild.sourcename,
@@ -518,10 +547,11 @@ async def copy_projectversion(
                 targets=array2db([f"{new_pv.project.name}/{new_pv.name}"]), force_ci=False,
             )
             db.add(build)
+            db.flush()  # the id in this order
             builds.append(build)
-        db.flush()
         for build in builds:
-            await log(f"I:   {build.sourcename} {build.version} (build #{build.id})\n")
+            count = dependants.get(build.sourcerepository_id, 0)
+            await log(f"I:   {build.sourcename} {build.version} (build #{build.id}, {count} waiting)\n")
         if not builds:
             await log("I:   no successful builds found\n")
 
