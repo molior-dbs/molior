@@ -250,7 +250,7 @@ async def trigger_build(
         is_ci=False, sourcename=repo.name, buildstate="new", buildtype="build", title="Molior Build",
         sourcerepository=repo, maintainer=None, targets=targets, force_ci=build_type == "ci",
         force_release=build_type == "release", force_version=version,
-        requested_by=current_user.username if version else None,
+        requested_by=current_user.username,
     )
     db.add(build)
     db.commit()
