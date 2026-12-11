@@ -359,12 +359,15 @@ export default function BuildTable({ projectversion, repository }) {
                   onContextMenu={e => { e.preventDefault(); setCtxMenu({ x: e.clientX, y: e.clientY, build }); }}
                 >
                   {/* Build state icon */}
-                  <td className="text-center" onClick={e => e.stopPropagation()}>
+                  <td className="text-center" style={{ whiteSpace: 'nowrap' }} onClick={e => e.stopPropagation()}>
                     <i
                       className={`bi ${buildIcon(build.buildstate)}`}
                       title={build.buildstate}
                       style={{ fontSize: 16 }}
                     />
+                    {build.outdated && (
+                      <i className="bi bi-exclamation-triangle text-warning ms-1" title="outdated" style={{ fontSize: 14 }} />
+                    )}
                   </td>
 
                   {/* Build type + name */}

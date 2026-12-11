@@ -1,4 +1,4 @@
-from sqlalchemy import Column, String, Integer, ForeignKey, DateTime, Enum, Boolean
+from sqlalchemy import Column, String, Integer, ForeignKey, DateTime, Enum, Boolean, text, bindparam
 from sqlalchemy.orm import relationship, backref, object_session
 from datetime import datetime
 
@@ -70,6 +70,9 @@ class Build(Base):
     force_release = Column(Boolean, default=False)
     force_version = Column(String)
     requested_by = Column(String)
+    # deb build: built (or building, publishing) on a rolling mirror that was updated since (mark_outdated_builds);
+    # cleared when its build Job is created (upgrade-82)
+    outdated = Column(Boolean, default=False)
     buildtask = relationship(BuildTask, uselist=False, back_populates="build")
     architecture = Column(String)
     debianpackages = relationship(Debianpackage, secondary=BuildDebianpackage)
@@ -133,6 +136,7 @@ class Build(Base):
         self.log_state("needs build")
         self.buildstate = "needs_build"
         self.endstamp = None
+        self.outdated = False  # not started: built on the current mirrors
         await self.build_changed()
 
         if self.buildtype == "deb":
@@ -307,6 +311,7 @@ class Build(Base):
             "git_ref": self.git_ref,
             "branch": self.ci_branch,
             "architecture": self.architecture,
+            "outdated": bool(self.outdated),
         }
 
         if self.projectversion:
@@ -367,3 +372,44 @@ def build_logstate(build_id, buildtype, sourcename, version, statemsg):
     if not build_id:
         build_id = -1
     logger.info("build-%d %s %s: %s %s", build_id, prefix, statemsg, name, version)
+
+
+# the deb builds which use the mirrors as they were when they started: a build Job exists (scheduled: maybe), or the
+# result is published or waits for it. new and needs_build have not started, the failed ones have no result.
+OUTDATED_STATES = ("scheduled", "building", "needs_publish", "publishing", "successful")
+
+
+def mark_outdated_builds(session, mirror_id):
+    """
+    Flags the deb builds of the projectversions using the mirror as outdated after an update of the (rolling) mirror:
+    the projectversions on it as base mirror and the ones depending on it, directly or through other projectversions
+    (their APT sources, get_apt_repos). A build in OUTDATED_STATES may run on the old mirror, or its result was built
+    on it; a scheduled build is cleared again when its Job is created (clear_outdated). The caller commits and
+    notifies the web clients. Returns the ids of the builds flagged.
+    """
+    result = session.execute(text("""
+        WITH RECURSIVE affected(id) AS (
+            SELECT projectversion_id FROM projectversiondependency WHERE dependency_id = :mirror_id
+            UNION
+            SELECT id FROM projectversion WHERE basemirror_id = :mirror_id
+            UNION
+            SELECT d.projectversion_id FROM projectversiondependency d JOIN affected a ON d.dependency_id = a.id
+        )
+        UPDATE build SET outdated = true
+        WHERE buildtype = 'deb' AND buildstate IN :states AND outdated IS NOT true
+          AND projectversion_id IN (SELECT id FROM affected)
+        RETURNING id
+    """).bindparams(bindparam("states", expanding=True)), {"mirror_id": mirror_id, "states": list(OUTDATED_STATES)})
+    return [row[0] for row in result]
+
+
+def clear_outdated(build_id):
+    """
+    Called by the build backend before it creates the build Job (container): the build gets the current mirrors.
+    Committed before the Job exists, so a mirror update finished later flags the build again.
+    """
+    from .database import Session
+    with Session() as session:
+        session.query(Build).filter(Build.id == build_id, Build.outdated.is_(True)).update(
+            {Build.outdated: False}, synchronize_session=False)
+        session.commit()

@@ -8,6 +8,7 @@ from ...logger import logger
 from ...molior.configuration import Configuration
 from ...molior.queues import enqueue_buildtask, dequeue_buildtask, buildlog
 from ...molior.scheduler import scheduler
+from ...model.build import clear_outdated
 
 
 class DockerBackend:
@@ -104,6 +105,7 @@ class DockerBackend:
                 if remote_cmd:
                     await buildlog(build_id, f"running docker via {remote_cmd}\n")
 
+                clear_outdated(build_id)  # the container gets the current mirrors (aptly_mirror.finalize_mirror)
                 cmd = shlex.split(remote_cmd)
                 cmd.extend([
                     "unbuffer",

@@ -652,6 +652,9 @@ export default function BuildInfoPage() {
               <td className="px-2 py-1"><strong>State</strong></td>
               <td className="px-2 py-1 d-flex align-items-center gap-1">
                 <i className={`bi ${buildIcon(build.buildstate)}`} title={build.buildstate} style={{ fontSize: 16 }} />
+                {build.outdated && (
+                  <i className="bi bi-exclamation-triangle text-warning ms-1" title="outdated" style={{ fontSize: 14 }} />
+                )}
                 {build.progress != null && (build.buildstate === 'building' || build.buildstate === 'publishing') && (
                   <span className="text-muted ms-1" style={{ fontFamily: 'monospace', fontSize: 12 }}>
                     {Math.round(build.progress)}%
