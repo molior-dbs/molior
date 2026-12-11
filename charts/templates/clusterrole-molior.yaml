@@ -1,13 +1,17 @@
 ---
 # Nodes are cluster wide: molior lists the nodes with the node label of a build queue (builder.<arch>.nodeLabel),
-# so a build fails at once if no node has the label instead of waiting for a node forever.
-# Without this role molior skips the check.
+# so a build fails at once if no node has the label instead of waiting for a node forever, and for the nodes page of
+# the web UI (with their CPU and memory usage from metrics-server, if installed).
+# Without this role molior skips the check and the nodes page is empty.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
   name: molior-node-reader-{{ .Release.Namespace }}
 rules:
   - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list"]
+  - apiGroups: ["metrics.k8s.io"]
     resources: ["nodes"]
     verbs: ["get", "list"]
 ---

@@ -1,6 +1,7 @@
 """create_kubernetes_job: a build Job is not retried and is removed by Kubernetes after one hour.
 build_job_name: a valid Job name for every Debian version.
-pod_state, node_usable, wait_for_job, abort, run_build: how a build Job is followed (states of pods, Jobs and nodes)."""
+pod_state, node_usable, wait_for_job, abort, run_build: how a build Job is followed (states of pods, Jobs and nodes).
+get_nodes_info: the nodes page (control-plane and build nodes, their build pods and usage)."""
 import asyncio
 import importlib.util
 import re
@@ -492,3 +493,70 @@ def test_successful_build_reads_the_log_before_the_job_is_deleted(backend):
     # the stream of this fake only ends when the Job is gone: finish_build waits the log timeout, then deletes
     assert events == [{"succeeded": 100}, None, "job deleted", "log ended"]
     assert seconds >= 0.5
+
+
+# get_nodes_info
+
+def cluster_node(name, labels, ready=True):
+    return ns(metadata=ns(name=name, labels=labels, creation_timestamp=None),
+              spec=ns(unschedulable=False, taints=None),
+              status=ns(conditions=[ns(type="Ready", status="True" if ready else "False")],
+                        addresses=[ns(type="InternalIP", address="192.0.2.1")],
+                        node_info=ns(kubelet_version="v1.35.7", os_image="Debian GNU/Linux 13 (trixie)",
+                                     kernel_version="6.12", container_runtime_version="containerd://1.7.24"),
+                        capacity={"cpu": "8", "memory": "24Gi", "ephemeral-storage": "80Gi"}))
+
+
+def build_pod(name, node_name, phase="Running"):
+    return ns(metadata=ns(name=name, labels={"job-name": name.rsplit("-", 1)[0]}),
+              spec=ns(node_name=node_name), status=ns(phase=phase, start_time=None))
+
+
+def test_nodes_page(backend):
+    kube, client = backend
+    kube.module.Configuration = MagicMock(return_value=MagicMock(
+        builder={"arm64": {"nodeLabel": "molior/builder=arm64"}}))
+    client.CoreV1Api().list_node.return_value = ns(items=[
+        cluster_node("worker", {"kubernetes.io/arch": "amd64"}),
+        cluster_node("master", {"kubernetes.io/arch": "amd64", "node-role.kubernetes.io/control-plane": ""}),
+        cluster_node("arm", {"kubernetes.io/arch": "arm64", "molior/builder": "arm64"}, ready=False),
+        cluster_node("other", {"kubernetes.io/arch": "arm64"}),
+    ])
+    client.CoreV1Api().list_namespaced_pod.return_value = ns(items=[
+        build_pod("build-101-pkg-1-0-trixie-13-amd64-abcde", "worker"),
+        build_pod("build-100-pkg-1-0-trixie-13-amd64-fghij", "worker", phase="Pending"),
+        build_pod("build-99-pkg-1-0-trixie-13-amd64-klmno", "worker", phase="Succeeded"),
+    ])
+    client.CustomObjectsApi().list_cluster_custom_object.return_value = {"items": [
+        {"metadata": {"name": "worker"}, "usage": {"cpu": "1500m", "memory": "2Gi"}}]}
+    client.CustomObjectsApi().list_namespaced_custom_object.return_value = {"items": [
+        {"metadata": {"name": "build-101-pkg-1-0-trixie-13-amd64-abcde"},
+         "containers": [{"usage": {"cpu": "250000000n", "memory": "512Mi"}}, {"usage": {"cpu": "1", "memory": "0"}}]}]}
+
+    nodes = kube.get_nodes_info()
+
+    # control-plane first, then by name; "other" has no builder label (arm64 uses molior/builder=arm64)
+    assert [(n["name"], n["control_plane"], n["queues"], n["state"]) for n in nodes] == [
+        ("master", True, ["amd64"], "ready"), ("arm", False, ["arm64"], "not ready"), ("worker", False, ["amd64"], "ready")]
+    worker = nodes[2]
+    assert (worker["cpu_cores"], worker["ram_total"], worker["cpu_used"], worker["ram_used"]) == (8, 24 * 2 ** 30, 1.5, 2 ** 31)
+    assert (worker["kubelet_version"], worker["ip"]) == ("v1.35.7", "192.0.2.1")
+    assert nodes[0]["cpu_used"] is None
+    # pending and running build pods, by build id, usage of all containers
+    assert [(p["build_id"], p["phase"], p["cpu_used"], p["ram_used"]) for p in worker["pods"]] == [
+        (100, "Pending", None, None), (101, "Running", 1.25, 512 * 2 ** 20)]
+
+
+def test_nodes_page_without_metrics_server(backend):
+    kube, client = backend
+    kube.module.Configuration = MagicMock(return_value=MagicMock(builder={}))
+    client.CoreV1Api().list_node.return_value = ns(items=[cluster_node("worker", {"kubernetes.io/arch": "amd64"})])
+    client.CoreV1Api().list_namespaced_pod.return_value = ns(items=[
+        build_pod("build-101-pkg-1-0-trixie-13-amd64-abcde", "worker")])
+    client.CustomObjectsApi().list_cluster_custom_object.side_effect = FakeApiException(404)
+    client.CustomObjectsApi().list_namespaced_custom_object.side_effect = FakeApiException(403)
+
+    nodes = kube.get_nodes_info()
+
+    assert [(n["name"], n["cpu_cores"], n["cpu_used"]) for n in nodes] == [("worker", 8, None)]
+    assert [(p["build_id"], p["cpu_used"]) for p in nodes[0]["pods"]] == [(101, None)]
