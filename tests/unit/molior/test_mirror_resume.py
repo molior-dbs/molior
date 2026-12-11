@@ -668,7 +668,8 @@ def test_update_runs_when_the_release_date_changed():
     assert mirror.mirror_state == "updating"
     assert mirrorversion.last_update == RELEASE_DATE
     build.set_successful.assert_not_called()
-    assert "I: mirror date from Release file: " + RELEASE_DATE.isoformat() + "\n" in build_log(build)
+    assert ("I: last update: 2026-11-01T00:00:00+00:00, mirror date (Release file): " + RELEASE_DATE.isoformat()
+            + "\n") in build_log(build)
 
 
 def test_update_of_a_failed_mirror_runs_with_an_unchanged_release_date():
