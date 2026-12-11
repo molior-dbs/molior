@@ -10,14 +10,11 @@
  */
 import React, { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate, useLocation, NavLink } from 'react-router-dom';
-import { rules, fieldClass, fieldError } from '../../lib/validate';
+import { rules } from '../../lib/validate';
 import { apiUrl } from '../../lib/base';
 import {
   fetchProject,
   fetchProjectVersions,
-  deleteProjectVersion,
-  lockProjectVersion,
-  exportProjectVersion,
   importProjectVersion,
 } from '../../api/projectversions';
 import {
@@ -34,7 +31,10 @@ import {
 } from '../../api/projects';
 import ProjectForm from './ProjectForm';
 import ProjectVersionForm from './ProjectVersionForm';
-import CopyProjectVersionForm from './CopyProjectVersionForm';
+import {
+  ProjectVersionMenuItems, ProjectVersionModals, exportProjectVersionFile,
+} from '../projectversion/ProjectVersionActions';
+import { useAuth } from '../../context/AuthContext';
 import ConfirmModal from '../build/ConfirmModal';
 import ContextMenu from '../common/ContextMenu';
 import Pagination from '../common/Pagination';
@@ -63,54 +63,6 @@ function useImportInput(onImport) {
   return { trigger, input };
 }
 
-// ─── text input modal ─────────────────────────────────────────────────────────
-function TextInputModal({ title, label, placeholder, validate, onConfirm, onClose }) {
-  const [value,   setValue]   = useState('');
-  const [touched, setTouched] = useState(false);
-  const [busy,    setBusy]    = useState(false);
-  const [error,   setError]   = useState('');
-
-  const validationError = validate ? validate(value) : '';
-  const canSubmit = !validationError;
-
-  async function handleOk() {
-    if (!canSubmit) { setTouched(true); return; }
-    setBusy(true); setError('');
-    try { await onConfirm(value.trim()); onClose(true); }
-    catch (e) { setError(e.message); setBusy(false); }
-  }
-
-  return (
-    <div className="modal fade show d-block" tabIndex="-1"
-         style={{ backgroundColor: 'rgba(0,0,0,.4)' }}>
-      <div className="modal-dialog modal-dialog-centered">
-        <div className="modal-content">
-          <div className="modal-header">
-            <h5 className="modal-title">{title}</h5>
-            <button className="btn-close" onClick={() => onClose(false)} disabled={busy} />
-          </div>
-          <div className="modal-body">
-            {error && <div className="alert alert-danger py-2">{error}</div>}
-            <label className="form-label fw-semibold">{label}</label>
-            <input className={fieldClass(touched && validationError)}
-                   value={value} autoFocus placeholder={placeholder}
-                   onChange={e => setValue(e.target.value)}
-                   onBlur={() => setTouched(true)}
-                   onKeyDown={e => e.key === 'Enter' && handleOk()} />
-            {touched && validationError && <div className="invalid-feedback">{validationError}</div>}
-          </div>
-          <div className="modal-footer">
-            <button className="btn btn-secondary" onClick={() => onClose(false)} disabled={busy}>Cancel</button>
-            <button className="btn btn-primary" onClick={handleOk} disabled={busy || !canSubmit}>
-              {busy && <span className="spinner-border spinner-border-sm me-2" />}Ok
-            </button>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 // ─── shared pagination bar ────────────────────────────────────────────────────
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -127,6 +79,8 @@ function VersionsTab({ name, project }) {
   const qName = useDebounce(filterName);
   const [modal,       setModal]       = useState(null);
   const [ctxMenu,     setCtxMenu]     = useState(null);
+  const { currentUser } = useAuth();
+  const isAdmin = !!currentUser?.is_admin;
 
   const load = useSerialLoad(async (pg = page) => {
     setError('');
@@ -149,19 +103,11 @@ function VersionsTab({ name, project }) {
 
   function closeModal(reload) { setModal(null); if (reload) load(page); }
 
-  // export
-  async function handleExport(pv) {
-    try {
-      const data = await exportProjectVersion(pv.project_name, pv.name);
-      const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
-      const url  = URL.createObjectURL(blob);
-      const a    = Object.assign(document.createElement('a'), {
-        href: url, download: `${data.project_name}_${data.name}.projectversion_export.json`,
-        style: 'display:none',
-      });
-      document.body.appendChild(a); a.click();
-      document.body.removeChild(a); URL.revokeObjectURL(url);
-    } catch (e) { alert(`Export failed: ${e.message}`); }
+  function onAction(type, pv) {
+    setCtxMenu(null);
+    if (type === 'details') navigate(`/project/${name}/${pv.name}`);
+    else if (type === 'export') exportProjectVersionFile(pv);
+    else setModal({ type, pv });
   }
 
   const { trigger: triggerImport, input: importInput } = useImportInput(async (file) => {
@@ -191,72 +137,19 @@ function VersionsTab({ name, project }) {
 
       {ctxMenu && (
         <ContextMenu x={ctxMenu.x} y={ctxMenu.y} onClose={() => setCtxMenu(null)}>
-          <li><button className="dropdown-item" onClick={() => { navigate(`/project/${name}/${ctxMenu.pv.name}`); setCtxMenu(null); }}><i className="bi bi-list me-2" />Details</button></li>
-          <li><button className="dropdown-item" onClick={() => { setModal({ type: 'edit', pv: ctxMenu.pv }); setCtxMenu(null); }}><i className="bi bi-pencil me-2" />Edit</button></li>
-          <li><button className="dropdown-item" onClick={() => { setModal({ type: 'copy', pv: ctxMenu.pv }); setCtxMenu(null); }}><i className="bi bi-copy me-2" />Copy</button></li>
-          <li><button className="dropdown-item" onClick={() => { setModal({ type: 'overlay', pv: ctxMenu.pv }); setCtxMenu(null); }}><i className="bi bi-layers me-2" />Create Overlay</button></li>
-          <li><button className="dropdown-item" onClick={() => { setModal({ type: 'snapshot', pv: ctxMenu.pv }); setCtxMenu(null); }}><i className="bi bi-camera me-2" />Create Release Snapshot</button></li>
-          {!ctxMenu.pv.is_locked && <li><button className="dropdown-item" onClick={() => { setModal({ type: 'lock', pv: ctxMenu.pv }); setCtxMenu(null); }}><i className="bi bi-lock me-2" />Lock</button></li>}
-          <li><button className="dropdown-item" onClick={() => { handleExport(ctxMenu.pv); setCtxMenu(null); }}><i className="bi bi-download me-2" />Export Project Version</button></li>
-          <li><button className="dropdown-item text-danger" onClick={() => { setModal({ type: 'delete', pv: ctxMenu.pv }); setCtxMenu(null); }}><i className="bi bi-trash me-2" />Delete</button></li>
+          <ProjectVersionMenuItems pv={ctxMenu.pv} isAdmin={isAdmin} details onAction={type => onAction(type, ctxMenu.pv)} />
         </ContextMenu>
       )}
 
       {modal?.type === 'create' && (
         <ProjectVersionForm projectName={name} onClose={closeModal} />
       )}
-      {modal?.type === 'edit' && (
-        <ProjectVersionForm projectName={name} projectVersion={modal.pv} onClose={closeModal} />
-      )}
-      {modal?.type === 'copy' && (
-        <CopyProjectVersionForm projectName={name} projectVersion={modal.pv} onClose={closeModal} />
-      )}
-      {modal?.type === 'delete' && (
-        <ConfirmModal
-          title="Delete Project Version"
-          body={<>Delete project version <strong>{modal.pv?.name}</strong>? This cannot be undone.</>}
-          onConfirm={() => deleteProjectVersion(modal.pv.project_name, modal.pv.name)}
+      {modal?.type !== 'create' && (
+        <ProjectVersionModals
+          modal={modal}
+          isAdmin={isAdmin}
           onClose={closeModal}
-        />
-      )}
-      {modal?.type === 'lock' && (
-        <ConfirmModal
-          title="Lock Project Version"
-          body={<>Lock project version <strong>{modal.pv?.name}</strong>?</>}
-          onConfirm={() => lockProjectVersion(modal.pv.project_name, modal.pv.name)}
-          onClose={closeModal}
-        />
-      )}
-      {modal?.type === 'overlay' && (
-        <TextInputModal title="Create Overlay" label="Overlay name" placeholder="overlay-name"
-          validate={rules.version}
-          onConfirm={async (overlayName) => {
-            const res = await fetch(apiUrl(`/api2/project/${modal.pv.project_name}/${modal.pv.name}/overlay`), {
-              method: 'POST', credentials: 'same-origin',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ name: overlayName }),
-            });
-            if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.detail || res.status); }
-            const data = await res.json();
-            navigate(`/project/${name}/${data.name}`);
-          }}
-          onClose={closeModal}
-        />
-      )}
-      {modal?.type === 'snapshot' && (
-        <TextInputModal title="Create Release Snapshot" label="Snapshot name" placeholder="snapshot-name"
-          validate={rules.version}
-          onConfirm={async (snapName) => {
-            const res = await fetch(apiUrl(`/api2/project/${modal.pv.project_name}/${modal.pv.name}/snapshot`), {
-              method: 'POST', credentials: 'same-origin',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ name: snapName }),
-            });
-            if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.detail || res.status); }
-            const data = await res.json();
-            navigate(`/project/${name}/${data.name}`);
-          }}
-          onClose={closeModal}
+          onCreated={newName => { setModal(null); navigate(`/project/${name}/${newName}`); }}
         />
       )}
 
@@ -341,32 +234,7 @@ function VersionsTab({ name, project }) {
                       <i className="bi bi-three-dots-vertical" />
                     </button>
                     <ul className="dropdown-menu dropdown-menu-end">
-                      <li><button className="dropdown-item" onClick={() => navigate(`/project/${name}/${pv.name}`)}>
-                        <i className="bi bi-list me-2" />Details
-                      </button></li>
-                      <li><button className="dropdown-item" onClick={() => setModal({ type: 'edit', pv })}>
-                        <i className="bi bi-pencil me-2" />Edit
-                      </button></li>
-                      <li><button className="dropdown-item" onClick={() => setModal({ type: 'copy', pv })}>
-                        <i className="bi bi-copy me-2" />Copy
-                      </button></li>
-                      <li><button className="dropdown-item" onClick={() => setModal({ type: 'overlay', pv })}>
-                        <i className="bi bi-layers me-2" />Create Overlay
-                      </button></li>
-                      <li><button className="dropdown-item" onClick={() => setModal({ type: 'snapshot', pv })}>
-                        <i className="bi bi-camera me-2" />Create Release Snapshot
-                      </button></li>
-                      {!pv.is_locked && (
-                        <li><button className="dropdown-item" onClick={() => setModal({ type: 'lock', pv })}>
-                          <i className="bi bi-lock me-2" />Lock
-                        </button></li>
-                      )}
-                      <li><button className="dropdown-item" onClick={() => handleExport(pv)}>
-                        <i className="bi bi-download me-2" />Export Project Version
-                      </button></li>
-                      <li><button className="dropdown-item text-danger" onClick={() => setModal({ type: 'delete', pv })}>
-                        <i className="bi bi-trash me-2" />Delete
-                      </button></li>
+                      <ProjectVersionMenuItems pv={pv} isAdmin={isAdmin} details onAction={type => onAction(type, pv)} />
                     </ul>
                   </div>
                 </td>
