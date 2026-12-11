@@ -469,8 +469,8 @@ ready and its build order allows it (see [6.5](#65-build-order)): it waits only 
 that produce packages it needs, on its architecture plus the build of the architecture independent packages. A
 failed dependency aborts only the builds that needed it. Scheduling runs after every publish and whenever builds end;
 only one run at a time, a request during a run makes one more run after it. The ready builds are queued by
-**priority**: the number of builds that wait directly for them. A build that many others need gets the next free
-build slot.
+**priority**: the number of builds that wait for them, directly or through other waiting builds (each counted once).
+A build that many others need, also at the start of a chain of dependencies, gets the next free build slot.
 
 **Build queues.** One per architecture. A fixed number of build slots per architecture take the builds with the
 highest priority first, builds of the same priority in the order they were queued. Builds that were running before a

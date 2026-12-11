@@ -109,14 +109,16 @@ def test_rebuilds_with_most_dependants_are_created_first(db):
     assert [top.sourcename for top in tops] == ["pkg2", "pkg1", "pkg0"]
 
 
-def test_dependants_count_the_copied_repositories_waiting_directly():
-    repos = {name: SimpleNamespace(id=n) for n, name in enumerate(["pkg0", "pkg1", "pkg2", "other"])}
+def test_dependants_count_the_copied_repositories_waiting_directly_and_through_others():
+    repos = {name: SimpleNamespace(id=n) for n, name in enumerate(["pkg0", "pkg1", "pkg2", "other", "pkg4"])}
 
     def latest(n, builddeps):
         return SimpleNamespace(sourcerepository_id=n), SimpleNamespace(builddeps=builddeps)
 
-    topbuilds = [latest(0, ["pkg1", "pkg2", "other", "unknown"]), latest(1, ["pkg2"]), latest(2, ["pkg2"])]
+    topbuilds = [latest(0, ["pkg1", "pkg2", "other", "unknown"]), latest(1, ["pkg2"]), latest(2, ["pkg2"]),
+                 latest(4, ["pkg0"])]
     pv = SimpleNamespace(id=1, dependencies=[])
     with patch.object(pv_router, "find_buildorder_repo", lambda db, dep, pvs: repos.get(dep)):
         # other: not copied; unknown: not found; pkg2 on itself: not counted
-        assert pv_router._copy_dependants(None, pv, topbuilds) == {1: 1, 2: 2}
+        # pkg2: pkg0 and pkg1 directly, pkg4 through pkg0 (pkg0 once, also through pkg1)
+        assert pv_router._copy_dependants(None, pv, topbuilds) == {0: 1, 1: 2, 2: 3}

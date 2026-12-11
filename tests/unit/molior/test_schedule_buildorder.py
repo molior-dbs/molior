@@ -395,17 +395,22 @@ def test_chroot_not_ready_is_written_once(logs):
 
 
 def test_builds_with_waiting_builds_are_scheduled_first(db, logs):
-    """the build most builds wait for directly gets a build slot first; the number is its priority"""
+    """the build most builds wait for (directly or through other waiting builds) gets a build slot first; the number
+    is its priority"""
     pv, _ = make_projectversion(db)
     leaf = make_deb_build(db, pv, None, sourcename="leaf")
     root = make_dependency(db, pv, name="root", deb_state="needs_build")
+    mid = make_dependency(db, pv, name="mid", deb_state="new")  # waits for root, top waits for it
+    mid.keep = mid.parent
     waiting = [make_deb_build(db, pv, ["root"], sourcename="waiting"),
-               make_deb_build(db, pv, ["root"], sourcename="not-built-yet", state="new")]
-    for build in waiting:  # builddeps is only in memory, the commit of the next build expired it
-        set_committed_value(build.keep, "builddeps", ["root"])
+               make_deb_build(db, pv, ["root"], sourcename="not-built-yet", state="new"),
+               make_deb_build(db, pv, ["mid"], sourcename="top", state="new")]
+    # builddeps is only in memory, the commit of the next build expired it
+    for build, builddeps in zip(waiting + [mid], [["root"], ["root"], ["mid"], ["root"]]):
+        set_committed_value(build.keep, "builddeps", builddeps)
     schedule = run_scheduler(db)
-    assert [(c.args[0], c.args[2]) for c in schedule.await_args_list] == [(root, 2), (leaf, 0)]
-    assert ("log", "I: 2 builds wait for this build\n") in logs[root.id]
+    assert [(c.args[0], c.args[2]) for c in schedule.await_args_list] == [(root, 4), (leaf, 0)]
+    assert ("log", "I: 4 builds wait for this build\n") in logs[root.id]
 
 
 def test_priority_counts_the_waiting_builds_of_the_architectures_which_need_the_build(db, logs):

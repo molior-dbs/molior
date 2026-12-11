@@ -1038,25 +1038,47 @@ def pending_waiters(session, buildorder_repo):
     return waiters
 
 
+def count_waiters(first, waiters, session, all_archs, skip=None):
+    """
+    The number of deb builds waiting for a build, directly (first: the builds waiting for it) or through other waiting
+    builds (the deb builds waiting for a waiting build, on an architecture which needs its packages, builds_for), each
+    counted once. waiters: pending_waiters. skip: a build not counted (the build itself).
+    """
+    seen = set()
+    todo = [w for w in first if w is not skip]
+    while todo:
+        build = todo.pop()
+        if build.id in seen:
+            continue
+        seen.add(build.id)
+        for waiter in waiters.get((build.sourcerepository_id, build.projectversion_id), ()):
+            if waiter.id not in seen and waiter is not skip and \
+                    builds_for(build, waiter.architecture, session, all_archs):
+                todo.append(waiter)
+    return len(seen)
+
+
 def waiting_builds(session, builds, buildorder_repo, all_archs):
     """
-    The number of deb builds waiting directly for each given build (its priority): deb builds in new or needs_build
-    with a build order dependency (build_after) on its repository in its projectversion or a projectversion depending
-    on it, on an architecture which needs its packages (builds_for). Returns {build id: count}.
+    The number of deb builds waiting for each given build (its priority): deb builds in new or needs_build with a build
+    order dependency (build_after) on its repository in its projectversion or a projectversion depending on it, on an
+    architecture which needs its packages (builds_for), and the builds waiting for those (transitive, each counted
+    once). Returns {build id: count}.
 
     buildorder_repo(builddep, projectversion_ids) resolves a dependency to a repository (cached by the caller).
     """
     waiters = pending_waiters(session, buildorder_repo)
-    return {build.id: sum(1 for waiter in waiters.get((build.sourcerepository_id, build.projectversion_id), ())
-                          if waiter.id != build.id and builds_for(build, waiter.architecture, session, all_archs))
+    return {build.id: count_waiters([w for w in waiters.get((build.sourcerepository_id, build.projectversion_id), ())
+                                     if builds_for(build, w.architecture, session, all_archs)],
+                                    waiters, session, all_archs, skip=build)
             for build in builds}
 
 
 async def ScheduleBuilds():
     """
     One scheduler run: finds the deb builds in needs_build which may start (build environment ready, build order
-    dependencies built) and sends them to the build queue, the builds with the most builds waiting directly for them
-    first (the build queue takes the highest priority first).
+    dependencies built) and sends them to the build queue, the builds with the most builds waiting for them (directly
+    or through other builds) first (the build queue takes the highest priority first).
     """
     with Session() as session:
         # build order dependency -> repository, once per run (the waiting builds of a repository repeat per arch)
