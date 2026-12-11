@@ -312,9 +312,10 @@ A trigger through the API or the "Trigger build" dialog can choose the kind of b
 - **type** `release` or `ci` sets the kind of build, independent of the git tag. Without a type the git state decides
   as above. The 1.4 flag `force_ci` means `ci` (with a git ref only, as in 1.4).
 - **version** builds another version than the one in `debian/changelog`: molior writes a changelog entry for it
-  ("Build of version X, triggered by user") in the build. It must be a valid Debian version and newer than the last
-  release build of the repository in each target project version. A version without a type is a release build; a CI
-  build adds its suffix to the given version. A source package of that version that was already built is reused.
+  ("Build of version X, triggered by user") in the build. It must be a valid Debian version. A version without a type
+  is a release build; a CI build adds its suffix to the given version. The built version (with the CI suffix) must be
+  newer than the last release build of the repository in each target project version, so a CI build of the released
+  version X (X+git...) is allowed. A source package of that version that was already built is reused.
 - Without a git ref the latest tag is built, for the project versions in `debian/molior.yml`.
 
 ### 6.4 What happens when a build runs
