@@ -246,7 +246,8 @@ async def prepare(session, build, repo):
         build.git_ref = git_ref  # a RETRY prepares the same tag again
         session.commit()
 
-    ret, info = await PrepareBuilds(session, build, repo, git_ref, build.ci_branch, targets, build.force_ci)
+    ret, info = await PrepareBuilds(session, build, repo, git_ref, build.ci_branch, targets, build.force_ci,
+                                    build.force_release, build.force_version)
     if ret == BuildPreparationState.RETRY:
         logger.info("pickup: build %d waits for a running build of the same version", build.id)
         build.buildstate = "new"

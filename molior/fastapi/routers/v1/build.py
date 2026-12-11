@@ -2,12 +2,13 @@
 /api/builds, /api/build/{build_id}, /api/build (POST)
 """
 
+import asyncio
 import re
 from datetime import datetime
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import AliasChoices, BaseModel, Field
+from pydantic import AliasChoices, BaseModel, Field, model_validator
 from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 from sqlalchemy.sql import or_
@@ -180,12 +181,47 @@ SELECT * FROM descendants ORDER BY id;
 
 
 class TriggerBuildBody(BaseModel):
+    """
+    type: "release" or "ci", without it a git ref is a CI build if no git tag matches its debian/changelog version.
+    version: the Debian version to build instead of the one in debian/changelog (written to debian/changelog for the
+    build), it must be newer than the last release build of the repository in each projectversion; without type a
+    release build. force_ci (molior 1.4): type=ci, used with a git_ref only (as in 1.4).
+    Without git_ref the latest tag is built for the projectversions of debian/molior.yml (targets are not used).
+    """
     repository: str
     git_ref: Optional[str] = None
     git_branch: Optional[str] = None
     targets: Optional[list] = None
     # molior 1.4 accepted both spellings, clients may still send forceCI
     force_ci: Optional[bool] = Field(default=False, validation_alias=AliasChoices("force_ci", "forceCI"))
+    type: Optional[Literal["ci", "release"]] = None
+    version: Optional[str] = None
+
+    @model_validator(mode="after")
+    def check_type(self):
+        if self.git_ref and self.force_ci and self.type == "release":
+            raise ValueError("force_ci and type=release exclude each other")
+        if self.version is not None and not self.version.strip():
+            raise ValueError("version is empty")
+        return self
+
+    def build_type(self):
+        """The forced build type: "ci", "release" or None (decided by the git tag)."""
+        if self.type:
+            return self.type
+        if self.git_ref and self.force_ci:
+            return "ci"
+        if self.version:
+            return "release"
+        return None
+
+
+async def valid_debian_version(version):
+    """True if version is a valid Debian version (dpkg --validate-version)."""
+    process = await asyncio.create_subprocess_exec("dpkg", "--validate-version", version,
+                                                   stdout=asyncio.subprocess.DEVNULL,
+                                                   stderr=asyncio.subprocess.DEVNULL)
+    return await process.wait() == 0
 
 
 @router.post("/api/build")
@@ -197,17 +233,24 @@ async def trigger_build(
     if maintenance_active(db):
         raise HTTPException(status_code=503, detail="Maintenance Mode")
 
+    version = body.version.strip() if body.version else None
+    if version and not await valid_debian_version(version):
+        raise HTTPException(status_code=422, detail=f"Invalid Debian version: {version}")
+
     repo = db.query(SourceRepository).filter(SourceRepository.url == body.repository).first()
     if not repo:
         raise HTTPException(status_code=400, detail="Repo not found")
 
-    # without git_ref the latest tag is built, for the projectversions of debian/molior.yml (as before: targets and
-    # force_ci are used with a git_ref only)
+    # without git_ref the latest tag is built, for the projectversions of debian/molior.yml (as before: targets are
+    # used with a git_ref only)
     targets = array2db(body.targets) if body.git_ref and body.targets else None
+    build_type = body.build_type()
     build = Build(
         version=None, git_ref=body.git_ref, ci_branch=body.git_branch,
         is_ci=False, sourcename=repo.name, buildstate="new", buildtype="build", title="Molior Build",
-        sourcerepository=repo, maintainer=None, targets=targets, force_ci=bool(body.git_ref and body.force_ci),
+        sourcerepository=repo, maintainer=None, targets=targets, force_ci=build_type == "ci",
+        force_release=build_type == "release", force_version=version,
+        requested_by=current_user.username if version else None,
     )
     db.add(build)
     db.commit()

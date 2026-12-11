@@ -65,11 +65,22 @@ export async function mergeRepo(originalId, duplicateId) {
   if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.detail || res.status); }
 }
 
-export async function triggerBuild(repoUrl, gitref, targets = [], forceCI = true) {
+/**
+ * POST /api/build. type: 'latest' (the latest tag, no git ref), 'release' or 'ci'; version: optional, the Debian
+ * version to build instead of the one in debian/changelog.
+ */
+export async function triggerBuild(repoUrl, { type = 'latest', gitref = '', targets = [], version = '' } = {}) {
+  const body = { repository: repoUrl };
+  if (type !== 'latest') {
+    body.type = type;
+    body.git_ref = gitref;
+    body.targets = targets;
+  }
+  if (version) body.version = version;
   const res = await fetch(apiUrl('/api/build'), {
     method: 'POST', credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ repository: repoUrl, git_ref: gitref, force_ci: forceCI, targets }),
+    body: JSON.stringify(body),
   });
   if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.detail || res.status); }
 }

@@ -65,6 +65,11 @@ class Build(Base):
     # build, kept for the start from the database (upgrade-79)
     targets = Column(String)
     force_ci = Column(Boolean, default=False)
+    # top build: a forced release build, the version to build instead of the one in debian/changelog and the user who
+    # triggered it (for the changelog entry) (upgrade-81)
+    force_release = Column(Boolean, default=False)
+    force_version = Column(String)
+    requested_by = Column(String)
     buildtask = relationship(BuildTask, uselist=False, back_populates="build")
     architecture = Column(String)
     debianpackages = relationship(Debianpackage, secondary=BuildDebianpackage)

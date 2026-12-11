@@ -2,6 +2,7 @@ import asyncio
 import uuid
 import os
 import re
+import shlex
 import aiohttp
 
 from launchy import Launchy
@@ -27,12 +28,17 @@ from ..model.chroot import Chroot
 from ..model.projectversion import ProjectVersion
 from ..molior.core import get_target_arch, get_targets, get_buildorder, get_apt_repos, get_apt_keys
 from ..molior.configuration import Configuration
-from ..molior.versions import older_version
+from ..molior.versions import older_version, latest_release_version, version_lower
 from ..molior.queues import buildlog, buildlogtitle, buildlogdone
 from ..molior.scheduler import scheduler
 
 
-async def BuildDebSrc(repo_id, repo_path, build_id, ci_version, is_ci, author, email):
+async def BuildDebSrc(repo_id, repo_path, build_id, ci_version, is_ci, author, email, changelog_message=None):
+    """
+    Builds the source package of the checkout. CI builds and builds of another version (changelog_message: the text
+    of the debian/changelog entry) get a debian/changelog entry with their version ci_version, committed in the
+    clone.
+    """
     await buildlog(build_id, "I: getting debian build information\n")
     src_package_name = await get_changelog_attr("Source", repo_path)
     version = await get_changelog_attr("Version", repo_path)
@@ -50,23 +56,26 @@ async def BuildDebSrc(repo_id, repo_path, build_id, ci_version, is_ci, author, e
         if line:
             await buildlog(build_id, "%s\n" % line)
 
-    if is_ci:
-        # in order to publish a sourcepackage for a ci build we need
-        # to create a ci changelog with the correct version
+    if is_ci or changelog_message:
+        # in order to publish a sourcepackage for a ci build or another version we need
+        # to create a changelog entry with the correct version
 
         distribution = await get_changelog_attr("Distribution", repo_path)
 
         env = os.environ.copy()
         env["DEBFULLNAME"] = author
         env["DEBEMAIL"] = email
-        dchcmd = "dch -v %s --distribution %s --force-distribution 'CI Build'" % (ci_version, distribution)
+        # a given version may be lower than the one in debian/changelog (it is newer than the last build)
+        dchcmd = "dch {}-v {} --distribution {} --force-distribution {}".format(
+            "-b " if changelog_message else "", shlex.quote(ci_version), shlex.quote(distribution),
+            shlex.quote(changelog_message or "CI Build"))
         version = ci_version
 
         process = Launchy(dchcmd, outh, outh, cwd=str(repo_path), env=env)
         await process.launch()
         ret = await process.wait()
         if ret != 0:
-            logger.error("Error running dch for CI build")
+            logger.error("Error running dch for build %d", build_id)
             return False
 
         if (repo_path / ".git").exists():
@@ -279,7 +288,13 @@ class BuildPreparationState(Enum):
     ALREADY_DONE = 3
 
 
-async def PrepareBuilds(session, parent, repo, git_ref, ci_branch, custom_targets, force_ci=False):
+async def PrepareBuilds(session, parent, repo, git_ref, ci_branch, custom_targets, force_ci=False,
+                        force_release=False, force_version=None):
+    """
+    force_ci, force_release: a CI or release build, otherwise a CI build if no git tag matches the version of
+    debian/changelog. force_version: the version to build instead of the one in debian/changelog (CI builds: plus the
+    CI suffix), it must be newer than the latest release build of the repository in each target projectversion.
+    """
     info = None
     source_exists = False
     existing_src_build = None
@@ -356,8 +371,14 @@ async def PrepareBuilds(session, parent, repo, git_ref, ci_branch, custom_target
         logger.info("abort because of no build info found")
         return BuildPreparationState.ERROR, info
 
+    if force_version and not source_exists:
+        await buildlog(parent.id, f"I: building version {force_version} (debian/changelog: {info.version})\n")
+        info.version = force_version
+
     if force_ci:
         is_ci = True
+    elif force_release:
+        is_ci = False
     else:
         cfg = Configuration()
         if not source_exists:
@@ -419,6 +440,16 @@ async def PrepareBuilds(session, parent, repo, git_ref, ci_branch, custom_target
 
     # plain targets emtpy FIXME
     targets = get_targets(info.plain_targets, repo, custom_targets, session)
+
+    if force_version and targets and not source_exists:
+        for target in targets:
+            existing = latest_release_version(session, target.projectversion_id, sourcerepository_id=repo.id)
+            if existing and not await version_lower(existing, force_version):
+                projectversion = session.query(ProjectVersion).filter(
+                        ProjectVersion.id == target.projectversion_id).first()
+                await parent.log(f"E: {projectversion.fullname}: version {force_version} is not newer than the last "
+                                 f"build {existing}\n")
+                return BuildPreparationState.ERROR, info
 
     if not targets:
         repo.log_state("unknown target projectversions in debian/molior.yml")
@@ -695,6 +726,10 @@ async def BuildSourcePackage(build_id):
         lastname = build.maintainer.surname
         email = build.maintainer.email
         git_ref = build.git_ref
+        changelog_message = None
+        if build.parent and build.parent.force_version:
+            changelog_message = "{}Build of version {}, triggered by {}".format(
+                "CI " if is_ci else "", build.parent.force_version, build.parent.requested_by or "unknown")
 
         if build.buildstate != "building":
             await build.set_building()
@@ -731,7 +766,7 @@ async def BuildSourcePackage(build_id):
                 await fail()
                 return
             ret = await BuildDebSrc(repo_id, src_path, build_id, version, is_ci,
-                                    "{} {}".format(firstname, lastname), email)
+                                    "{} {}".format(firstname, lastname), email, changelog_message)
         else:
             ret = await DownloadDebSrc(repo_id, sourcedir, sourcename, build_id, version, basemirror, projectversion)
     except Exception as exc:
