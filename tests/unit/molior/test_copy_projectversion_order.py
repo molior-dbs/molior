@@ -50,12 +50,16 @@ def db():
     column.default = default
 
 
-def test_copy_build_is_created_before_the_rebuilds(db):
+def copy(db):
+    """
+    Copies proj/1 (repositories pkg0 to pkg2, latest build 1.0 each) with "build latest". Returns the result, the queued
+    init task and the new top builds by id.
+    """
     trixie = Project(name="trixie", is_mirror=True)
     base = ProjectVersion(name="13", project=trixie, mirror_architectures="{amd64}",
                           mirror_state="ready")
     db.add(MirrorVersion(mirror=Mirror(project=trixie), projectversion=base, is_basemirror=True))
-    repos = [SourceRepository(name="pkg%d" % n, url="https://git.example.com/pkg%d.git" % n) for n in range(2)]
+    repos = [SourceRepository(name="pkg%d" % n, url="https://git.example.com/pkg%d.git" % n) for n in range(3)]
     pv = ProjectVersion(name="1", project=Project(name="proj"), basemirror=base, mirror_architectures="{amd64}",
                         sourcerepositories=repos)
     db.add(pv)
@@ -65,7 +69,8 @@ def test_copy_build_is_created_before_the_rebuilds(db):
         top = Build(createdstamp=NOW, buildtype="build", buildstate="successful", sourcename=repo.name,
                     version="1.0", sourcerepository=repo)
         src = Build(createdstamp=NOW, buildtype="source", buildstate="successful", parent=top)
-        deb = Build(createdstamp=NOW, buildtype="deb", buildstate="successful", parent=src, sourcerepository=repo)
+        deb = Build(createdstamp=NOW, buildtype="deb", buildstate="successful", parent=src, sourcerepository=repo,
+                    sourcename=repo.name)
         db.add(deb)
         deb.projectversion = pv
         latest.append(deb)
@@ -78,9 +83,40 @@ def test_copy_build_is_created_before_the_rebuilds(db):
          patch("molior.model.build.buildlog_header"), patch("molior.model.build.notify", AsyncMock()), \
          patch("molior.model.build.buildlog", AsyncMock()), patch("molior.model.build.buildlogtitle", AsyncMock()):
         result = asyncio.run(pv_router.copy_projectversion("proj", "1", body, current_user=SimpleNamespace(), db=db))
+    tops = db.query(Build).filter(Build.id.in_(result["rebuild_ids"])).order_by(Build.id).all()
+    return result, enqueue.await_args.args[0], tops, latest
 
-    assert len(result["rebuild_ids"]) == 2
+
+def test_copy_build_is_created_before_the_rebuilds(db):
+    result, task, tops, _ = copy(db)
+    assert len(result["rebuild_ids"]) == 3
     assert all(result["build_id"] < rebuild_id for rebuild_id in result["rebuild_ids"])
     # the rebuilds are started after the copy (init_repository)
-    task = enqueue.await_args.args[0]
     assert [task.trigger_builds, task.build_id] == [result["rebuild_ids"], result["build_id"]]
+    assert all(top.buildstate == "new" and top.targets == "{proj/2}" for top in tops)
+
+
+def test_rebuilds_with_most_dependants_are_created_first(db):
+    """pkg2 is waited for by pkg0 and pkg1, pkg1 by pkg0: the pickup starts builds in id order"""
+    counts = {}
+
+    def dependants(db, pv, topbuilds):
+        counts.update({top.sourcename: top.sourcerepository_id for top, _ in topbuilds})
+        return {counts["pkg2"]: 2, counts["pkg1"]: 1}
+
+    with patch.object(pv_router, "_copy_dependants", dependants):
+        _, _, tops, _ = copy(db)
+    assert [top.sourcename for top in tops] == ["pkg2", "pkg1", "pkg0"]
+
+
+def test_dependants_count_the_copied_repositories_waiting_directly():
+    repos = {name: SimpleNamespace(id=n) for n, name in enumerate(["pkg0", "pkg1", "pkg2", "other"])}
+
+    def latest(n, builddeps):
+        return SimpleNamespace(sourcerepository_id=n), SimpleNamespace(builddeps=builddeps)
+
+    topbuilds = [latest(0, ["pkg1", "pkg2", "other", "unknown"]), latest(1, ["pkg2"]), latest(2, ["pkg2"])]
+    pv = SimpleNamespace(id=1, dependencies=[])
+    with patch.object(pv_router, "find_buildorder_repo", lambda db, dep, pvs: repos.get(dep)):
+        # other: not copied; unknown: not found; pkg2 on itself: not counted
+        assert pv_router._copy_dependants(None, pv, topbuilds) == {1: 1, 2: 2}

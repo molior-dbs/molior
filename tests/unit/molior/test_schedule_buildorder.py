@@ -420,12 +420,31 @@ def test_priority_counts_the_waiting_builds_of_the_architectures_which_need_the_
     assert [(c.args[0], c.args[2]) for c in schedule.await_args_list] == [(dep["amd64"], 2), (dep["arm64"], 1)]
 
 
-def test_build_queue_takes_the_highest_priority_first():
+def build_queue_order(tasks):
+    """Queues the tasks (build_id, projectversion or None, priority) on a new amd64 queue, returns the build ids taken."""
     from molior.molior import queues
 
     async def order():
-        for build_id, priority in [(1, 0), (2, 5), (3, 0), (4, 5)]:
-            await queues.enqueue_buildtask("amd64", {"build_id": build_id}, priority)
-        return [(await queues.dequeue_buildtask("amd64"))["build_id"] for _ in range(4)]
+        queues.buildtasks["amd64"] = queues.BuildQueue()
+        for build_id, projectversion, priority in tasks:
+            task = {"build_id": build_id}
+            if projectversion:
+                task["project"], task["projectversion"] = projectversion.split("/")
+            await queues.enqueue_buildtask("amd64", task, priority)
+        return [(await queues.dequeue_buildtask("amd64"))["build_id"] for _ in tasks]
 
-    assert asyncio.run(order()) == [2, 4, 1, 3]
+    return asyncio.run(order())
+
+
+def test_build_queue_takes_the_highest_priority_first():
+    assert build_queue_order([(1, "p/1", 0), (2, "p/1", 5), (3, "p/1", 0), (4, "p/1", 5)]) == [2, 4, 1, 3]
+
+
+def test_build_queue_projectversions_take_turns():
+    """a build of another projectversion does not wait behind all builds of a copy, whatever their priority"""
+    copy = [(n, "p/copy", 5 if n == 3 else 0) for n in range(1, 5)]
+    assert build_queue_order(copy + [(10, "p/1", 0), (11, "q/2", 0)]) == [3, 10, 11, 1, 2, 4]
+
+
+def test_build_queue_takes_resumed_builds_first():
+    assert build_queue_order([(1, "p/1", 9), (2, None, 0), (3, "q/2", 0)]) == [2, 1, 3]

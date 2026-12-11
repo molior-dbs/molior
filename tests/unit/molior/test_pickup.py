@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
+from sqlalchemy.orm.attributes import set_committed_value
 
 # fastapi is in the molior image (molior:dev), not in molior-base:dev
 pytest.importorskip("fastapi")
@@ -28,6 +29,7 @@ from molior.model.chroot import Chroot  # noqa: E402
 from molior.model.project import Project  # noqa: E402
 from molior.model.projectversion import ProjectVersion  # noqa: E402
 from molior.model.sourcerepository import SourceRepository  # noqa: E402
+from molior.model.sourepprover import SouRepProVer  # noqa: E402
 from molior.molior import pickup as pickup_module  # noqa: E402
 from molior.molior.scheduler import scheduler  # noqa: E402
 
@@ -40,6 +42,7 @@ def db():
     Base.metadata.create_all(engine)
     session = sessionmaker(bind=engine)()
     scheduler.retry_wait.clear()
+    pickup_module.served.clear()
     yield session
     session.close()
 
@@ -58,8 +61,9 @@ def top(db, r, state="building"):
     return b
 
 
-def source(db, t, state="needs_build"):
-    b = Build(createdstamp=NOW, buildtype="source", buildstate=state, parent=t, sourcerepository=t.sourcerepository)
+def source(db, t, state="needs_build", pv=None):
+    b = Build(createdstamp=NOW, buildtype="source", buildstate=state, parent=t, sourcerepository=t.sourcerepository,
+              projectversions="{%d}" % pv if pv else None)
     db.add(b)
     db.commit()
     return b
@@ -173,3 +177,33 @@ def test_build_environments_start_while_slots_are_free(db):
         started = run_pickup(db, max_chroots=2)
     assert started == [("buildenv", builds[0].id), ("buildenv", builds[1].id)]
     assert [b.buildstate for b in builds] == ["building", "building", "scheduled"]
+
+
+def test_source_builds_of_projectversions_take_turns(db):
+    """a copy (projectversion 1, many source builds) does not hold back the source build of projectversion 2"""
+    copy = [source(db, top(db, repo(db, n=n)), pv=1) for n in range(3)]
+    other = source(db, top(db, repo(db, n=10)), pv=2)
+    started = run_pickup(db, max_source=2)
+    assert started == [("source", copy[0].id), ("source", other.id)]
+
+
+def test_source_builds_with_waiting_builds_start_first(db):
+    """within a projectversion: the source build of the repository other deb builds wait for first"""
+    pv = ProjectVersion(name="1", project=Project(name="proj"))
+    db.add(pv)
+    db.commit()
+    first, second = repo(db, n=1), repo(db, n=2)
+    plain = source(db, top(db, first), pv=pv.id)
+    needed = source(db, top(db, second), pv=pv.id)
+    # a deb build waiting for pkg2 (build_after), its source is built already
+    waiter_src = Build(createdstamp=NOW, buildtype="source", buildstate="successful", parent=top(db, repo(db, n=3)))
+    waiter = Build(createdstamp=NOW, buildtype="deb", buildstate="new", parent=waiter_src, projectversion=pv,
+                   architecture="amd64")
+    db.add(waiter)
+    db.add(SouRepProVer(sourcerepository_id=second.id, projectversion_id=pv.id))
+    db.commit()
+    # varchar[] in PostgreSQL, read as a list; not written (the model column is a String), so set after the commit
+    set_committed_value(waiter_src, "builddeps", ["pkg2"])
+    started = run_pickup(db, max_source=1)
+    assert started == [("source", needed.id)]
+    assert plain.buildstate == "needs_build"
