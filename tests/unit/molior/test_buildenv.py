@@ -148,6 +148,7 @@ def run_buildenv(build_rc, publish_rc, sibling_states=()):
     }
     with patch.dict(sys.modules, stubs):
         sys.modules.pop("molior.ops.buildenv", None)
+        sys.modules.pop("molior.molior.scheduler", None)  # imported again with the stubbed queues
         # load buildenv.py alone (molior/ops/__init__.py imports all ops and the real models)
         spec = importlib.util.spec_from_file_location("molior.ops.buildenv", BUILDENV_PY)
         buildenv = importlib.util.module_from_spec(spec)
@@ -166,7 +167,7 @@ def test_success_makes_mirror_ready():
     assert mirror_build.buildstate == "successful"
     assert mirror.mirror_state == "ready"
     assert chroot.ready is True
-    assert queued == [{"schedule": []}]
+    assert [repr(task) for task in queued] == ["ScheduleTask()"]
 
 
 @pytest.mark.parametrize("state", ["new", "scheduled", "needs_build", "building", "needs_publish", "publishing"])

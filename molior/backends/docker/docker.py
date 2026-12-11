@@ -6,7 +6,8 @@ from contextlib import suppress
 
 from ...logger import logger
 from ...molior.configuration import Configuration
-from ...molior.queues import enqueue_buildtask, dequeue_buildtask, buildlog, enqueue_backend
+from ...molior.queues import enqueue_buildtask, dequeue_buildtask, buildlog
+from ...molior.scheduler import scheduler
 
 
 class DockerBackend:
@@ -33,7 +34,8 @@ class DockerBackend:
                     self.scheduler[arch].append(asyncio.create_task(self.consumer(arch, internal_apt_sources)))
 
     async def build(self, build_id, token, build_version, apt_server, arch, arch_any_only, distrelease_name, distrelease_version,
-                    project_dist, sourcename, project_name, project_version, apt_urls, apt_keys, run_lintian):
+                    project_dist, sourcename, project_name, project_version, apt_urls, apt_keys, run_lintian,
+                    priority=0):
         task_id = "build_%d" % build_id
         if arch == "i386" or arch == "amd64":
             queue_arch = "amd64"
@@ -57,7 +59,7 @@ class DockerBackend:
                                              "apt_urls": apt_urls,
                                              "apt_keys": apt_keys,
                                              "task_id": task_id,
-                                             "run_lintian": run_lintian})
+                                             "run_lintian": run_lintian}, priority)
 
     async def abort(self, build_id):
         logger.error(f"aborting build {build_id}: NOT IMPLEMENTED")
@@ -83,7 +85,7 @@ class DockerBackend:
 
                 build_id = task["build_id"]
                 arch = task['architecture']
-                await enqueue_backend({"started": build_id})
+                await scheduler.build_started(build_id)
 
                 await buildlog(build_id, "\x1b[36m\x1b[1mPulling build container ...\x1b[0m\n")
 
@@ -144,7 +146,7 @@ class DockerBackend:
                 if not ret == 0 and not has_output:
                     await buildlog(build_id, "E: error pulling docker build image "
                                    f"{registry}/molior/{task['distrelease']}-{arch}:{task['distversion']}")
-                    await enqueue_backend({"failed": build_id})
+                    await scheduler.build_failed(build_id)
 
                 else:
                     await buildlog(build_id, "\n")
@@ -155,9 +157,9 @@ class DockerBackend:
 
                     if not ret == 0:
                         await buildlog(build_id, f"E: error running docker command {shlex.join(cmd)}\n")
-                        await enqueue_backend({"failed": build_id})
+                        await scheduler.build_failed(build_id)
                     else:
-                        await enqueue_backend({"succeeded": build_id})
+                        await scheduler.build_succeeded(build_id)
 
                 await buildlog(build_id, None)  # signal end of logs
 

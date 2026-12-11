@@ -1,6 +1,6 @@
 """
-Retention of builds (molior/molior/worker_aptly.py): in the publish of a deb build (retention_cleanup) and in the
-weekly cleanup (weekly_cleanup_selection, AptlyWorker._cleanup).
+Retention of builds (molior/molior/aptly_cleanup.py): after the publish of a deb build (retention_cleanup) and in the
+weekly cleanup (weekly_cleanup_selection, CleanupTask).
 
 A version is successful if all its deb builds (all architectures) are successful. The newest
 retention_successful_builds successful versions of a source are kept in a projectversion, the older ones are deleted.
@@ -34,7 +34,7 @@ from molior.model.debianpackage import Debianpackage  # noqa: E402
 from molior.model.project import Project  # noqa: E402
 from molior.model.projectversion import ProjectVersion  # noqa: E402
 from molior.model.sourcerepository import SourceRepository  # noqa: E402
-from molior.molior import worker_aptly  # noqa: E402
+from molior.molior import publisher, aptly_cleanup  # noqa: E402
 
 NOW = datetime.now(timezone.utc)  # SQLite needs a datetime (the column default is the SQL now())
 
@@ -86,11 +86,11 @@ def version(db, repo, ver, debs, is_ci=False, days_ago=0):
 
 
 def publish(db, deb):
-    """retention_cleanup in the publish of deb, then the selected builds are deleted as in _publish."""
+    """retention_cleanup in the publish of deb, then the selected builds are deleted as in the publish batch."""
     deb.buildstate = "publishing"
     db.commit()
-    with patch.object(worker_aptly, "buildlog", AsyncMock()):
-        ids, packages = asyncio.run(worker_aptly.retention_cleanup(db, deb))
+    with patch.object(aptly_cleanup, "buildlog", AsyncMock()):
+        ids, packages = asyncio.run(aptly_cleanup.retention_cleanup(db, deb))
     for build_id in ids:
         build = db.get(Build, build_id)
         build.debianpackages = []
@@ -170,7 +170,7 @@ def test_unfinished_and_ci_builds_are_not_deleted(db, repo):
 # ---------------------------------------------------------------- weekly cleanup
 
 def selected(db, cleanup_max=100):
-    units = worker_aptly.weekly_cleanup_selection(db, NOW, cleanup_max)
+    units = aptly_cleanup.weekly_cleanup_selection(db, NOW, cleanup_max)
     return [(pv.name, version, sorted((d.architecture, d.buildstate) for d in debs)) for pv, _, version, debs in units]
 
 
@@ -232,10 +232,10 @@ class InlineExecutor(Executor):
 
 @contextmanager
 def weekly_run(db, remove_ok=True, dryrun="false"):
-    """Runs AptlyWorker._cleanup on the test database, aptly is mocked."""
-    db.add(worker_aptly.MetaData(name="cleanup_active", value="true"))
+    """Runs CleanupTask on the test database, aptly is mocked."""
+    db.add(aptly_cleanup.MetaData(name="cleanup_active", value="true"))
     if dryrun is not None:
-        db.add(worker_aptly.MetaData(name="cleanup_dryrun", value=dryrun))
+        db.add(aptly_cleanup.MetaData(name="cleanup_dryrun", value=dryrun))
     db.commit()
 
     class TestSession:
@@ -253,18 +253,17 @@ def weekly_run(db, remove_ok=True, dryrun="false"):
         return repo
 
     aptly = MagicMock(cleanup=AsyncMock(return_value=True))
-    with patch.object(worker_aptly, "Session", TestSession), \
-         patch.object(worker_aptly, "DebianRepository", side_effect=repository), \
-         patch.object(worker_aptly, "get_aptly_connection", return_value=aptly), \
-         patch.object(worker_aptly, "buildlog", AsyncMock()), \
-         patch.object(worker_aptly, "buildlogtitle", AsyncMock()), \
-         patch.object(worker_aptly, "buildlogdone", AsyncMock()), \
+    with patch.object(aptly_cleanup, "Session", TestSession), \
+         patch.object(aptly_cleanup, "DebianRepository", side_effect=repository), \
+         patch.object(aptly_cleanup, "get_aptly_connection", return_value=aptly), \
+         patch.object(aptly_cleanup, "buildlog", AsyncMock()), \
+         patch.object(aptly_cleanup, "executor", InlineExecutor()), \
+         patch.object(publisher, "buildlogtitle", AsyncMock()), \
+         patch.object(publisher, "buildlogdone", AsyncMock()), \
          patch("molior.model.build.buildlog_header"), patch("molior.model.build.notify", AsyncMock()), \
          patch("molior.model.build.buildlog", AsyncMock()), patch("molior.model.build.buildlogtitle", AsyncMock()):
-        worker = worker_aptly.AptlyWorker()
         # the selection and the deletes run in the thread pool of the worker; the test session is used in one thread
-        worker.threadexc = InlineExecutor()
-        asyncio.run(worker._cleanup([]))
+        asyncio.run(aptly_cleanup.CleanupTask().run())
         yield repos, aptly
 
 
@@ -322,7 +321,7 @@ def test_weekly_cleanup_dry_run_deletes_nothing(db, repo, dryrun):
     with weekly_run(db, dryrun=dryrun) as (repos, aptly):
         assert repos == {}
         aptly.cleanup.assert_not_awaited()
-        logged = "".join(c.args[1] for c in worker_aptly.buildlog.await_args_list)
+        logged = "".join(c.args[1] for c in aptly_cleanup.buildlog.await_args_list)
     assert "dry run" in logged and "proj-1/1: 1 version(s)" in logged
     assert "  pkg 1.0: source pkg, binary pkg, builds #" in logged
     assert db.query(Build).count() == builds + 1  # only the cleanup build

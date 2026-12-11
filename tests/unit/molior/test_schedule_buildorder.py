@@ -6,6 +6,8 @@ in the projectversion or its dependencies. Without such a repository the deb bui
 dependency to be built. The scheduler runs often: a message is written to the build log only once.
 When a build fails (by itself or aborted), the builds waiting on it are aborted (abort task of the aptly worker),
 unless the repository has a successful build for them.
+Per architecture: a deb build waits for the builds of the dependency on its own architecture, and for the build which
+builds the Architecture: all packages (the first target architecture, amd64) if the dependency has some.
 
 Runs on an in-memory SQLite database, the build log calls are recorded.
 """
@@ -33,6 +35,9 @@ from molior.model.mirror import Mirror, MirrorVersion  # noqa: E402
 from molior.model.project import Project  # noqa: E402
 from molior.model.projectversion import ProjectVersion  # noqa: E402
 from molior.model.sourcerepository import SourceRepository  # noqa: E402
+from molior.model.sourepprover import SouRepProVer  # noqa: E402
+from molior.molior import scheduler as scheduler_module  # noqa: E402
+from molior.molior.aptly_build import AbortTask  # noqa: E402
 from molior.ops import deb_build  # noqa: E402
 
 
@@ -87,10 +92,10 @@ def make_projectversion(db):
     return pv, dep
 
 
-def make_deb_build(db, pv, builddeps, sourcename="pkg", state="needs_build"):
+def make_deb_build(db, pv, builddeps, sourcename="pkg", state="needs_build", arch="amd64"):
     top = Build(createdstamp=NOW, buildtype="build", buildstate="building", sourcename=sourcename)
     src = Build(createdstamp=NOW, buildtype="source", buildstate="successful", sourcename=sourcename, parent=top)
-    deb = Build(createdstamp=NOW, buildtype="deb", buildstate=state, sourcename=sourcename, architecture="amd64",
+    deb = Build(createdstamp=NOW, buildtype="deb", buildstate=state, sourcename=sourcename, architecture=arch,
                 projectversion=pv, parent=src)
     db.add(deb)
     db.commit()
@@ -206,14 +211,14 @@ def make_dependency(db, pv, name="test-track", deb_state="building", src_state="
 def fail(build, method="set_failed"):
     """fails the build, returns the queued aptly tasks"""
     enqueue = AsyncMock()
-    with patch.object(deb_build, "enqueue_aptly", enqueue):
+    with patch.object(scheduler_module, "enqueue_aptly", enqueue):
         asyncio.run(getattr(build, method)())
     return [c.args[0] for c in enqueue.await_args_list]
 
 
 def abort_task(waiting, dep):
-    return {"abort": [waiting.parent.parent.id, "E: aborting build: build order dependency test-track failed (build %d)\n"
-                      % dep.id]}
+    return AbortTask(waiting.parent.parent.id,
+                     "E: aborting build: build order dependency test-track failed (build %d)\n" % dep.id)
 
 
 @pytest.mark.parametrize("method", ["set_failed", "set_publish_failed"])
@@ -278,6 +283,105 @@ def test_build_without_a_session_does_not_look_for_waiting_builds():
     assert build.buildstate == "build_failed"
 
 
+def make_arch_dependency(db, pv, states, has_arch_all=None, name="test-track"):
+    """
+    A repository with a deb build per architecture (states: architecture -> state) of one source build. The
+    projectversion has the architectures amd64 and arm64, the repository the architectures of states.
+    """
+    pv.mirror_architectures = "{amd64,arm64}"
+    repo = SourceRepository(name=name, url="https://git.example.com/test/%s.git" % name)
+    db.add(repo)
+    db.flush()
+    db.add(SouRepProVer(sourcerepository_id=repo.id, projectversion_id=pv.id, architectures="{%s}" % ",".join(states)))
+    top = Build(createdstamp=NOW, buildtype="build", buildstate="building", sourcename=name, sourcerepository=repo)
+    src = Build(createdstamp=NOW, buildtype="source", buildstate="successful", sourcename=name, parent=top,
+                sourcerepository=repo, has_arch_all=has_arch_all)
+    debs = {arch: Build(createdstamp=NOW, buildtype="deb", buildstate=state, sourcename=name, architecture=arch,
+                        projectversion=pv, parent=src, sourcerepository=repo) for arch, state in states.items()}
+    db.add_all(debs.values())
+    db.commit()
+    return debs
+
+
+def test_amd64_build_does_not_wait_for_the_arm64_build_of_the_dependency(db, logs):
+    pv, _ = make_projectversion(db)
+    make_arch_dependency(db, pv, {"amd64": "successful", "arm64": "building"})
+    deb = make_deb_build(db, pv, ["test-track"], arch="amd64")
+    run_scheduler(db).assert_awaited_once()
+    assert not logs.get(deb.id)
+
+
+@pytest.mark.parametrize("has_arch_all", [True, None])
+def test_arm64_build_waits_for_the_amd64_build_with_the_all_packages(db, logs, has_arch_all):
+    pv, _ = make_projectversion(db)
+    dep = make_arch_dependency(db, pv, {"amd64": "building", "arm64": "successful"}, has_arch_all)
+    deb = make_deb_build(db, pv, ["test-track"], arch="arm64")
+    run_scheduler(db).assert_not_called()
+    assert texts(logs[deb.id]) == ["W: waiting for repo test-track to finish building (%d) in projectversion proj/1 "
+                                   "or dependencies\n" % dep["amd64"].id]
+
+
+def test_arm64_build_waits_for_the_arm64_build_of_the_dependency(db, logs):
+    pv, _ = make_projectversion(db)
+    make_arch_dependency(db, pv, {"amd64": "successful", "arm64": "building"}, has_arch_all=True)
+    deb = make_deb_build(db, pv, ["test-track"], arch="arm64")
+    run_scheduler(db).assert_not_called()
+    assert deb.buildstate == "needs_build"
+
+
+def test_dependency_without_all_packages_does_not_hold_back_the_arm64_build(db, logs):
+    pv, _ = make_projectversion(db)
+    make_arch_dependency(db, pv, {"amd64": "building", "arm64": "successful"}, has_arch_all=False)
+    deb = make_deb_build(db, pv, ["test-track"], arch="arm64")
+    run_scheduler(db).assert_awaited_once()
+    assert deb.buildstate == "needs_build"
+
+
+@pytest.mark.parametrize("has_arch_all, scheduled", [(True, False), (False, True)])
+def test_dependency_without_an_arm64_target(db, logs, has_arch_all, scheduled):
+    """only an amd64 build of the dependency: the arm64 build needs it only for the Architecture: all packages"""
+    pv, _ = make_projectversion(db)
+    make_arch_dependency(db, pv, {"amd64": "building"}, has_arch_all)
+    deb = make_deb_build(db, pv, ["test-track"], arch="arm64")
+    assert run_scheduler(db).await_count == (1 if scheduled else 0)
+    assert deb.buildstate == "needs_build"
+
+
+def test_failed_arm64_build_does_not_abort_the_waiting_amd64_build(db, logs):
+    pv, _ = make_projectversion(db)
+    dep = make_arch_dependency(db, pv, {"amd64": "building", "arm64": "building"})
+    amd64 = make_deb_build(db, pv, ["test-track"], arch="amd64")
+    waiting = make_deb_build(db, pv, ["test-track"], sourcename="other", arch="arm64")
+    assert fail(dep["arm64"]) == [abort_task(waiting, dep["arm64"])]
+    assert amd64.buildstate == "needs_build"
+
+
+def test_failed_amd64_build_aborts_the_waiting_arm64_build(db, logs):
+    pv, _ = make_projectversion(db)
+    dep = make_arch_dependency(db, pv, {"amd64": "building", "arm64": "building"})
+    waiting = make_deb_build(db, pv, ["test-track"], arch="arm64")
+    assert fail(dep["amd64"]) == [abort_task(waiting, dep["amd64"])]
+
+
+def test_failed_amd64_build_without_all_packages_does_not_abort_the_arm64_build(db, logs):
+    pv, _ = make_projectversion(db)
+    dep = make_arch_dependency(db, pv, {"amd64": "building", "arm64": "building"}, has_arch_all=False)
+    waiting = make_deb_build(db, pv, ["test-track"], arch="arm64")
+    assert fail(dep["amd64"]) == []
+    assert waiting.buildstate == "needs_build"
+
+
+@pytest.mark.parametrize("architecture, expected", [("any all", True), ("all", True), ("amd64 arm64", False),
+                                                    ("any", False)])
+def test_all_packages_are_read_from_the_dsc(tmp_path, architecture, expected):
+    (tmp_path / "pkg_1.0-1.dsc").write_text("Format: 3.0 (native)\nSource: pkg\nArchitecture: %s\n" % architecture)
+    assert deb_build.dsc_has_arch_all(tmp_path, "pkg", "1:1.0-1") is expected
+
+
+def test_all_packages_unknown_without_a_dsc(tmp_path):
+    assert deb_build.dsc_has_arch_all(tmp_path, "pkg", "1.0") is None
+
+
 def test_chroot_not_ready_is_written_once(logs):
     build = MagicMock(id=100)
     build.projectversion.basemirror.fullname = "trixie/13"
@@ -288,3 +392,59 @@ def test_chroot_not_ready_is_written_once(logs):
         assert asyncio.run(deb_build.chroot_ready(build, session)) is False
         assert asyncio.run(deb_build.chroot_ready(build, session)) is False
     build.log.assert_awaited_once_with("E: build environment not found: amd64 trixie/13\n")
+
+
+def test_builds_with_waiting_builds_are_scheduled_first(db, logs):
+    """the build most builds wait for directly gets a build slot first; the number is its priority"""
+    pv, _ = make_projectversion(db)
+    leaf = make_deb_build(db, pv, None, sourcename="leaf")
+    root = make_dependency(db, pv, name="root", deb_state="needs_build")
+    waiting = [make_deb_build(db, pv, ["root"], sourcename="waiting"),
+               make_deb_build(db, pv, ["root"], sourcename="not-built-yet", state="new")]
+    for build in waiting:  # builddeps is only in memory, the commit of the next build expired it
+        set_committed_value(build.keep, "builddeps", ["root"])
+    schedule = run_scheduler(db)
+    assert [(c.args[0], c.args[2]) for c in schedule.await_args_list] == [(root, 2), (leaf, 0)]
+    assert ("log", "I: 2 builds wait for this build\n") in logs[root.id]
+
+
+def test_priority_counts_the_waiting_builds_of_the_architectures_which_need_the_build(db, logs):
+    """the arm64 build of the dependency counts only the arm64 builds waiting for it"""
+    pv, _ = make_projectversion(db)
+    dep = make_arch_dependency(db, pv, {"amd64": "needs_build", "arm64": "needs_build"}, has_arch_all=True)
+    waiting = [make_deb_build(db, pv, ["test-track"], sourcename="a", arch="amd64", state="new"),
+               make_deb_build(db, pv, ["test-track"], sourcename="b", arch="arm64", state="new")]
+    for build in waiting:
+        set_committed_value(build.keep, "builddeps", ["test-track"])
+    schedule = run_scheduler(db)
+    assert [(c.args[0], c.args[2]) for c in schedule.await_args_list] == [(dep["amd64"], 2), (dep["arm64"], 1)]
+
+
+def build_queue_order(tasks):
+    """Queues the tasks (build_id, projectversion or None, priority) on a new amd64 queue, returns the build ids taken."""
+    from molior.molior import queues
+
+    async def order():
+        queues.buildtasks["amd64"] = queues.BuildQueue()
+        for build_id, projectversion, priority in tasks:
+            task = {"build_id": build_id}
+            if projectversion:
+                task["project"], task["projectversion"] = projectversion.split("/")
+            await queues.enqueue_buildtask("amd64", task, priority)
+        return [(await queues.dequeue_buildtask("amd64"))["build_id"] for _ in tasks]
+
+    return asyncio.run(order())
+
+
+def test_build_queue_takes_the_highest_priority_first():
+    assert build_queue_order([(1, "p/1", 0), (2, "p/1", 5), (3, "p/1", 0), (4, "p/1", 5)]) == [2, 4, 1, 3]
+
+
+def test_build_queue_projectversions_take_turns():
+    """a build of another projectversion does not wait behind all builds of a copy, whatever their priority"""
+    copy = [(n, "p/copy", 5 if n == 3 else 0) for n in range(1, 5)]
+    assert build_queue_order(copy + [(10, "p/1", 0), (11, "q/2", 0)]) == [3, 10, 11, 1, 2, 4]
+
+
+def test_build_queue_takes_resumed_builds_first():
+    assert build_queue_order([(1, "p/1", 9), (2, None, 0), (3, "q/2", 0)]) == [2, 1, 3]

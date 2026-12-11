@@ -21,7 +21,8 @@ from ....model.metadata import maintenance_active
 from ....model.project import Project
 from ....model.projectversion import ProjectVersion
 from ....model.sourcerepository import SourceRepository
-from ....molior.queues import enqueue_task
+from ....molior.scheduler import scheduler
+from ....tools import array2db
 
 router = APIRouter(tags=["builds"])
 
@@ -200,18 +201,17 @@ async def trigger_build(
     if not repo:
         raise HTTPException(status_code=400, detail="Repo not found")
 
+    # without git_ref the latest tag is built, for the projectversions of debian/molior.yml (as before: targets and
+    # force_ci are used with a git_ref only)
+    targets = array2db(body.targets) if body.git_ref and body.targets else None
     build = Build(
         version=None, git_ref=body.git_ref, ci_branch=body.git_branch,
         is_ci=False, sourcename=repo.name, buildstate="new", buildtype="build", title="Molior Build",
-        sourcerepository=repo, maintainer=None,
+        sourcerepository=repo, maintainer=None, targets=targets, force_ci=bool(body.git_ref and body.force_ci),
     )
     db.add(build)
     db.commit()
     await build.build_added()
 
-    if not body.git_ref:
-        args = {"buildlatest": [repo.id, build.id]}
-    else:
-        args = {"build": [build.id, repo.id, body.git_ref, body.git_branch, body.targets, body.force_ci]}
-    await enqueue_task(args)
+    await scheduler.pickup()  # prepares it when the repository is ready
     return {"build_id": str(build.id)}

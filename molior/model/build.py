@@ -4,7 +4,6 @@ from datetime import datetime
 
 from ..logger import logger
 from ..tools import get_local_tz, db2array
-# from .tools import check_user_role
 from ..molior.notifier import Subject, Event, notify
 from ..molior.queues import buildlog, buildlogtitle, buildlogdone, buildlog_header
 
@@ -60,6 +59,12 @@ class Build(Base):
     children = relationship("Build", backref=backref("parent", remote_side=[id]), remote_side=[parent_id])
     is_ci = Column(Boolean, default=False)
     builddeps = Column(String)
+    # source build: has Architecture: all packages (from the .dsc); None: unknown, counts as true (upgrade-78)
+    has_arch_all = Column(Boolean)
+    # top build: the projectversions to build for ("project/version", empty: from debian/molior.yml) and a forced CI
+    # build, kept for the start from the database (upgrade-79)
+    targets = Column(String)
+    force_ci = Column(Boolean, default=False)
     buildtask = relationship(BuildTask, uselist=False, back_populates="build")
     architecture = Column(String)
     debianpackages = relationship(Debianpackage, secondary=BuildDebianpackage)
@@ -249,9 +254,6 @@ class Build(Base):
 
         if is_locked:
             return False
-
-#        if project_id:
-#            return check_user_role(web_session, db_session, project_id, ["member", "owner"])
 
         return True
 

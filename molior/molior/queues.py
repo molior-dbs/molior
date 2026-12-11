@@ -1,4 +1,6 @@
 import asyncio
+import heapq
+import itertools
 
 from datetime import datetime
 from aiofile import AIOFile, Writer
@@ -9,17 +11,68 @@ from ..logger import logger
 from ..tools import get_local_tz
 from ..molior.configuration import Configuration
 
-# worker queues
+# worker queues: the tasks of the workers (the task classes with run() are in the worker modules)
 task_queue = asyncio.Queue()
-aptly_queue = asyncio.Queue()
 notification_queue = asyncio.Queue()
 backend_queue = asyncio.Queue()
 
 # build log queues
 buildlogs = {}
 
-# buildtask queues
-buildtasks = {"amd64": asyncio.Queue(), "arm64": asyncio.Queue()}
+
+class BuildQueue:
+    """
+    The build queue of an architecture, fair between projectversions: one list per projectversion and a round robin of
+    the projectversions with waiting builds. A free build slot takes the next projectversion, from it the build with
+    the highest priority (same priority: first queued), and moves the projectversion to the end of the round robin.
+    A build of another projectversion gets the next free slot, it does not wait behind all builds of a copy.
+    The builds without a projectversion (resumed builds, their Job runs already) are taken before all others.
+    """
+
+    def __init__(self):
+        self.lists = {}  # projectversion -> heap of (-priority, order, task)
+        self.order = []  # the projectversions round robin
+        self.event = asyncio.Event()
+
+    def put(self, projectversion, task, priority=0):
+        if projectversion not in self.lists:
+            self.lists[projectversion] = []
+            if projectversion is not None:
+                self.order.append(projectversion)
+        heapq.heappush(self.lists[projectversion], (-priority, next(buildtask_order), task))
+        self.event.set()
+
+    def get_nowait(self):
+        """The next task, or None if no build waits."""
+        if self.lists.get(None):
+            return self._pop(None)
+        if not self.order:
+            return None
+        projectversion = self.order.pop(0)
+        task = self._pop(projectversion)
+        if projectversion in self.lists:
+            self.order.append(projectversion)
+        return task
+
+    def _pop(self, projectversion):
+        heap = self.lists[projectversion]
+        task = heapq.heappop(heap)[2]
+        if not heap:
+            del self.lists[projectversion]
+        return task
+
+    async def get(self):
+        while True:
+            task = self.get_nowait()
+            if task is not None:
+                return task
+            self.event.clear()
+            await self.event.wait()
+
+
+# buildtask queues: one per architecture (consumers: the build slots of the backend)
+buildtask_order = itertools.count()
+buildtasks = {"amd64": BuildQueue(), "arm64": BuildQueue()}
 
 
 async def enqueue(queue, item):
@@ -45,11 +98,9 @@ async def dequeue_task():
 
 
 async def enqueue_aptly(task):
-    await aptly_queue.put(task)
-
-
-async def dequeue_aptly():
-    return await dequeue(aptly_queue)
+    """Adds an aptly task (aptly_queue.AptlyTask) to the lists of the projectversions it works on."""
+    from .aptly_queue import aptly_queue  # the models import this module
+    aptly_queue.put(task)
 
 
 async def enqueue_notification(msg):
@@ -93,7 +144,8 @@ async def buildlog_writer(build_id):
             while True:
                 msg = await dequeue(buildlogs[build_id])
                 if msg is None:
-                    await enqueue_backend({"logging_done": build_id})
+                    from .scheduler import scheduler  # the scheduler imports this module
+                    await scheduler.build_logging_done(build_id)
                     continue
                 elif msg is False:
                     break
@@ -167,11 +219,22 @@ def buildlog_header(build_id, title):
         f.write(format_logtitle(title))
 
 
-async def enqueue_buildtask(arch, task):
+async def enqueue_buildtask(arch, task, priority=0):
+    """
+    priority: higher is taken first within the projectversion of the task (the scheduler uses the number of builds
+    waiting for the build). The projectversions take turns (BuildQueue); a task without "project" and
+    "projectversion" (a resumed build) is taken first.
+    """
     if arch not in buildtasks:
         return
-    await enqueue(buildtasks[arch], task)
+    projectversion = None
+    if task.get("project") and task.get("projectversion"):
+        projectversion = f"{task['project']}/{task['projectversion']}"
+    buildtasks[arch].put(projectversion, task, priority)
 
 
 async def dequeue_buildtask(arch):
-    return await dequeue(buildtasks[arch])
+    try:
+        return await buildtasks[arch].get()
+    except (RuntimeError, CancelledError):
+        return None

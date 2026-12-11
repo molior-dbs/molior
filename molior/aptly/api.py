@@ -796,24 +796,6 @@ class AptlyApi:
         task = await self.DELETE(f"/repos/{name}")
         return task["ID"]
 
-    async def repo_rename(self, name, new_name):
-        """
-        Rename an aptly repository.
-
-        Args:
-            name (str): The repository's name.
-
-        Returns:
-            bool: True if creation was successful, otherwise False.
-
-        Raises:
-            molior.aptly.errors.AptlyError: If a known error occurs while
-                communicating with the aptly api.
-        """
-        data = {"Name": new_name}
-        task = await self.PUT(f"/repos/{name}", data=data)
-        return task
-
     async def delete_directory(self, directory_name):
         """
         Deletes the given directory on the aptly server.
@@ -822,15 +804,6 @@ class AptlyApi:
             directory_name (str): The directory's name.
         """
         return await self.DELETE(f"/files/{directory_name}")
-
-    async def publish_get(self):
-        """
-        Gets a list of all publish points.
-
-        Returns:
-            list: List of publish points
-        """
-        return await self.GET("/publish")
 
     async def publish_drop(self, publish_name, distribution):
         """
@@ -1085,3 +1058,8 @@ def get_snapshot_name(publish_name, dist, temporary=False):
             temporary (bool): use tempporary extension
     """
     return "{}-{}{}".format(publish_name, dist, "-tmp" if temporary else "")
+
+
+def s3_publish_name(s3_endpoint, s3_path):
+    """The aptly name of an S3 publish point (on aptly, the directory separator is _)."""
+    return f"{s3_endpoint}:{s3_path.replace('/', '_')}"

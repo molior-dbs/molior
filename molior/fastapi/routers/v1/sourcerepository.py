@@ -17,7 +17,7 @@ from ....model.buildtask import BuildTask
 from ....model.projectversion import ProjectVersion
 from ....model.sourcerepository import SourceRepository
 from ....model.sourepprover import SouRepProVer
-from ....molior.queues import enqueue_task
+from ....molior.scheduler import scheduler
 from ....tools import db2array
 
 router = APIRouter(tags=["repositories"])
@@ -123,13 +123,13 @@ async def trigger_clone(
         sourcerepository=repo, maintainer=None,
     )
     db.add(build)
-    await build.build_added()
-
     token = uuid.uuid4()
     db.add(BuildTask(build=build, task_id=str(token)))
+    repo.set_cloning()  # with the top build: the pickup does not fail it (repo in error) before the clone
     db.commit()
+    await build.build_added()
 
-    await enqueue_task({"clone": [build.id, repo.id]})
+    await scheduler.clone(build.id, repo.id)
     return "Clone job started"
 
 
@@ -156,5 +156,5 @@ async def trigger_build(
     db.add(BuildTask(build=build, task_id=str(token)))
     db.commit()
 
-    await enqueue_task({"buildlatest": [repository_id, build.id]})
+    await scheduler.pickup()  # builds the latest tag when the repository is ready
     return {"build_token": str(token)}

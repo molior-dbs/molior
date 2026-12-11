@@ -2,6 +2,7 @@ from enum import Enum
 
 # from ..logger import logger
 from .queues import enqueue_notification
+from .worker_notification import NotifyTask
 
 
 class Subject(Enum):
@@ -40,4 +41,4 @@ class Action(Enum):
 
 
 async def notify(subject, event, data):
-    await enqueue_notification({"notify": {"subject": subject, "event": event, "data": data}})
+    await enqueue_notification(NotifyTask(subject, event, data))

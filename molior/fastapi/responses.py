@@ -1,30 +1,11 @@
 """
-Response helpers and pagination — FastAPI equivalents of molior/tools.py helpers.
-
-OKResponse / ErrorResponse are kept as thin wrappers so ported handler code
-reads similarly to the original.  New handlers should prefer returning plain
-dicts (FastAPI serialises them automatically) or Pydantic models.
+Pagination of the API lists.
 """
 
-from typing import Any, Optional
+from typing import Optional
 
 from fastapi import Query
-from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Query as SAQuery
-
-
-# ---------------------------------------------------------------------------
-# Response helpers
-# ---------------------------------------------------------------------------
-
-def OKResponse(data: Any = "", status: int = 200) -> JSONResponse:
-    """Drop-in for tools.OKResponse."""
-    return JSONResponse(status_code=status, content=data)
-
-
-def ErrorResponse(status: int, msg: str) -> JSONResponse:
-    """Drop-in for tools.ErrorResponse."""
-    return JSONResponse(status_code=status, content=msg)
 
 
 # ---------------------------------------------------------------------------
@@ -35,8 +16,7 @@ class PaginationParams:
     """
     Reusable pagination dependency.
 
-    Replaces the paginate() helper from tools.py.  Supports both
-    page_size and per_page query parameters (matching existing API behaviour).
+    Supports both page_size and per_page query parameters (matching existing API behaviour).
 
     Usage:
 

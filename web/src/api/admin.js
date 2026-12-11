@@ -39,6 +39,11 @@ export async function saveCleanup({ cleanupActive, cleanupWeekdays, cleanupTime,
 }
 
 // ── Maintenance ──────────────────────────────────────────────────────────────
+// public: maintenance_mode (boolean) and maintenance_message, also for non-admins
+export async function fetchStatus() {
+  return request('GET', apiUrl('/api/status'));
+}
+
 export async function fetchMaintenance() {
   return request('GET', apiUrl('/api2/maintenance'));
 }

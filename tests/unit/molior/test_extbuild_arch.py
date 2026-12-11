@@ -15,6 +15,8 @@ import pytest
 # fastapi is in the molior image (molior:dev), not in molior-base:dev
 pytest.importorskip("fastapi")
 from molior.fastapi.routers.v2 import projectversion as pv_router  # noqa: E402
+from molior.molior import scheduler as scheduler_module  # noqa: E402
+from molior.molior.publisher import PublishTask  # noqa: E402
 
 BUILD_ID, SRCBUILD_ID, PV_ID = 100, 101, 7
 
@@ -132,7 +134,7 @@ def run(tmp_path, filenames, architectures):
             patch.object(pv_router, "buildlogtitle", AsyncMock()), \
             patch.object(pv_router, "buildlogdone", AsyncMock()), \
             patch.object(pv_router, "older_version", AsyncMock(return_value=None)), \
-            patch.object(pv_router, "enqueue_aptly", enqueue_aptly):
+            patch.object(scheduler_module, "enqueue_aptly", enqueue_aptly):
         ok = asyncio.run(pv_router._finalize_extbuild(BUILD_ID, PV_ID, SRCBUILD_ID, files, architectures))
     return ok, logs, files, enqueue_aptly
 
@@ -160,7 +162,7 @@ def test_upload_for_an_architecture_of_the_projectversion(tmp_path):
     debbuild = FakeBuild.created[0]
     for name in UPLOAD:
         assert (tmp_path / "buildout" / str(debbuild.id) / name).exists()
-    enqueue_aptly.assert_any_call({"publish": [debbuild.id]})
+    enqueue_aptly.assert_any_call(PublishTask(debbuild.id))
 
 
 def test_deb_of_another_architecture_is_skipped(tmp_path):

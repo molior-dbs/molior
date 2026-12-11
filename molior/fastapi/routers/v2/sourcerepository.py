@@ -17,7 +17,7 @@ from ....model.build import Build
 from ....model.projectversion import ProjectVersion
 from ....model.sourcerepository import SourceRepository
 from ....model.sourepprover import SouRepProVer
-from ....molior.queues import enqueue_task
+from ....molior.scheduler import scheduler
 
 router = APIRouter(prefix="/api2", tags=["repositories"])
 
@@ -101,6 +101,12 @@ def list_repositories(
     }
 
 
+def busy(repo, states=("ready", "error")):
+    """409 if the repository is used (clone, build preparation, source build): the change is not queued to wait."""
+    if repo.state not in states:
+        raise HTTPException(status_code=409, detail=f"Repository {repo.name} is busy ({repo.state}), try again later")
+
+
 class MergeBody(BaseModel):
     duplicate: int
 
@@ -112,7 +118,12 @@ async def merge_repository(
     current_user: CurrentUser = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    await enqueue_task({"merge_duplicate_repo": [repository_id, body.duplicate]})
+    for repo_id in (repository_id, body.duplicate):
+        repo = db.query(SourceRepository).filter(SourceRepository.id == repo_id).first()
+        if not repo:
+            raise HTTPException(status_code=404, detail="Repository not found")
+        busy(repo, ("ready",) if repo_id == repository_id else ("ready", "error"))
+    await scheduler.merge_duplicate_repo(repository_id, body.duplicate)
     return "SourceRepository changed"
 
 
@@ -135,8 +146,9 @@ async def delete_repository(
     if builds:
         raise HTTPException(status_code=400,
                             detail="Repository cannot be deleted: builds exist")
+    busy(repo)
 
-    await enqueue_task({"delete_repo": [repository_id]})
+    await scheduler.delete_repo(repository_id)
     return "Repository deleted"
 
 
@@ -161,5 +173,6 @@ async def update_repository(
         raise HTTPException(status_code=404, detail="Repository not found")
 
     if repo.url != body.url:
-        await enqueue_task({"repo_change_url": [repository_id, body.url]})
+        busy(repo)
+        await scheduler.repo_change_url(repository_id, body.url)
     return "Repository changed"

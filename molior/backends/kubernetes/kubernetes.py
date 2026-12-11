@@ -12,7 +12,8 @@ from kubernetes.client.rest import ApiException
 
 from ...logger import logger
 from ...molior.configuration import Configuration
-from ...molior.queues import enqueue_buildtask, dequeue_buildtask, buildlog, enqueue_backend, enqueue_buildlog_nowait
+from ...molior.queues import enqueue_buildtask, dequeue_buildtask, buildlog, enqueue_buildlog_nowait
+from ...molior.scheduler import scheduler
 
 
 def build_job_name(build_id, repository_name, version, distrelease, distversion, arch):
@@ -36,6 +37,9 @@ def queue_arch_of(arch):
 
 
 NAMESPACE_FILE = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
+
+# build queue priority of a build whose Job is followed again after a restart (above every new build)
+RESUME_PRIORITY = float("inf")
 
 # container waiting reasons which do not go away by waiting
 FATAL_WAITING = {"InvalidImageName", "ErrImageNeverPull", "CreateContainerConfigError", "CreateContainerError"}
@@ -160,7 +164,8 @@ class KubernetesBackend:
         config.load_incluster_config()
 
     async def build(self, build_id, token, build_version, apt_server, arch, arch_any_only, distrelease_name, distrelease_version,
-                    project_dist, sourcename, project_name, project_version, apt_urls, apt_keys, run_lintian):
+                    project_dist, sourcename, project_name, project_version, apt_urls, apt_keys, run_lintian,
+                    priority=0):
         task_id = "build_%d" % build_id
         queue_arch = queue_arch_of(arch)
         if not queue_arch:
@@ -182,7 +187,7 @@ class KubernetesBackend:
                                              "apt_urls": apt_urls,
                                              "apt_keys": apt_keys,
                                              "task_id": task_id,
-                                             "run_lintian": run_lintian})
+                                             "run_lintian": run_lintian}, priority)
 
     def build_jobs(self):
         """The build Jobs in the namespace of the builds: {build_id: Job name}."""
@@ -211,7 +216,9 @@ class KubernetesBackend:
             logger.error("backend: invalid build architecture '%s'", arch)
             return False
         self.builds[build_id] = None
-        await enqueue_buildtask(queue_arch, {"build_id": build_id, "resume": job_name, "building": building})
+        # the Job exists already: follow it before new builds take the slots
+        await enqueue_buildtask(queue_arch, {"build_id": build_id, "resume": job_name, "building": building},
+                                RESUME_PRIORITY)
         return True
 
     async def abort(self, build_id):
@@ -456,7 +463,7 @@ class KubernetesBackend:
 
         async def on_started(pod_name):
             if not task["building"]:
-                await enqueue_backend({"started": build_id})
+                await scheduler.build_started(build_id)
             ctx["log"] = call(self.stream_pod_logs, loop, build_id, pod_name, self.namespace, since)
 
         return await self.wait_for_job(build_id, job_name, self.namespace, node_label, call, on_started)
@@ -524,7 +531,7 @@ class KubernetesBackend:
         loop = asyncio.get_running_loop()
 
         async def on_started(pod_name):
-            await enqueue_backend({"started": build_id})
+            await scheduler.build_started(build_id)
             ctx["log"] = call(self.stream_pod_logs, loop, build_id, pod_name, namespace)
 
         return await self.wait_for_job(build_id, job_name, namespace, node_label, call, on_started)
@@ -544,7 +551,10 @@ class KubernetesBackend:
             await asyncio.wait({ctx["log"]}, timeout=self.log_timeout)
         if not ok and message:
             await buildlog(build_id, f"\nE: {message}\n")
-        await enqueue_backend({"succeeded" if ok else "failed": build_id})
+        if ok:
+            await scheduler.build_succeeded(build_id)
+        else:
+            await scheduler.build_failed(build_id)
         await buildlog(build_id, None)  # signal end of logs
         if job_name and ok:
             await call(self.delete_job, job_name, self.namespace)

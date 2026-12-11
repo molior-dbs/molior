@@ -5,7 +5,8 @@ from ..model.database import Session
 from ..model.build import Build
 from ..model.chroot import Chroot
 
-from ..molior.queues import enqueue_task, buildlog
+from ..molior.queues import buildlog
+from ..molior.scheduler import scheduler
 
 
 async def _fail_mirror(session, build, chroot_id):
@@ -121,8 +122,7 @@ async def CreateBuildEnv(chroot_id, build_id, dist,
         session.commit()
 
         # Schedule builds
-        args = {"schedule": []}
-        await enqueue_task(args)
+        await scheduler.schedule()
 
         return True
 
