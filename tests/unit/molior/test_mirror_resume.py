@@ -252,14 +252,21 @@ def make_build_and_mirror(mirror_state):
     return build, mirror
 
 
-def run_finalize(aptly, mirror_state, task_ids, components=COMPONENTS, release_date=None, mirrorversion=None):
-    """release_date: the Date of the Release file of the update, stored in mirrorversion once published"""
+def run_finalize(aptly, mirror_state, task_ids, components=COMPONENTS, release_date=None, mirrorversion=None,
+                 mark=None):
+    """
+    release_date: the Date of the Release file of the update, stored in mirrorversion once published
+    mark: mark_outdated_builds, called after the update of a rolling mirror (mirror.is_locked False)
+    """
     build, mirror = make_build_and_mirror(mirror_state)
+    if mark:
+        mirror.is_locked = False
     aptly.session = FakeSession(build, mirror)
     with patch.object(aptly_mirror, "Session", aptly.session), \
             patch.object(aptly_mirror, "get_aptly_connection", return_value=aptly), \
             patch.object(aptly_mirror, "notify", AsyncMock()), \
             patch.object(aptly_mirror, "get_mirrorversion", MagicMock(return_value=mirrorversion)), \
+            patch.object(aptly_mirror, "mark_outdated_builds", mark or MagicMock(return_value=[])), \
             patch.object(aptly_mirror.asyncio, "sleep", AsyncMock()):
         asyncio.run(finalize_mirror(1, "", "", "trixie", "13.8", components, ["amd64"], task_ids, release_date))
     return build, mirror
@@ -283,8 +290,9 @@ def test_finalize_rolling_mirror_switches_the_publish():
     """the second update of a published mirror: new snapshots, publish switch, the old ones deleted"""
     aptly = RollingAptly(NAMES)
     mirrorversion = SimpleNamespace(last_update=None)
+    mark = MagicMock(return_value=[100, 101])
     build, mirror = run_finalize(aptly, "updating", [1, 2, 3, 4], release_date=RELEASE_DATE,
-                                 mirrorversion=mirrorversion)
+                                 mirrorversion=mirrorversion, mark=mark)
 
     assert aptly.calls[:4] == [("snapshot", name, f"{name}-tmp") for name in NAMES]
     assert aptly.calls[4] == ("switch", [f"{name}-tmp" for name in NAMES])
@@ -296,6 +304,9 @@ def test_finalize_rolling_mirror_switches_the_publish():
     assert mirror.mirror_state == "ready"
     assert mirrorversion.last_update == RELEASE_DATE
     assert "I: switching the published mirror to the new snapshots\n" in build_log(build)
+    # the deb builds using the updated rolling mirror are outdated
+    mark.assert_called_once_with(aptly.session, mirror.id)
+    assert "I: 2 deb build(s) using this mirror are outdated now\n" in build_log(build)
 
 
 def test_finalize_rolling_mirror_after_interrupted_switch():

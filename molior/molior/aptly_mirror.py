@@ -23,7 +23,7 @@ from .queues import buildlog
 from .scheduler import scheduler
 
 from ..model.database import Session
-from ..model.build import Build
+from ..model.build import Build, mark_outdated_builds
 from ..model.project import Project
 from ..model.projectversion import ProjectVersion
 from ..model.chroot import Chroot
@@ -497,6 +497,10 @@ async def finalize_mirror(build_id, base_mirror, base_mirror_version,
             # with a new connection from the pool (pool_pre_ping).
             mirror_id = mirror.id
             mirror_state = mirror.mirror_state
+            # a rolling (not locked) mirror published before (continued after a restart: no switch list known)
+            mirrorversion = session.query(MirrorVersion).filter(MirrorVersion.projectversion_id == mirror_id).first()
+            rolling = not mirror.is_locked
+            published_before = bool(mirrorversion and mirrorversion.last_update)
             session.commit()
             published_sources = None  # set when a published (rolling) mirror is switched to new snapshots
             switch = []
@@ -762,6 +766,17 @@ async def finalize_mirror(build_id, base_mirror, base_mirror_version,
                         await notify(Subject.mirror.value, Event.changed.value,
                                      {"id": mirror_id, "progress": pct})
                     await asyncio.sleep(5)
+
+            # an update of a published rolling mirror changes the APT sources of the builds using it: the deb
+            # builds which started before (or run, publish) are outdated, the ones starting from now are not
+            if rolling and (switch or published_before):
+                outdated = mark_outdated_builds(session, mirror_id)
+                session.commit()
+                if outdated:
+                    await build.log(f"I: {len(outdated)} deb build(s) using this mirror are outdated now\n")
+                    logger.info("mirror %s: %d deb build(s) marked outdated", mirrorname, len(outdated))
+                for outdated_id in outdated:
+                    await notify(Subject.build.value, Event.changed.value, {"id": outdated_id, "outdated": True})
 
             # after a switch: the old snapshots are free now, the new ones get the mirror names
             for _, _, old, new in switch:

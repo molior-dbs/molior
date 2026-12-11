@@ -186,6 +186,8 @@ A project version can only build once the build environment for its base mirror 
 
 Because a mirror is frozen, a new upstream state (a Debian point release, new security fixes) is a **new mirror version**, e.g. *trixie 13.9* next to *trixie 13.8*. Existing project versions keep building on the old one. A project moves to the new base mirror by **copying** its version onto it (see [5.5](#55-release-lifecycle-of-a-version)), which rebuilds its packages on the new base.
 
+A **rolling** mirror (not locked) is the exception: it is updated in place. After a successful update molior flags the deb builds that may still use its old state as **outdated** (`build.outdated`, a warning icon "outdated" in the web UI). These are the deb builds of the project versions that use the mirror (as base mirror, or as a dependency, directly or through other project versions) and are scheduled, building, waiting for or in publishing, or successful. A build gets the flag cleared when its build Job is created, because the Job gets the current mirror. So a build that had not started when the update finished counts as clean, and a retry is clean again. A Job created between the aptly publish switch and the flagging is flagged too: a false "outdated", never a missed one.
+
 ---
 
 ## 5. Projects and Versions

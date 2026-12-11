@@ -14,6 +14,7 @@ from ...logger import logger
 from ...molior.configuration import Configuration
 from ...molior.queues import enqueue_buildtask, dequeue_buildtask, buildlog, enqueue_buildlog_nowait
 from ...molior.scheduler import scheduler
+from ...model.build import clear_outdated
 
 
 def build_job_name(build_id, repository_name, version, distrelease, distversion, arch):
@@ -707,6 +708,7 @@ class KubernetesBackend:
                 ("APT_SOURCES_INTERNAL", "1"),
         ]
 
+        clear_outdated(build_id)  # the Job gets the current mirrors (outdated: aptly_mirror.finalize_mirror)
         if not await call(self.create_kubernetes_job, namespace, job_name, image, envvars, node_label):
             return False, f"could not create the Job {job_name}"
         ctx["job_name"] = job_name
