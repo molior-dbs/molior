@@ -37,7 +37,7 @@ from molior.model.projectversion import ProjectVersion  # noqa: E402
 from molior.model.sourcerepository import SourceRepository  # noqa: E402
 from molior.model.sourepprover import SouRepProVer  # noqa: E402
 from molior.molior import scheduler as scheduler_module  # noqa: E402
-from molior.molior.worker_aptly import AbortTask  # noqa: E402
+from molior.molior.aptly_build import AbortTask  # noqa: E402
 from molior.ops import deb_build  # noqa: E402
 
 

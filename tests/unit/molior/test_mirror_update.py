@@ -11,7 +11,7 @@ import pytest
 
 from molior.molior import mirror_update
 from molior.molior import scheduler as scheduler_module
-from molior.molior.worker_aptly import InitMirrorTask, UpdateMirrorTask
+from molior.molior.aptly_mirror import InitMirrorTask, UpdateMirrorTask
 
 
 class FakeBuild:

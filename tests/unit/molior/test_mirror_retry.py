@@ -18,7 +18,7 @@ from molior.fastapi.routers.v2 import build as build_router  # noqa: E402
 from molior.model.build import Build  # noqa: E402
 from molior.molior import scheduler as scheduler_module  # noqa: E402
 from molior.molior.worker import RebuildTask  # noqa: E402
-from molior.molior.worker_aptly import InitMirrorTask, UpdateMirrorTask  # noqa: E402
+from molior.molior.aptly_mirror import InitMirrorTask, UpdateMirrorTask  # noqa: E402
 
 
 class FakeBuild:

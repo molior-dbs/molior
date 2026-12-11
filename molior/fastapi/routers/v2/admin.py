@@ -18,7 +18,7 @@ from ....model.project import Project
 from ....model.projectversion import ProjectVersion
 from ....molior.cleanup_job import schedule_cleanup
 from ....molior.scheduler import scheduler
-from ....molior.worker_aptly import CLEANUP_MAX_DEFAULT
+from ....molior.aptly_cleanup import CLEANUP_MAX_DEFAULT
 
 router = APIRouter(prefix="/api2", tags=["admin"])
 
