@@ -1,0 +1,28 @@
+---
+# The nodes page shows the molior and aptly pods with their requests, limits and usage (metrics-server, if installed)
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: molior-pod-reader
+  namespace: {{ .Release.Namespace }}
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list"]
+  - apiGroups: ["metrics.k8s.io"]
+    resources: ["pods"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: molior-pod-reader-binding
+  namespace: {{ .Release.Namespace }}
+subjects:
+  - kind: ServiceAccount
+    name: molior-serviceaccount
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  kind: Role
+  name: molior-pod-reader
+  apiGroup: rbac.authorization.k8s.io

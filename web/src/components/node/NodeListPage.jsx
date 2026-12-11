@@ -1,7 +1,8 @@
 /**
- * NodeListPage — the Kubernetes nodes of molior (1.4: the build hosts): the control-plane nodes and the nodes of the
- * build queues (builder.<arch>.nodeLabel). Below each node its build pods (pending or running) with a link to the
- * build. CPU and memory usage come from metrics-server; without it only the capacity is shown.
+ * NodeListPage — the Kubernetes nodes of molior (1.4: the build hosts): the control-plane nodes, the nodes of the
+ * build queues (builder.<arch>.nodeLabel) and the nodes of the molior and aptly pods. Below each node its molior and
+ * aptly pods, then its build pods (pending or running) with a link to the build, each with its requests and limits.
+ * CPU and memory usage come from metrics-server; without it only the capacity, requests and limits are shown.
  *
  * Refreshed every 10 seconds.
  */
@@ -19,6 +20,11 @@ const GB = 1024 * 1024 * 1024;
 
 function gb(bytes) {
   return (bytes / GB).toFixed(1);
+}
+
+// "438 MB", "1.2 GB"
+function mem(bytes) {
+  return bytes < GB ? `${Math.round(bytes / (1024 * 1024))} MB` : `${gb(bytes)} GB`;
 }
 
 function cores(value) {
@@ -63,22 +69,48 @@ function Role({ node }) {
   return <span style={{ whiteSpace: 'nowrap' }}>{parts.join(' · ')}</span>;
 }
 
+// usage of a pod (with a bar if it has a limit), below it its request and limit ("no limit" without one)
+function PodUsage({ used, request, limit, format }) {
+  const perc = used != null && limit ? Math.min(100, (used / limit) * 100) : null;
+  const color = perc > 90 ? 'bg-danger' : perc > 70 ? 'bg-warning' : 'bg-success';
+  const parts = [];
+  if (request != null) parts.push(`req ${format(request)}`);
+  parts.push(limit != null ? `limit ${format(limit)}` : 'no limit');
+  return (
+    <div style={{ minWidth: 110, whiteSpace: 'nowrap' }}>
+      {used != null && <div>{format(used)}</div>}
+      {perc != null && (
+        <div className="progress" style={{ height: 4 }} title={`${perc.toFixed(0)}% of the limit`}>
+          <div className={`progress-bar ${color}`} style={{ width: `${perc}%` }} />
+        </div>
+      )}
+      <div className="text-muted" style={{ fontSize: 11 }}>{parts.join(' · ')}</div>
+    </div>
+  );
+}
+
+// a molior or aptly pod (pod.app) or a build pod (pod.build_id)
 function PodRow({ pod }) {
   return (
     <tr style={{ backgroundColor: '#f8f9fa', fontSize: 12 }}>
       <td />
       <td colSpan={3} style={{ paddingLeft: 24 }}>
-        <i className={`bi ${buildIcon(pod.buildstate)} me-2`} />
+        {pod.app
+          ? <><i className="bi bi-box me-2" /><strong>{pod.app}</strong></>
+          : <i className={`bi ${buildIcon(pod.buildstate)} me-2`} />}
         {pod.build_id
           ? <Link to={`/build/${pod.build_id}`} style={{ color: PRIMARY }}>
               {pod.sourcename ? `${pod.sourcename} ${pod.version || ''}` : `build ${pod.build_id}`}
               {pod.architecture && ` [${pod.architecture}]`}
             </Link>
-          : pod.name}
+          : !pod.app && pod.name}
         {pod.phase !== 'Running' && <span className="text-muted ms-2">({pod.phase.toLowerCase()})</span>}
       </td>
-      <td style={{ whiteSpace: 'nowrap' }}>{pod.cpu_used != null ? `${cores(pod.cpu_used)} cores` : ''}</td>
-      <td style={{ whiteSpace: 'nowrap' }}>{pod.ram_used != null ? `${gb(pod.ram_used)} GB` : ''}</td>
+      <td>
+        <PodUsage used={pod.cpu_used} request={pod.cpu_request} limit={pod.cpu_limit}
+                  format={v => `${cores(v)} cores`} />
+      </td>
+      <td><PodUsage used={pod.ram_used} request={pod.ram_request} limit={pod.ram_limit} format={mem} /></td>
       <td colSpan={3} className="text-muted" style={{ fontFamily: 'monospace' }}>{pod.name}</td>
       <td style={{ whiteSpace: 'nowrap' }}>{age(pod.started)}</td>
     </tr>
@@ -153,6 +185,7 @@ export default function NodeListPage() {
                 </td>
                 <td style={{ whiteSpace: 'nowrap' }}>{age(node.created)}</td>
               </tr>
+              {node.services?.map(pod => <PodRow key={pod.name} pod={pod} />)}
               {node.pods?.map(pod => <PodRow key={pod.name} pod={pod} />)}
             </React.Fragment>
           ))}

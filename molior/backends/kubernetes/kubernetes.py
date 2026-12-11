@@ -131,7 +131,44 @@ def node_info(node, queues, usage):
         "cpu_used": usage[0] if usage else None,
         "ram_used": usage[1] if usage else None,
         "created": created.isoformat() if created else None,
+        "services": [],
         "pods": [],
+    }
+
+
+def pod_resources(pod):
+    """
+    Requests and limits of a pod: {"cpu_request", "cpu_limit", "ram_request", "ram_limit"} (cores, bytes), the sum of
+    its containers and sidecars (init containers with restartPolicy Always, they run with the pod). A request is None
+    if no container has one, a limit is None if a container has none (the pod has no limit then).
+    """
+    containers = list(pod.spec.containers or []) + [c for c in pod.spec.init_containers or []
+                                                    if getattr(c, "restart_policy", None) == "Always"]
+
+    def values(kind, resource):
+        return [parse_quantity((getattr(c.resources, kind, None) or {}).get(resource)) if c.resources else None
+                for c in containers]
+
+    requests = {name: [v for v in values("requests", resource) if v is not None]
+                for name, resource in (("cpu", "cpu"), ("ram", "memory"))}
+    limits = {name: values("limits", resource) for name, resource in (("cpu", "cpu"), ("ram", "memory"))}
+    result = {}
+    for name in ("cpu", "ram"):
+        result[f"{name}_request"] = sum(requests[name]) if requests[name] else None
+        result[f"{name}_limit"] = sum(limits[name]) if limits[name] and None not in limits[name] else None
+    return result
+
+
+def pod_info(pod, usage):
+    """The data of a pod for the nodes page; usage: (cpu cores, memory bytes) from metrics-server or None."""
+    started = pod.status.start_time
+    return {
+        "name": pod.metadata.name,
+        "phase": pod.status.phase,
+        "started": started.isoformat() if started else None,
+        "cpu_used": usage[0] if usage else None,
+        "ram_used": usage[1] if usage else None,
+        **pod_resources(pod),
     }
 
 
@@ -299,6 +336,17 @@ class KubernetesBackend:
         logger.info(f"kubernetes backend: aborting build {build_id}")
         self.aborted.add(build_id)
 
+    def list_service_pods(self):
+        """The pending or running molior and aptly pods (app label) in the namespace of molior, [] if molior may not
+        list them."""
+        try:
+            pods = client.CoreV1Api().list_namespaced_pod(namespace=get_namespace(), label_selector="app in (molior,aptly)",
+                                                          _request_timeout=10).items
+        except ApiException as exc:
+            logger.warning(f"kubernetes backend: cannot list the molior and aptly pods: {exc.status}")
+            return []
+        return [pod for pod in pods if pod.status.phase in ("Pending", "Running")]
+
     def list_metrics(self, namespace=None):
         """name: (cpu cores, memory bytes) of the nodes (or the pods of the namespace), {} without metrics-server or
         permission (the usage is optional)."""
@@ -321,9 +369,10 @@ class KubernetesBackend:
 
     def get_nodes_info(self):
         """
-        The control-plane nodes and the nodes of the build queues (builder.<arch>.nodeLabel) with their build pods
-        (pending or running, build_id from the Job name) and the usage from metrics-server, if there. [] if molior
-        may not list nodes.
+        The control-plane nodes, the nodes of the build queues (builder.<arch>.nodeLabel) and the nodes of the molior
+        and aptly pods, with these pods (services: app label molior or aptly in the namespace of molior) and their
+        build pods (pending or running, build_id from the Job name), with requests, limits and the usage from
+        metrics-server, if there. [] if molior may not list nodes.
         """
         cfg = Configuration("/etc/molior/backend-kubernetes.yml")
         labels = {arch: (cfg.builder.get(arch) or {}).get("nodeLabel") or f"kubernetes.io/arch={arch}"
@@ -334,12 +383,22 @@ class KubernetesBackend:
             logger.warning(f"kubernetes backend: cannot list nodes: {exc.status}")
             return []
         node_usage = self.list_metrics()
+        services = self.list_service_pods()
+        service_nodes = {pod.spec.node_name for pod in services}
         result = {}
         for node in nodes:
             queues = [arch for arch, label in labels.items() if node_matches(node, label)]
-            if not queues and "node-role.kubernetes.io/control-plane" not in (node.metadata.labels or {}):
+            if not queues and "node-role.kubernetes.io/control-plane" not in (node.metadata.labels or {}) and \
+                    node.metadata.name not in service_nodes:
                 continue
             result[node.metadata.name] = node_info(node, queues, node_usage.get(node.metadata.name))
+
+        service_usage = self.list_metrics(get_namespace()) if services else {}
+        for pod in services:
+            node = result.get(pod.spec.node_name)
+            if node:
+                node["services"].append({**pod_info(pod, service_usage.get(pod.metadata.name)),
+                                         "app": pod.metadata.labels.get("app")})
 
         try:
             pods = client.CoreV1Api().list_namespaced_pod(namespace=self.namespace, label_selector="job-name",
@@ -353,17 +412,10 @@ class KubernetesBackend:
             if not node or pod.status.phase not in ("Pending", "Running"):
                 continue
             match = JOB_BUILD_ID.match((pod.metadata.labels or {}).get("job-name", ""))
-            usage = pod_usage.get(pod.metadata.name)
-            started = pod.status.start_time
-            node["pods"].append({
-                "name": pod.metadata.name,
-                "build_id": int(match.group(1)) if match else None,
-                "phase": pod.status.phase,
-                "started": started.isoformat() if started else None,
-                "cpu_used": usage[0] if usage else None,
-                "ram_used": usage[1] if usage else None,
-            })
+            node["pods"].append({**pod_info(pod, pod_usage.get(pod.metadata.name)),
+                                 "build_id": int(match.group(1)) if match else None})
         for node in result.values():
+            node["services"].sort(key=lambda p: (p["app"], p["name"]))
             node["pods"].sort(key=lambda p: p["build_id"] or 0)
         return sorted(result.values(), key=lambda n: (not n["control_plane"], n["name"]))
 
