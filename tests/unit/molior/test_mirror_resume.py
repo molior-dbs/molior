@@ -233,6 +233,9 @@ class RollingAptly(FakeAptly):
         return True
 
 
+RELEASE_DATE = datetime(2026, 11, 8, 10, 42, 55, tzinfo=timezone.utc)
+
+
 def make_build_and_mirror(mirror_state):
     build = MagicMock()
     for method in ("log", "logtitle", "logdone", "set_publishing", "set_publish_failed", "set_failed", "set_successful"):
@@ -249,14 +252,16 @@ def make_build_and_mirror(mirror_state):
     return build, mirror
 
 
-def run_finalize(aptly, mirror_state, task_ids, components=COMPONENTS):
+def run_finalize(aptly, mirror_state, task_ids, components=COMPONENTS, release_date=None, mirrorversion=None):
+    """release_date: the Date of the Release file of the update, stored in mirrorversion once published"""
     build, mirror = make_build_and_mirror(mirror_state)
     aptly.session = FakeSession(build, mirror)
     with patch.object(aptly_mirror, "Session", aptly.session), \
             patch.object(aptly_mirror, "get_aptly_connection", return_value=aptly), \
             patch.object(aptly_mirror, "notify", AsyncMock()), \
+            patch.object(aptly_mirror, "get_mirrorversion", MagicMock(return_value=mirrorversion)), \
             patch.object(aptly_mirror.asyncio, "sleep", AsyncMock()):
-        asyncio.run(finalize_mirror(1, "", "", "trixie", "13.8", components, ["amd64"], task_ids))
+        asyncio.run(finalize_mirror(1, "", "", "trixie", "13.8", components, ["amd64"], task_ids, release_date))
     return build, mirror
 
 
@@ -277,7 +282,9 @@ def test_finalize_after_restart_waits_for_all_downloads_and_queued_snapshots():
 def test_finalize_rolling_mirror_switches_the_publish():
     """the second update of a published mirror: new snapshots, publish switch, the old ones deleted"""
     aptly = RollingAptly(NAMES)
-    build, mirror = run_finalize(aptly, "updating", [1, 2, 3, 4])
+    mirrorversion = SimpleNamespace(last_update=None)
+    build, mirror = run_finalize(aptly, "updating", [1, 2, 3, 4], release_date=RELEASE_DATE,
+                                 mirrorversion=mirrorversion)
 
     assert aptly.calls[:4] == [("snapshot", name, f"{name}-tmp") for name in NAMES]
     assert aptly.calls[4] == ("switch", [f"{name}-tmp" for name in NAMES])
@@ -287,6 +294,7 @@ def test_finalize_rolling_mirror_switches_the_publish():
     build.set_publish_failed.assert_not_called()
     build.set_successful.assert_awaited_once()
     assert mirror.mirror_state == "ready"
+    assert mirrorversion.last_update == RELEASE_DATE
     assert "I: switching the published mirror to the new snapshots\n" in build_log(build)
 
 
@@ -338,12 +346,15 @@ def test_finalize_queued_update_is_not_taken_as_done():
 
 def test_finalize_publish_error_keeps_the_mirror():
     aptly = FakeAptly(polls=1, publish_error="unable to publish: snapshot with name trixie-13.8-main not found")
-    build, mirror = run_finalize(aptly, "updating", [1, 2, 3, 4])
+    mirrorversion = SimpleNamespace(last_update=None)
+    build, mirror = run_finalize(aptly, "updating", [1, 2, 3, 4], release_date=RELEASE_DATE,
+                                 mirrorversion=mirrorversion)
 
     aptly.mirror_delete.assert_not_called()
     build.set_publish_failed.assert_awaited_once()
     build.logdone.assert_awaited_once()
     assert mirror.mirror_state == "error"
+    assert mirrorversion.last_update is None
 
 
 @pytest.mark.parametrize("state", [1, 2])
@@ -575,7 +586,7 @@ def make_trixie_mirror(mirror_state):
     return build, mirror
 
 
-def run_worker(task, aptly, build, mirror, mirrorkey=None, release_date=None, mirrorversion=None):
+def run_worker(task, aptly, build, mirror, mirrorkey=None, release_date=None, mirrorversion=None, finalize=None):
     """release_date: the Date of the upstream Release (None: not available, no network in the tests)"""
     session = FakeSession(build, mirror)
     orig_query = session.query
@@ -589,7 +600,7 @@ def run_worker(task, aptly, build, mirror, mirrorkey=None, release_date=None, mi
     with patch.object(aptly_mirror, "Session", session), \
             patch.object(aptly_mirror, "get_aptly_connection", return_value=aptly), \
             patch.object(scheduler_module, "enqueue_aptly", enqueued), \
-            patch.object(aptly_mirror, "finalize_mirror", AsyncMock()), \
+            patch.object(aptly_mirror, "finalize_mirror", finalize or AsyncMock()), \
             patch.object(aptly_mirror, "fetch_mirror_release_date", AsyncMock(return_value=release_date)), \
             patch.object(aptly_mirror, "get_mirrorversion",
                          MagicMock(return_value=mirrorversion or SimpleNamespace(last_update=None))):
@@ -646,9 +657,6 @@ def test_update_flat_mirror_has_no_components():
     build.set_failed.assert_not_called()
 
 
-RELEASE_DATE = datetime(2026, 11, 8, 10, 42, 55, tzinfo=timezone.utc)
-
-
 def test_update_skipped_when_the_release_date_is_unchanged():
     """a ready mirror whose upstream Release has the date of the last update is not updated again"""
     aptly = RecreateAptly(NAMES)
@@ -667,17 +675,21 @@ def test_update_runs_when_the_release_date_changed():
     aptly = RecreateAptly(NAMES)
     build, mirror = make_trixie_mirror("ready")
     mirrorversion = SimpleNamespace(last_update=datetime(2026, 11, 1, tzinfo=timezone.utc))
-    run_worker(aptly_mirror.UpdateMirrorTask, aptly, build, mirror, release_date=RELEASE_DATE, mirrorversion=mirrorversion)
+    finalize = AsyncMock()
+    run_worker(aptly_mirror.UpdateMirrorTask, aptly, build, mirror, release_date=RELEASE_DATE, mirrorversion=mirrorversion,
+               finalize=finalize)
     assert aptly.updated == NAMES
     assert mirror.mirror_state == "updating"
-    assert mirrorversion.last_update == RELEASE_DATE
+    # stored by finalize_mirror once the mirror is published
+    assert mirrorversion.last_update == datetime(2026, 11, 1, tzinfo=timezone.utc)
+    assert finalize.call_args.args[-1] == RELEASE_DATE
     build.set_successful.assert_not_called()
     assert ("I: last update: 2026-11-01T00:00:00+00:00, mirror date (Release file): " + RELEASE_DATE.isoformat()
             + "\n") in build_log(build)
 
 
 def test_update_of_a_failed_mirror_runs_with_an_unchanged_release_date():
-    """the date is stored before the update, a failed update must not be skipped on the retry"""
+    """a mirror in error whose last update has the same date (e.g. its build environments failed) is updated again"""
     aptly = RecreateAptly(NAMES)
     build, mirror = make_trixie_mirror("error")
     mirrorversion = SimpleNamespace(last_update=RELEASE_DATE)
