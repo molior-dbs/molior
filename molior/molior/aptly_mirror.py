@@ -252,12 +252,16 @@ async def startup_mirror():
     publishing or error) whose update or publish tasks are still on aptly (aptly keeps running when molior restarts).
 
     Mirror builds left in building or publishing without tasks on aptly are failed here (cleanup_builds()
-    skips mirror builds, so that a running mirror is not failed at startup).
+    skips mirror builds, so that a running mirror is not failed at startup). Mirror builds left in new were queued
+    before the restart (the aptly queue is in memory), they are failed too: else the mirror would stay busy for the
+    mirror watchdog. Mirror builds created after the start (the API runs while this waits for aptly) are kept.
 
     Returns {mirror id: finalize_mirror task}, the aptly worker keeps the mirror busy until it ends.
     """
     loop = asyncio.get_event_loop()
     aptly = get_aptly_connection()
+    with Session() as session:
+        started = session.query(func.now()).scalar()
 
     tasks = None
     for attempt in range(STARTUP_APTLY_ATTEMPTS):
@@ -344,14 +348,17 @@ async def startup_mirror():
                 )
             )
 
-        # mirror builds interrupted by the restart, with nothing left on aptly
-        builds = session.query(Build).filter(Build.buildtype == "mirror",
-                                             Build.buildstate.in_(["building", "publishing"])).all()
+        # mirror builds interrupted by the restart, with nothing left on aptly, and queued ones
+        builds = session.query(Build).filter(
+            Build.buildtype == "mirror",
+            or_(Build.buildstate.in_(["building", "publishing"]),
+                (Build.buildstate == "new") & (Build.createdstamp < started))).all()
         for build in builds:
             if build.id in continued:
                 continue
             logger.warning("startup mirror: build %d was %s, no aptly task left", build.id, build.buildstate)
-            await build.log("E: mirroring interrupted by a molior restart, no task left on aptly\n")
+            await build.log("E: mirroring interrupted by a molior restart, no task left on aptly\n" if build.buildstate != "new"
+                            else "E: mirroring queued before a molior restart, not started\n")
             if build.buildstate == "publishing":
                 await build.set_publish_failed()
             else:

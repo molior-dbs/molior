@@ -430,6 +430,10 @@ class ListQuery:
         found = self.results.pop(0)
         return found[0] if found else None
 
+    def scalar(self):
+        """query(func.now()).scalar(): the start time of startup_mirror (the filters are ignored)"""
+        return datetime(2026, 1, 1, tzinfo=timezone.utc)
+
 
 class StartupSession(FakeSession):
     def __init__(self, results):
