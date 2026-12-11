@@ -611,14 +611,13 @@ async def CreateBuilds(session, parent, repo, info, git_ref, ci_branch, custom_t
                 ))
             continue
 
-        # prevent releasing older versions (CI builds are not checked and do not count)
-        if not parent.is_ci:
-            existing = await older_version(session, info.version, projectversion.id, sourcerepository_id=repo.id)
-            if existing:
-                await parent.log(f"E: {projectversion.fullname}: version {info.version} is lower "
-                                 f"than existing {existing}\n")
-                fail = True
-                continue
+        # prevent building older versions, also CI builds (CI builds do not count as the existing version)
+        existing = await older_version(session, info.version, projectversion.id, sourcerepository_id=repo.id)
+        if existing:
+            await parent.log(f"E: {projectversion.fullname}: version {info.version} is lower "
+                             f"than existing {existing}\n")
+            fail = True
+            continue
 
         architectures = db2array(target.architectures)
         for architecture in architectures:

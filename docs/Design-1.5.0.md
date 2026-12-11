@@ -295,7 +295,8 @@ This lets developers test every change as an installable package without affecti
 Rules that protect releases:
 
 - The same version is built only once. A second trigger for an already built version reuses the existing result.
-- A version lower than one already released in the same project version is refused.
+- A version lower than one already released in the same project version is refused, for release and CI builds
+  (a CI build of `1.0` after the release `1.1` is refused; CI builds do not count as released).
 - Locked versions receive no builds.
 
 Builds are triggered:
