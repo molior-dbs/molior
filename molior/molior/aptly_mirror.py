@@ -410,7 +410,9 @@ async def update_mirror(build_id, base_mirror, base_mirror_version, mirror, vers
         except Exception as exc:
             logger.warning("mirror update: could not delete old snapshot %s: %s", name, exc)
 
-    # Fetch Release date and check if mirror is already up to date
+    # Fetch Release date and check if mirror is already up to date. last_update is set by finalize_mirror() once the
+    # mirror is published, so that a failed or interrupted update does not count as done
+    release_date = None
     with Session() as session:
         pv = session.query(ProjectVersion).join(Project).filter(
             Project.is_mirror.is_(True),
@@ -438,8 +440,6 @@ async def update_mirror(build_id, base_mirror, base_mirror_version, mirror, vers
                     session.commit()
                     logger.info("update_mirror: committed in early return path, returning None")
                     return None
-                mv.last_update = release_date
-                session.commit()
 
     # FIXME: do not allow db cleanup while mirroring
     task_ids = await aptly.mirror_update(base_mirror, base_mirror_version, mirror, version, components)
@@ -447,11 +447,17 @@ async def update_mirror(build_id, base_mirror, base_mirror_version, mirror, vers
     logger.debug("start update progress: aptly tasks %s", str(task_ids))
     loop = asyncio.get_event_loop()
     return loop.create_task(finalize_mirror(build_id, base_mirror, base_mirror_version,
-                                            mirror, version, components, architectures, task_ids))
+                                            mirror, version, components, architectures, task_ids, release_date))
 
 
 async def finalize_mirror(build_id, base_mirror, base_mirror_version,
-                          mirror_project, mirror_version, components, architectures, task_ids):
+                          mirror_project, mirror_version, components, architectures, task_ids, release_date=None):
+    """
+    Follows the aptly tasks of a mirror update until the mirror is published (snapshot, publish or switch).
+    release_date: the Date of the Release file of the update, stored as mirrorversion.last_update once the mirror is
+    published. None when continued after a molior restart (not known): last_update is kept, the next update runs
+    again.
+    """
     try:
         mirrorname = "{}-{}".format(mirror_project, mirror_version)
         logger.debug("finalizing mirror %s tasks %s, build_%d", mirrorname, str(task_ids), build_id)
@@ -514,7 +520,7 @@ async def finalize_mirror(build_id, base_mirror, base_mirror_version,
                                                  or progress[task_id].get("TotalNumberOfPackages", 0) > 0
                                                  for task_id in task_ids):
                         totals_logged = True
-                        await build.log("I: downloading {} packages ({})\n".format(
+                        await build.log("I: calculated download: {} packages ({})\n".format(
                             sum(progress[task_id].get("TotalNumberOfPackages", 0) for task_id in task_ids),
                             format_size(sum(progress[task_id].get("TotalDownloadSize", 0) for task_id in task_ids))))
 
@@ -768,6 +774,11 @@ async def finalize_mirror(build_id, base_mirror, base_mirror_version,
                 except Exception as exc:
                     # the publish is done, the next update takes the published snapshot from aptly
                     logger.warning("mirror %s: cleanup of snapshot %s failed: %s", mirrorname, old, exc)
+
+            # the content of the mirror is updated (a base mirror builds its environments next)
+            if release_date:
+                get_mirrorversion(session, mirror).last_update = release_date
+                session.commit()
 
             # a rolling base mirror keeps its build environments on an update, "Rebuild Environments" renews them
             if mirror.is_basemirror and not switch:
