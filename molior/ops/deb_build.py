@@ -293,7 +293,8 @@ async def PrepareBuilds(session, parent, repo, git_ref, ci_branch, custom_target
     """
     force_ci, force_release: a CI or release build, otherwise a CI build if no git tag matches the version of
     debian/changelog. force_version: the version to build instead of the one in debian/changelog (CI builds: plus the
-    CI suffix), it must be newer than the latest release build of the repository in each target projectversion.
+    CI suffix), the built version (with the CI suffix) must be newer than the latest release build of the repository
+    in each target projectversion.
     """
     info = None
     source_exists = False
@@ -444,10 +445,11 @@ async def PrepareBuilds(session, parent, repo, git_ref, ci_branch, custom_target
     if force_version and targets and not source_exists:
         for target in targets:
             existing = latest_release_version(session, target.projectversion_id, sourcerepository_id=repo.id)
-            if existing and not await version_lower(existing, force_version):
+            # the built version: a CI build of the released version (X+git...) is newer than X
+            if existing and not await version_lower(existing, info.version):
                 projectversion = session.query(ProjectVersion).filter(
                         ProjectVersion.id == target.projectversion_id).first()
-                await parent.log(f"E: {projectversion.fullname}: version {force_version} is not newer than the last "
+                await parent.log(f"E: {projectversion.fullname}: version {info.version} is not newer than the last "
                                  f"build {existing}\n")
                 return BuildPreparationState.ERROR, info
 
@@ -530,7 +532,63 @@ async def PrepareBuilds(session, parent, repo, git_ref, ci_branch, custom_target
     return BuildPreparationState.OK, info
 
 
+async def nothing_to_build(session, parent, fail):
+    """Ends a top build without deb builds to create: failed if a projectversion refused the version (fail)."""
+    session.rollback()
+    await parent.log("E: no projectversion found to build for")
+    await parent.logtitle("Done", no_footer_newline=True, no_header_newline=False)
+    await parent.logdone()
+    if fail:
+        await parent.set_failed()
+    else:
+        await parent.set_nothing_done()
+    session.commit()
+
+
 async def CreateBuilds(session, parent, repo, info, git_ref, ci_branch, custom_targets, force_ci=False):
+    """
+    Creates the source build and its deb builds for the target projectversions. The targets are checked first (locked,
+    CI builds not enabled, lower version than the latest release): without a projectversion left nothing is created.
+    """
+    targets = []  # (target, projectversion) that get deb builds
+    fail = False
+    for target in info.targets:
+        projectversion = session.query(ProjectVersion).filter(ProjectVersion.id == target.projectversion_id).first()
+        if projectversion.is_locked:
+            repo.log_state("build to locked projectversion '%s-%s' not permitted" % (
+                    projectversion.project.name,
+                    projectversion.name,
+                ))
+            await parent.log("W: build to locked projectversion '%s-%s' not permitted\n" % (
+                    projectversion.project.name,
+                    projectversion.name,
+                ))
+            continue
+
+        if parent.is_ci and not projectversion.ci_builds_enabled:
+            repo.log_state("CI builds not enabled in projectversion '%s-%s'" % (
+                    projectversion.project.name,
+                    projectversion.name,
+                ))
+            await parent.log("W: CI builds not enabled in projectversion '%s-%s'\n" % (
+                    projectversion.project.name,
+                    projectversion.name,
+                ))
+            continue
+
+        # prevent building older versions, also CI builds (CI builds do not count as the existing version)
+        existing = await older_version(session, info.version, projectversion.id, sourcerepository_id=repo.id)
+        if existing:
+            await parent.log(f"E: {projectversion.fullname}: version {info.version} is lower "
+                             f"than existing {existing}\n")
+            fail = True
+            continue
+
+        targets.append((target, projectversion))
+
+    if not targets:
+        await nothing_to_build(session, parent, fail)
+        return
 
     # Use commiter name as maintainer for CI builds
     if parent.is_ci:
@@ -581,44 +639,12 @@ async def CreateBuilds(session, parent, repo, info, git_ref, ci_branch, custom_t
     if build_after:
         await parent.log("N: source needs to build after: %s\n" % ", ".join(build_after))
         build.builddeps = "{" + ",".join(build_after) + "}"
-        session.commit()
+    session.flush()  # build.id for the deb builds; no commit: without deb builds the rollback removes the source build
 
     projectversion_ids = []
     debbuilds = []
     found = False
-    fail = False
-    for target in info.targets:
-        projectversion = session.query(ProjectVersion).filter(ProjectVersion.id == target.projectversion_id).first()
-        if projectversion.is_locked:
-            repo.log_state("build to locked projectversion '%s-%s' not permitted" % (
-                    projectversion.project.name,
-                    projectversion.name,
-                ))
-            await parent.log("W: build to locked projectversion '%s-%s' not permitted\n" % (
-                    projectversion.project.name,
-                    projectversion.name,
-                ))
-            continue
-
-        if parent.is_ci and not projectversion.ci_builds_enabled:
-            repo.log_state("CI builds not enabled in projectversion '%s-%s'" % (
-                    projectversion.project.name,
-                    projectversion.name,
-                ))
-            await parent.log("W: CI builds not enabled in projectversion '%s-%s'\n" % (
-                    projectversion.project.name,
-                    projectversion.name,
-                ))
-            continue
-
-        # prevent building older versions, also CI builds (CI builds do not count as the existing version)
-        existing = await older_version(session, info.version, projectversion.id, sourcerepository_id=repo.id)
-        if existing:
-            await parent.log(f"E: {projectversion.fullname}: version {info.version} is lower "
-                             f"than existing {existing}\n")
-            fail = True
-            continue
-
+    for target, projectversion in targets:
         architectures = db2array(target.architectures)
         for architecture in architectures:
             deb_build = session.query(Build).filter(
@@ -665,15 +691,7 @@ async def CreateBuilds(session, parent, repo, info, git_ref, ci_branch, custom_t
             debbuilds.append(deb_build)
 
     if not found:
-        session.rollback()
-        await parent.log("E: no projectversion found to build for")
-        await parent.logtitle("Done", no_footer_newline=True, no_header_newline=False)
-        await parent.logdone()
-        if fail:
-            await parent.set_failed()
-        else:
-            await parent.set_nothing_done()
-        session.commit()
+        await nothing_to_build(session, parent, fail)
         return
 
     build.projectversions = array2db([str(p) for p in projectversion_ids])
