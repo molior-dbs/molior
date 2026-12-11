@@ -66,7 +66,7 @@ class Build(Base):
     targets = Column(String)
     force_ci = Column(Boolean, default=False)
     # top build: a forced release build, the version to build instead of the one in debian/changelog and the user who
-    # triggered it (for the changelog entry) (upgrade-81)
+    # triggered it through the API (for the changelog entry and the build log) (upgrade-81)
     force_release = Column(Boolean, default=False)
     force_version = Column(String)
     requested_by = Column(String)
@@ -89,6 +89,33 @@ class Build(Base):
         """Returns the first title of the build log"""
         return self.title or "Build"
 
+    def trigger_lines(self):
+        """The request of a top build, for the start of its build log (other builds: none)."""
+        if self.buildtype != "build" or not self.sourcerepository:  # external build upload: no git
+            return []
+        if self.force_ci:
+            kind = "ci"
+        elif self.force_release:
+            kind = "release"
+        else:
+            kind = "decided by the git tag"
+        lines = ["I: triggered build of {}".format(self.sourcerepository.url),
+                 "I:   git ref: {}".format(self.git_ref or "latest tag")]
+        if self.ci_branch:
+            lines.append("I:   git branch: {}".format(self.ci_branch))
+        lines.append("I:   type: {}".format(kind))
+        if self.force_version:
+            lines.append("I:   version: {} (instead of debian/changelog{})".format(
+                self.force_version, ", plus the CI suffix" if self.force_ci else ""))
+        elif self.version:
+            lines.append("I:   version: {} (rebuild)".format(self.version))
+        targets = ", ".join(db2array(self.targets)) if self.targets else "from debian/molior.yml"
+        lines.append("I:   targets: {}".format(targets))
+        if self.requested_by:
+            lines.append("I:   requested by: {}".format(self.requested_by))
+        lines.append("")
+        return lines
+
     async def reset_log(self):
         """
         Starts a new build log with the header title. Called when the build is created and when a retry
@@ -97,7 +124,7 @@ class Build(Base):
         if self.id is None:
             # added to the session, not yet written: the log needs the id
             object_session(self).flush()
-        buildlog_header(self.id, self.log_header())
+        buildlog_header(self.id, self.log_header(), self.trigger_lines())
 
     def log_state(self, statemsg):
         build_logstate(self.id, self.buildtype, self.sourcename, self.version, statemsg)

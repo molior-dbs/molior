@@ -206,10 +206,11 @@ async def buildlogtitle(build_id, title, no_footer_newline=False, no_header_newl
     await buildlog(build_id, format_logtitle(title, no_footer_newline, no_header_newline, error))
 
 
-def buildlog_header(build_id, title):
+def buildlog_header(build_id, title, lines=()):
     """
-    Starts a new build log with the given title (an existing log is replaced). Written directly, not by the
-    build log queue: called when a build is created or a retry starts a new log, before anything else is logged.
+    Starts a new build log with the given title and lines below it (an existing log is replaced). Written directly,
+    not by the build log queue: called when a build is created or a retry starts a new log, before anything else is
+    logged.
     """
     filename = get_log_file_path(build_id)
     if not filename:
@@ -217,6 +218,8 @@ def buildlog_header(build_id, title):
         return
     with open(filename, "w") as f:
         f.write(format_logtitle(title))
+        for line in lines:
+            f.write(line + "\n")
 
 
 async def enqueue_buildtask(arch, task, priority=0):
