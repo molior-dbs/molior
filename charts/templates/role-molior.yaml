@@ -19,3 +19,7 @@ rules:
   - apiGroups: [""]
     resources: ["events"]
     verbs: ["list"]
+  # CPU and memory usage of the build pods on the nodes page (metrics-server, if installed)
+  - apiGroups: ["metrics.k8s.io"]
+    resources: ["pods"]
+    verbs: ["list"]

@@ -528,6 +528,11 @@ Binary builds run as **Kubernetes jobs**. Each job:
 
 Source packages are built by the molior server itself, as they are architecture independent.
 
+The **Nodes** page of the web UI (for all users, as in 1.4) shows the control-plane nodes and the nodes of the build
+queues: state, role, CPU, memory and disk, Kubernetes, OS and kernel versions, and below each node its build pods
+(pending or running) with a link to the build. The CPU and memory usage of nodes and build pods come from the
+metrics-server of the cluster; without it only the capacity is shown.
+
 ### 8.4 Restarts
 
 The repository server runs independently of the molior server. When molior restarts:
@@ -610,7 +615,7 @@ Molior is deployed on **Kubernetes** with **one Helm chart** for all environment
 | **molior pod** | molior server and its database run together; the database is only used by molior |
 | **aptly pod** | separate, so it keeps running (and mirroring) while molior is upgraded or restarted |
 | **storage** | three persistent volumes: molior data, database, repositories. They are kept when the chart is removed, so a reinstall never loses data |
-| **build jobs** | created on demand by molior through the Kubernetes API, one per binary build, on nodes of the right architecture; molior only has the permissions needed for this |
+| **build jobs** | created on demand by molior through the Kubernetes API, one per binary build, on nodes of the right architecture; molior only has the permissions needed for this (and reads the nodes, the build pods and their usage for the Nodes page) |
 | **image registry** | holds the molior images and the build environment images, which molior creates itself for each base mirror and architecture |
 | **signing keys** | repository and package signing keys live on the volumes, not in images |
 | **database schema** | upgraded automatically when the molior server starts |

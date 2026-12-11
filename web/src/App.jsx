@@ -25,6 +25,7 @@ import Layout from './components/layout/Layout';
 import TokenListPage from './components/account/TokenListPage';
 import AdminPage from './components/admin/AdminPage';
 import MaintenancePage from './components/maintenance/MaintenancePage';
+import NodeListPage from './components/node/NodeListPage';
 
 export default function App() {
   return (
@@ -54,6 +55,7 @@ export default function App() {
             <Route path="/users"                     element={<UserListPage />} />
             <Route path="/users/:username"           element={<UserInfoPage />} />
             <Route path="/tokens"                    element={<TokenListPage />} />
+            <Route path="/nodes"                     element={<NodeListPage />} />
             <Route path="/about"                     element={<AboutPage />} />
             <Route path="/admin"                     element={<AdminPage />} />
             <Route path="/retention"                 element={<AdminPage />} />

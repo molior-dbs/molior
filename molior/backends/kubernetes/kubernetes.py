@@ -78,6 +78,73 @@ def node_usable(node):
     return any(c.type == "Ready" and c.status == "True" for c in (node.status.conditions or []))
 
 
+QUANTITY_SUFFIX = {"n": 1e-9, "u": 1e-6, "m": 1e-3, "k": 1e3, "M": 1e6, "G": 1e9, "T": 1e12, "P": 1e15,
+                   "Ki": 2 ** 10, "Mi": 2 ** 20, "Gi": 2 ** 30, "Ti": 2 ** 40, "Pi": 2 ** 50}
+
+
+def parse_quantity(value):
+    """A Kubernetes quantity as a number ("250m" CPU: 0.25, "1Gi" memory: 1073741824), None if not set or invalid."""
+    if not value:
+        return None
+    match = re.fullmatch(r"([0-9.]+)([a-zA-Z]*)", str(value))
+    if not match or (match.group(2) and match.group(2) not in QUANTITY_SUFFIX):
+        return None
+    return float(match.group(1)) * QUANTITY_SUFFIX.get(match.group(2), 1)
+
+
+def node_matches(node, label):
+    """True if the node has the label (key=value)."""
+    key, _, value = label.partition("=")
+    return (node.metadata.labels or {}).get(key) == value
+
+
+def node_info(node, queues, usage):
+    """The data of a node for the nodes page; usage: (cpu cores, memory bytes) from metrics-server or None."""
+    labels = node.metadata.labels or {}
+    info = node.status.node_info
+    capacity = node.status.capacity or {}
+    ready = any(c.type == "Ready" and c.status == "True" for c in (node.status.conditions or []))
+    if not ready:
+        state = "not ready"
+    elif node.spec.unschedulable:
+        state = "cordoned"
+    else:
+        state = "ready"
+    ip = next((a.address for a in (node.status.addresses or []) if a.type == "InternalIP"), None)
+    created = node.metadata.creation_timestamp
+    return {
+        "id": node.metadata.name,
+        "name": node.metadata.name,
+        "arch": labels.get("kubernetes.io/arch"),
+        "control_plane": "node-role.kubernetes.io/control-plane" in labels,
+        "queues": queues,
+        "state": state,
+        "usable": node_usable(node),
+        "ip": ip,
+        "kubelet_version": info.kubelet_version if info else None,
+        "os_image": info.os_image if info else None,
+        "kernel_version": info.kernel_version if info else None,
+        "container_runtime": info.container_runtime_version if info else None,
+        "cpu_cores": parse_quantity(capacity.get("cpu")),
+        "ram_total": parse_quantity(capacity.get("memory")),
+        "disk_total": parse_quantity(capacity.get("ephemeral-storage")),
+        "cpu_used": usage[0] if usage else None,
+        "ram_used": usage[1] if usage else None,
+        "created": created.isoformat() if created else None,
+        "pods": [],
+    }
+
+
+def metrics_usage(item):
+    """(cpu cores, memory bytes) of a metrics.k8s.io node or pod (the sum of its containers)."""
+    usages = [item.get("usage") or {}] if "usage" in item else [c.get("usage") or {} for c in item.get("containers", [])]
+    cpu = [parse_quantity(u.get("cpu")) for u in usages]
+    ram = [parse_quantity(u.get("memory")) for u in usages]
+    if not usages or None in cpu or None in ram:
+        return None
+    return sum(cpu), sum(ram)
+
+
 def pod_state(pod):
     """
     State of a build pod: PodState(state, reason, message, started).
@@ -232,8 +299,73 @@ class KubernetesBackend:
         logger.info(f"kubernetes backend: aborting build {build_id}")
         self.aborted.add(build_id)
 
+    def list_metrics(self, namespace=None):
+        """name: (cpu cores, memory bytes) of the nodes (or the pods of the namespace), {} without metrics-server or
+        permission (the usage is optional)."""
+        api = client.CustomObjectsApi()
+        try:
+            if namespace:
+                items = api.list_namespaced_custom_object("metrics.k8s.io", "v1beta1", namespace, "pods",
+                                                          _request_timeout=10)
+            else:
+                items = api.list_cluster_custom_object("metrics.k8s.io", "v1beta1", "nodes", _request_timeout=10)
+        except Exception as exc:
+            logger.debug(f"kubernetes backend: no metrics: {exc}")
+            return {}
+        usage = {}
+        for item in items.get("items", []):
+            value = metrics_usage(item)
+            if value:
+                usage[item["metadata"]["name"]] = value
+        return usage
+
     def get_nodes_info(self):
-        return []
+        """
+        The control-plane nodes and the nodes of the build queues (builder.<arch>.nodeLabel) with their build pods
+        (pending or running, build_id from the Job name) and the usage from metrics-server, if there. [] if molior
+        may not list nodes.
+        """
+        cfg = Configuration("/etc/molior/backend-kubernetes.yml")
+        labels = {arch: (cfg.builder.get(arch) or {}).get("nodeLabel") or f"kubernetes.io/arch={arch}"
+                  for arch in ["amd64", "arm64"]}
+        try:
+            nodes = client.CoreV1Api().list_node(_request_timeout=10).items
+        except ApiException as exc:
+            logger.warning(f"kubernetes backend: cannot list nodes: {exc.status}")
+            return []
+        node_usage = self.list_metrics()
+        result = {}
+        for node in nodes:
+            queues = [arch for arch, label in labels.items() if node_matches(node, label)]
+            if not queues and "node-role.kubernetes.io/control-plane" not in (node.metadata.labels or {}):
+                continue
+            result[node.metadata.name] = node_info(node, queues, node_usage.get(node.metadata.name))
+
+        try:
+            pods = client.CoreV1Api().list_namespaced_pod(namespace=self.namespace, label_selector="job-name",
+                                                          _request_timeout=10).items
+        except ApiException as exc:
+            logger.warning(f"kubernetes backend: cannot list the build pods: {exc.status}")
+            pods = []
+        pod_usage = self.list_metrics(self.namespace) if pods else {}
+        for pod in pods:
+            node = result.get(pod.spec.node_name)
+            if not node or pod.status.phase not in ("Pending", "Running"):
+                continue
+            match = JOB_BUILD_ID.match((pod.metadata.labels or {}).get("job-name", ""))
+            usage = pod_usage.get(pod.metadata.name)
+            started = pod.status.start_time
+            node["pods"].append({
+                "name": pod.metadata.name,
+                "build_id": int(match.group(1)) if match else None,
+                "phase": pod.status.phase,
+                "started": started.isoformat() if started else None,
+                "cpu_used": usage[0] if usage else None,
+                "ram_used": usage[1] if usage else None,
+            })
+        for node in result.values():
+            node["pods"].sort(key=lambda p: p["build_id"] or 0)
+        return sorted(result.values(), key=lambda n: (not n["control_plane"], n["name"]))
 
     async def stop(self):
         logger.info("stopping kubernetes backend")
