@@ -509,7 +509,27 @@ def cluster_node(name, labels, ready=True):
 
 def build_pod(name, node_name, phase="Running"):
     return ns(metadata=ns(name=name, labels={"job-name": name.rsplit("-", 1)[0]}),
-              spec=ns(node_name=node_name), status=ns(phase=phase, start_time=None))
+              spec=ns(node_name=node_name, containers=[ns(resources=None)], init_containers=None),
+              status=ns(phase=phase, start_time=None))
+
+
+def resources(r):
+    return ns(requests=r.get("requests"), limits=r.get("limits")) if r is not None else None
+
+
+def service_pod(name, app, node_name, containers, sidecars=()):
+    """containers, sidecars: resources {"requests": {...}, "limits": {...}} per container, None: not set"""
+    return ns(metadata=ns(name=name, labels={"app": app}),
+              spec=ns(node_name=node_name, containers=[ns(resources=resources(r)) for r in containers],
+                      init_containers=[ns(resources=resources(r), restart_policy="Always") for r in sidecars] +
+                      [ns(resources=resources({"limits": {"cpu": "8"}}), restart_policy=None)]),  # init: not counted
+              status=ns(phase="Running", start_time=None))
+
+
+def pods_by_selector(services, builds):
+    def list_namespaced_pod(namespace, label_selector, **kwargs):
+        return ns(items=services if label_selector.startswith("app") else builds)
+    return list_namespaced_pod
 
 
 def test_nodes_page(backend):
@@ -521,38 +541,49 @@ def test_nodes_page(backend):
         cluster_node("master", {"kubernetes.io/arch": "amd64", "node-role.kubernetes.io/control-plane": ""}),
         cluster_node("arm", {"kubernetes.io/arch": "arm64", "molior/builder": "arm64"}, ready=False),
         cluster_node("other", {"kubernetes.io/arch": "arm64"}),
+        cluster_node("services", {"kubernetes.io/arch": "arm64"}),
     ])
-    client.CoreV1Api().list_namespaced_pod.return_value = ns(items=[
-        build_pod("build-101-pkg-1-0-trixie-13-amd64-abcde", "worker"),
-        build_pod("build-100-pkg-1-0-trixie-13-amd64-fghij", "worker", phase="Pending"),
-        build_pod("build-99-pkg-1-0-trixie-13-amd64-klmno", "worker", phase="Succeeded"),
-    ])
+    client.CoreV1Api().list_namespaced_pod.side_effect = pods_by_selector(
+        [service_pod("molior-abc", "molior", "services", [{"requests": {"memory": "1Gi"}, "limits": {"memory": "2Gi"}},
+                                                          None], sidecars=[{"limits": {"memory": "128Mi"}}]),
+         service_pod("aptly-def", "aptly", "services", [{"requests": {"cpu": "500m"}, "limits": {"cpu": "2"}}])],
+        [build_pod("build-101-pkg-1-0-trixie-13-amd64-abcde", "worker"),
+         build_pod("build-100-pkg-1-0-trixie-13-amd64-fghij", "worker", phase="Pending"),
+         build_pod("build-99-pkg-1-0-trixie-13-amd64-klmno", "worker", phase="Succeeded")])
     client.CustomObjectsApi().list_cluster_custom_object.return_value = {"items": [
         {"metadata": {"name": "worker"}, "usage": {"cpu": "1500m", "memory": "2Gi"}}]}
     client.CustomObjectsApi().list_namespaced_custom_object.return_value = {"items": [
         {"metadata": {"name": "build-101-pkg-1-0-trixie-13-amd64-abcde"},
-         "containers": [{"usage": {"cpu": "250000000n", "memory": "512Mi"}}, {"usage": {"cpu": "1", "memory": "0"}}]}]}
+         "containers": [{"usage": {"cpu": "250000000n", "memory": "512Mi"}}, {"usage": {"cpu": "1", "memory": "0"}}]},
+        {"metadata": {"name": "aptly-def"}, "containers": [{"usage": {"cpu": "100m", "memory": "300Mi"}}]}]}
 
     nodes = kube.get_nodes_info()
 
-    # control-plane first, then by name; "other" has no builder label (arm64 uses molior/builder=arm64)
+    # control-plane first, then by name; "other" has no builder label (arm64 uses molior/builder=arm64) and no
+    # molior or aptly pod
     assert [(n["name"], n["control_plane"], n["queues"], n["state"]) for n in nodes] == [
-        ("master", True, ["amd64"], "ready"), ("arm", False, ["arm64"], "not ready"), ("worker", False, ["amd64"], "ready")]
-    worker = nodes[2]
+        ("master", True, ["amd64"], "ready"), ("arm", False, ["arm64"], "not ready"),
+        ("services", False, [], "ready"), ("worker", False, ["amd64"], "ready")]
+    # molior and aptly pods: requests and limits of the containers and sidecars, no limit if a container has none
+    assert [(p["app"], p["cpu_request"], p["cpu_limit"], p["ram_request"], p["ram_limit"], p["cpu_used"])
+            for p in nodes[2]["services"]] == [("aptly", 0.5, 2, None, None, 0.1),
+                                               ("molior", None, None, 2 ** 30, None, None)]
+    worker = nodes[3]
     assert (worker["cpu_cores"], worker["ram_total"], worker["cpu_used"], worker["ram_used"]) == (8, 24 * 2 ** 30, 1.5, 2 ** 31)
     assert (worker["kubelet_version"], worker["ip"]) == ("v1.35.7", "192.0.2.1")
     assert nodes[0]["cpu_used"] is None
     # pending and running build pods, by build id, usage of all containers
-    assert [(p["build_id"], p["phase"], p["cpu_used"], p["ram_used"]) for p in worker["pods"]] == [
-        (100, "Pending", None, None), (101, "Running", 1.25, 512 * 2 ** 20)]
+    assert [(p["build_id"], p["phase"], p["cpu_used"], p["ram_used"], p["ram_limit"]) for p in worker["pods"]] == [
+        (100, "Pending", None, None, None), (101, "Running", 1.25, 512 * 2 ** 20, None)]
+    assert worker["services"] == []
 
 
 def test_nodes_page_without_metrics_server(backend):
     kube, client = backend
     kube.module.Configuration = MagicMock(return_value=MagicMock(builder={}))
     client.CoreV1Api().list_node.return_value = ns(items=[cluster_node("worker", {"kubernetes.io/arch": "amd64"})])
-    client.CoreV1Api().list_namespaced_pod.return_value = ns(items=[
-        build_pod("build-101-pkg-1-0-trixie-13-amd64-abcde", "worker")])
+    client.CoreV1Api().list_namespaced_pod.side_effect = pods_by_selector(
+        [service_pod("molior-abc", "molior", "worker", [None])], [build_pod("build-101-pkg-1-0-trixie-13-amd64-abcde", "worker")])
     client.CustomObjectsApi().list_cluster_custom_object.side_effect = FakeApiException(404)
     client.CustomObjectsApi().list_namespaced_custom_object.side_effect = FakeApiException(403)
 
@@ -560,3 +591,4 @@ def test_nodes_page_without_metrics_server(backend):
 
     assert [(n["name"], n["cpu_cores"], n["cpu_used"]) for n in nodes] == [("worker", 8, None)]
     assert [(p["build_id"], p["cpu_used"]) for p in nodes[0]["pods"]] == [(101, None)]
+    assert [(p["app"], p["cpu_used"]) for p in nodes[0]["services"]] == [("molior", None)]

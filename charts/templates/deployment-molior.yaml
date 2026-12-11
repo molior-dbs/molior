@@ -15,8 +15,10 @@ spec:
     metadata:
       labels:
         app: molior
-{{- if .Values.molior.authProxy.sidecar.image }}
       annotations:
+        # a new configuration restarts the pod on helm upgrade (molior reads molior-cm3 only at the start)
+        checksum/molior-config: {{ include (print $.Template.BasePath "/configmap-molior.yaml") . | sha256sum }}
+{{- if .Values.molior.authProxy.sidecar.image }}
         # a new auth proxy configuration restarts the pod (the sidecar reads it at the start)
         checksum/molior-auth-config: {{ toYaml .Values.molior.authProxy.sidecar.config | sha256sum }}
 {{- end }}
