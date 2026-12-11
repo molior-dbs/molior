@@ -827,20 +827,9 @@ async def create_chroots(mirror, build, mirror_project, mirror_version, session)
         if len(chroots) > 1:
             await build.log(f"W: {arch_name}: {len(chroots) - 1} more build environment entries removed\n")
 
-        # create chroot build envs
-        await scheduler.buildenv(
-                chroot.id,
-                chroot_build.id,
-                mirror.mirror_distribution,
-                mirror.project.name,
-                mirror.name,
-                arch_name,
-                mirror.mirror_components,
-                chroot.get_mirror_url(),
-                chroot.get_mirror_keys())
-
     await build.log(f"I: {len(archs)} build environments scheduled, the builds of {mirror_project}/{mirror_version} "
                     "wait until they are built\n")
+    await scheduler.pickup()  # starts them while fewer than max_parallel_chroots are building
 
 
 @dataclass

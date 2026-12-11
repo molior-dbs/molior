@@ -14,21 +14,30 @@ class MoliorScheduler:
 
     # task worker
 
+    def __init__(self):
+        self.pickup_queued = False  # a PickupTask is in the task queue (and has not started yet)
+        # top builds whose preparation found a running build of the same version (RETRY): the pickup skips them until
+        # it is queued by something else (a build ended or was created), else they would be prepared again at once
+        self.retry_wait = set()
+
     async def clone(self, build_id, repo_id):
         from .worker import CloneTask
         await enqueue_task(CloneTask(build_id, repo_id))
 
-    async def build(self, build_id, repo_id, git_ref, ci_branch, targets, force_ci):
-        from .worker import BuildRefTask
-        await enqueue_task(BuildRefTask(build_id, repo_id, git_ref, ci_branch, targets, force_ci))
-
-    async def build_latest(self, repo_id, build_id):
-        from .worker import BuildLatestTask
-        await enqueue_task(BuildLatestTask(repo_id, build_id))
-
-    async def source_build(self, build_id):
-        from .worker import SourceBuildTask
-        await enqueue_task(SourceBuildTask(build_id))
+    async def pickup(self, clear_retry=True):
+        """
+        Starts the work waiting in the database (source builds, top builds, build environments, see pickup.py).
+        One PickupTask is queued at most: it reads the database when it runs.
+        clear_retry: False after a preparation that has to wait for a running build of the same version (RETRY),
+        it is not prepared again before something else happened.
+        """
+        from .worker import PickupTask
+        if clear_retry:
+            self.retry_wait.clear()
+        if self.pickup_queued:
+            return
+        self.pickup_queued = True
+        await enqueue_task(PickupTask())
 
     async def rebuild(self, build_id, oldstate, schedule=True):
         """schedule: False if the caller runs the scheduler itself once at the end (bulk retries)."""
@@ -38,11 +47,6 @@ class MoliorScheduler:
     async def schedule(self):
         from .worker import ScheduleTask
         await enqueue_task(ScheduleTask())
-
-    async def buildenv(self, chroot_id, build_id, dist, name, version, arch, components, repo_url, mirror_keys):
-        from .worker import BuildEnvTask
-        await enqueue_task(BuildEnvTask(chroot_id, build_id, dist, name, version, arch, components, repo_url,
-                                        mirror_keys))
 
     async def merge_duplicate_repo(self, repository_id, duplicate_id):
         from .worker import MergeDuplicateRepoTask

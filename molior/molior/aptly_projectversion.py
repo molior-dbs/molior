@@ -62,22 +62,31 @@ class InitRepositoryTask(AptlyTask):
         if self.build_id and error:
             logger.error("init repository %s/%s: %s", self.project_name, self.project_version, error)
             await buildlog(self.build_id, f"E: {error}\n")
+            await self.fail_trigger_builds()
             await finish_build(self.build_id, False)
             return
 
         if len(self.trigger_builds) > 0:
-            targets = [f"{self.project_name}/{self.project_version}"]
-            with Session() as session:
-                builds = session.query(Build).filter(Build.id.in_(self.trigger_builds)).all()
-                for build in builds:
-                    await scheduler.build(build.id, build.sourcerepository_id, f"v{build.version}", "", targets, False)
+            # the builds are new with their targets (the copy), the pickup starts them; this task runs before their
+            # publish (the aptly queue keeps the order per projectversion)
+            await scheduler.pickup()
             if self.build_id:
                 await buildlog(self.build_id, "I: started %d rebuilds, they are built and published as separate builds\n"
-                               % len(builds))
+                               % len(self.trigger_builds))
 
         if self.build_id:
             await buildlog(self.build_id, "I: projectversion %s/%s created\n" % (self.project_name, self.project_version))
             await finish_build(self.build_id, True)
+
+    async def fail_trigger_builds(self):
+        """The repository is not there: the trigger builds which have not started yet are failed."""
+        with Session() as session:
+            builds = session.query(Build).filter(Build.id.in_(self.trigger_builds), Build.buildstate == "new").all()
+            for build in builds:
+                await build.log("E: the repositories of the projectversion were not created\n")
+                await build.set_failed()
+                await build.logdone()
+            session.commit()
 
 
 @dataclass

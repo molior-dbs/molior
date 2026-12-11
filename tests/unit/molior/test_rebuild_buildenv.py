@@ -79,6 +79,7 @@ def basemirror(db, state="ready", is_locked=False, chroots=(("amd64", 1), ("arm6
 
 def rebuild(db, user=ADMIN):
     enqueue_task = AsyncMock()
+    scheduler_module.scheduler.pickup_queued = False
     with patch.object(scheduler_module, "enqueue_task", enqueue_task), \
          patch.object(Chroot, "get_mirror_url", lambda self: "http://aptly/trixie/13"), \
          patch.object(Chroot, "get_mirror_keys", lambda self: "http://aptly/molior.asc"), \
@@ -111,7 +112,9 @@ def test_rebuild_creates_a_new_mirror_build_with_new_chroot_builds(db, is_locked
     assert sorted((c.architecture, c.build_id) for c in chroots) == sorted((b.architecture, b.id) for b in chroot_builds)
     assert not any(c.ready for c in chroots)
     assert mirror.mirror_state == "updating"
-    assert sorted(c.args[0].build_id for c in enqueue_task.call_args_list) == sorted(b.id for b in chroot_builds)
+    # the pickup starts the scheduled chroot builds (max_parallel_chroots)
+    assert all(b.buildstate == "scheduled" for b in chroot_builds)
+    assert [repr(c.args[0]) for c in enqueue_task.call_args_list] == ["PickupTask()"]
 
 
 def test_rebuild_removes_duplicate_chroot_entries(db):

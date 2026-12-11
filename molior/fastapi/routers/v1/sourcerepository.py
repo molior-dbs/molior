@@ -123,11 +123,11 @@ async def trigger_clone(
         sourcerepository=repo, maintainer=None,
     )
     db.add(build)
-    await build.build_added()
-
     token = uuid.uuid4()
     db.add(BuildTask(build=build, task_id=str(token)))
+    repo.set_cloning()  # with the top build: the pickup does not fail it (repo in error) before the clone
     db.commit()
+    await build.build_added()
 
     await scheduler.clone(build.id, repo.id)
     return "Clone job started"
@@ -156,5 +156,5 @@ async def trigger_build(
     db.add(BuildTask(build=build, task_id=str(token)))
     db.commit()
 
-    await scheduler.build_latest(repository_id, build.id)
+    await scheduler.pickup()  # builds the latest tag when the repository is ready
     return {"build_token": str(token)}

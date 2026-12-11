@@ -114,6 +114,8 @@ def array2db(array):
 def db2array(val):
     if not val:
         return []
+    if isinstance(val, list):  # psycopg2 returns character varying[] as a list (enum arrays as a string)
+        return val
     return val[1:-1].split(",")
 
 
