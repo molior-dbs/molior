@@ -1,5 +1,6 @@
-"""Web UI: the Trigger build dialog. Every place that offers "Trigger build" opens the same dialog as molior 1.4:
-git ref (required), the unlocked dependent project versions as targets, and Force CI. Ok sends POST /api/build.
+"""Web UI: the Trigger build dialog. Every place that offers "Trigger build" opens the same dialog: the build type
+(latest tag, release, CI), the git ref (release and CI, required), the unlocked dependent project versions as targets
+(release and CI) and an optional version. Ok sends POST /api/build.
 
 The project version is on a ready base mirror of the valid-1.4 suite (a project version needs a ready base mirror).
 The repository does not exist (host in .invalid): the clone fails at once and no real build runs, but the objects
@@ -12,7 +13,7 @@ from selenium.webdriver import ActionChains
 from selenium.common.exceptions import StaleElementReferenceException
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support import expected_conditions as EC
-from selenium.webdriver.support.ui import WebDriverWait
+from selenium.webdriver.support.ui import Select, WebDriverWait
 
 from moliortest import Api, MOLIOR_URL, ADMIN_PASSWORD, ready_basemirror
 from webtest import start_browser, stop_browser, wait, login
@@ -107,14 +108,15 @@ def test_trigger_build_dialog(browser, setup, open_dialog):
     dialog = wait(browser, EC.visibility_of_element_located((By.ID, "trigger-build-modal")))
     assert setup["url"] in dialog.text
     ok = dialog.find_element(By.ID, "trigger-build-ok")
+    assert ok.is_enabled(), "latest tag needs no git ref"
+    Select(dialog.find_element(By.ID, "trigger-build-type")).select_by_value("ci")
+    assert "+git" in dialog.find_element(By.ID, "trigger-build-type-help").text
     assert not ok.is_enabled(), "the git ref is required"
     dialog.find_element(By.ID, "trigger-build-gitref").send_keys("v1.0.0")
     target = f"{setup['project']}/{setup['version']}"
     label = f"//*[@id='trigger-build-modal']//label[normalize-space()='{target}']"
     wait(browser, EC.element_to_be_clickable((By.XPATH, label))).click()
-    force_ci = dialog.find_element(By.ID, "trigger-build-force-ci")
-    assert not force_ci.is_selected()
-    force_ci.click()
+    dialog.find_element(By.ID, "trigger-build-version").send_keys("1.0.0-1")
     ok.click()
     wait(browser, EC.invisibility_of_element_located((By.ID, "trigger-build-modal")))
 
@@ -122,8 +124,8 @@ def test_trigger_build_dialog(browser, setup, open_dialog):
     assert len(posts) == 1, posts
     assert posts[0]["url"].endswith("/api/build"), posts
     assert posts[0]["status"] == 200, posts
-    assert json.loads(posts[0]["body"]) == {"repository": setup["url"], "git_ref": "v1.0.0", "targets": [target],
-                                            "force_ci": True}
+    assert json.loads(posts[0]["body"]) == {"repository": setup["url"], "type": "ci", "git_ref": "v1.0.0",
+                                            "targets": [target], "version": "1.0.0-1"}
     build = setup["api"].get(f"/api2/build/{json.loads(posts[0]['response'])['build_id']}").json()
     assert build["git_ref"] == "v1.0.0"
     assert build["sourcename"] == setup["repo"]
