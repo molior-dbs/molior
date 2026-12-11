@@ -15,7 +15,7 @@ KEEP=1 tests/system/system-tests.sh     # keep the cluster for debugging, remove
 
 Needs docker, k3d, helm, kubectl, python3 and the image `molior-base:dev` (`make system-tests` builds it when it is
 missing, or `make docker-images`).
-Results (junit xml, screenshots of failed UI tests, server logs, server coverage) go to `RESULTS_DIR`
+Results (junit xml, screenshots of failed UI tests, server logs (`<container>-previous.log`: the log before a container restart), server coverage) go to `RESULTS_DIR`
 (default `./system-test-results`).
 
 | File | What |
