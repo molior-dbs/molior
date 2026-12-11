@@ -412,14 +412,17 @@ async def update_mirror(build_id, base_mirror, base_mirror_version, mirror, vers
         ).first()
         if pv and pv.mirror_url:
             release_date = await fetch_mirror_release_date(pv.mirror_url, pv.mirror_distribution)
+            mv = get_mirrorversion(session, pv)
+            build = session.query(Build).filter(Build.id == build_id).first()
+            await build.log("I: last update: {}, mirror date (Release file): {}\n".format(
+                mv.last_update.isoformat() if mv.last_update else "never",
+                release_date.isoformat() if release_date else "not found"))
             if release_date:
-                mv = get_mirrorversion(session, pv)
-                build = session.query(Build).filter(Build.id == build_id).first()
                 if (mv.last_update and mv.last_update == release_date
                         and pv.mirror_state == "ready"):
                     logger.info("mirror %s/%s already up to date (last_update=%s), skipping update",
                                 mirror, version, release_date)
-                    await build.log("I: already up to date ({}), skipping update\n".format(release_date.isoformat()))
+                    await build.log("I: already up to date, skipping update\n")
                     logger.info("update_mirror early return: setting build successful + mirror ready")
                     await build.set_successful()
                     logger.info("update_mirror: build.set_successful() done")
@@ -430,7 +433,6 @@ async def update_mirror(build_id, base_mirror, base_mirror_version, mirror, vers
                     return None
                 mv.last_update = release_date
                 session.commit()
-                await build.log("I: mirror date from Release file: {}\n".format(release_date.isoformat()))
 
     # FIXME: do not allow db cleanup while mirroring
     task_ids = await aptly.mirror_update(base_mirror, base_mirror_version, mirror, version, components)
@@ -542,6 +544,10 @@ async def finalize_mirror(build_id, base_mirror, base_mirror_version,
                                 if field in progress[task_id]:
                                     total_progress[field] += progress[task_id][field]
 
+                    # aptly has no totals while it downloads the package indexes (the detail is empty): not 100 %
+                    if running and not totals_logged:
+                        logger.info("mirror %s: waiting for the download totals of aptly", mirrorname)
+                    elif running:
                         if total_progress["TotalNumberOfPackages"] > 0:
                             total_progress["PercentPackages"] = (
                                 (total_progress["TotalNumberOfPackages"] - total_progress["RemainingNumberOfPackages"])
@@ -736,11 +742,12 @@ async def finalize_mirror(build_id, base_mirror, base_mirror_version,
                         upd_progress["PercentSize"] = 0.0
 
                     pct = upd_progress["PercentPackages"]
-                    logger.info("published %d/%d packages (%.02f%%)", total_pkgs - remaining_pkgs, total_pkgs, pct)
-                    await notify(Subject.build.value, Event.changed.value,
-                                 {"id": build_id, "progress": pct})
-                    await notify(Subject.mirror.value, Event.changed.value,
-                                 {"id": mirror_id, "progress": pct})
+                    if total_pkgs > 0:  # no totals yet: not 100 %
+                        logger.info("published %d/%d packages (%.02f%%)", total_pkgs - remaining_pkgs, total_pkgs, pct)
+                        await notify(Subject.build.value, Event.changed.value,
+                                     {"id": build_id, "progress": pct})
+                        await notify(Subject.mirror.value, Event.changed.value,
+                                     {"id": mirror_id, "progress": pct})
                     await asyncio.sleep(5)
 
             # after a switch: the old snapshots are free now, the new ones get the mirror names
