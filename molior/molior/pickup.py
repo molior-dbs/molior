@@ -2,7 +2,8 @@
 The pickup of the task worker: starts the work that waits in the database, nothing waits in memory.
 
 - source builds in needs_build (their top build is building): when a source build slot is free and the repository
-  is ready; the projectversions take turns, within one the builds with the most builds waiting for them first
+  is ready; the projectversions take turns, within one the builds with the most builds waiting for them (directly
+  or through other builds) first
 - top builds in new (not prepared yet): when their repository is ready
 - build environments (chroot builds in scheduled): when a build environment slot is free
 
@@ -17,7 +18,7 @@ from itertools import count
 
 from ..logger import logger
 from ..tools import db2array
-from ..ops import get_latest_tag, find_buildorder_repo, pending_waiters
+from ..ops import get_latest_tag, find_buildorder_repo, pending_waiters, count_waiters
 from ..ops import PrepareBuilds, BuildPreparationState, CreateBuilds, BuildSourcePackage, CreateBuildEnv
 from .configuration import Configuration
 from .scheduler import scheduler
@@ -54,8 +55,8 @@ def source_projectversion(build):
 
 
 def source_priorities(session, builds):
-    """The number of deb builds waiting directly for the repository of each source build (in its projectversion or
-    one depending on it): {build id: count}."""
+    """The number of deb builds waiting for the repository of each source build (in its projectversion or one
+    depending on it), directly or through other waiting builds (count_waiters): {build id: count}."""
     cache = {}
 
     def buildorder_repo(builddep, projectversion_ids):
@@ -65,14 +66,18 @@ def source_priorities(session, builds):
         return cache[key]
 
     waiters = pending_waiters(session, buildorder_repo)
-    return {build.id: len(waiters.get((build.sourcerepository_id, source_projectversion(build)), ())) for build in builds}
+    all_archs = {}
+    return {build.id: count_waiters(waiters.get((build.sourcerepository_id, source_projectversion(build)), ()),
+                                    waiters, session, all_archs)
+            for build in builds}
 
 
 async def pickup_source_builds(session):
     """
     Starts the source builds in needs_build of running top builds. The projectversions take turns (the one whose
     last source build started longest ago first), within a projectversion the source build with the most deb builds
-    waiting for it first, then by id (the copy creates its top builds by priority).
+    waiting for it (directly or through other builds) first, then by id (the copy creates its top builds by
+    priority).
     """
     max_parallel = limit(Configuration().max_parallel_source_builds)
     running = session.query(Build).filter(Build.buildtype == "source", Build.buildstate == "building").count()

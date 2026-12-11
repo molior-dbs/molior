@@ -53,8 +53,9 @@ router = APIRouter(prefix="/api2", tags=["projectversions"])
 
 def _copy_dependants(db, pv, topbuilds):
     """
-    The number of copied repositories waiting directly for each copied repository (build_after of their latest source
-    build, resolved as the scheduler does in the projectversion and its dependencies). Returns {repository id: count}.
+    The number of copied repositories waiting for each copied repository, directly (build_after of their latest source
+    build, resolved as the scheduler does in the projectversion and its dependencies) or through other copied
+    repositories (transitive, each counted once). Returns {repository id: count}.
     topbuilds: (top build, source build) of the latest builds.
     """
     projectversion_ids = [pv.id]
@@ -69,7 +70,19 @@ def _copy_dependants(db, pv, topbuilds):
             repo = resolved[builddep]
             if repo and repo.id in copied and repo.id != topbuild.sourcerepository_id:
                 waiting.setdefault(repo.id, set()).add(topbuild.sourcerepository_id)
-    return {repo_id: len(waiters) for repo_id, waiters in waiting.items()}
+
+    def dependants(repo_id):
+        seen = set()
+        todo = list(waiting.get(repo_id, ()))
+        while todo:
+            waiter = todo.pop()
+            if waiter in seen or waiter == repo_id:
+                continue
+            seen.add(waiter)
+            todo.extend(waiting.get(waiter, ()))
+        return len(seen)
+
+    return {repo_id: dependants(repo_id) for repo_id in waiting}
 
 
 def _latest_project_builds(db, projectversion_id):
