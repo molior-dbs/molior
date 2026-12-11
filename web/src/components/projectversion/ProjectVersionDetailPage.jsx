@@ -15,18 +15,13 @@ import ContextMenu from '../common/ContextMenu';
 import Pagination from '../common/Pagination';
 import useDebounce from '../../lib/useDebounce';
 import useSerialLoad from '../../lib/useSerialLoad';
-import ProjectVersionForm from '../project/ProjectVersionForm';
-import CopyProjectVersionForm from '../project/CopyProjectVersionForm';
+import { ProjectVersionMenuItems, ProjectVersionModals, exportProjectVersionFile } from './ProjectVersionActions';
 import { rules, fieldClass, fieldError } from '../../lib/validate';
 import { apiUrl } from '../../lib/base';
 import { subscribe } from '../../lib/websocket';
 import { buildIcon } from '../../lib/buildUtils';
 import {
   fetchProjectVersion,
-  deleteProjectVersion,
-  abortProjectVersionBuilds,
-  retryProjectVersionBuilds,
-  lockProjectVersion,
   fetchDependencies,
   fetchDependencyCandidates,
   addDependency,
@@ -39,123 +34,11 @@ import {
   buildRepository,
   recloneRepository,
   fetchAptSources,
-  uploadExternalBuild,
-  publishS3,
 } from '../../api/projectversions';
 
 const PRIMARY  = '#571845';
 const TH       = { backgroundColor: PRIMARY, color: 'white' };
 const PAGE_SIZE = 20;
-
-// ─── Build Upload modal ──────────────────────────────────────────────────────
-function BuildUploadModal({ name, version, onClose }) {
-  const [files,  setFiles]  = useState(null);
-  const [busy,   setBusy]   = useState(false);
-  const [error,  setError]  = useState('');
-
-  async function handleSave() {
-    if (!files || files.length === 0) { setError('Please select files to upload.'); return; }
-    setBusy(true); setError('');
-    try {
-      await uploadExternalBuild(name, version, files);
-      onClose(true);
-    } catch (e) { setError(e.message); setBusy(false); }
-  }
-
-  return (
-    <div className="modal fade show d-block" tabIndex="-1"
-         style={{ backgroundColor: 'rgba(0,0,0,.4)' }}>
-      <div className="modal-dialog modal-dialog-centered">
-        <div className="modal-content">
-          <div className="modal-header">
-            <h5 className="modal-title"><i className="bi bi-upload me-2" />Upload external build</h5>
-            <button className="btn-close" onClick={() => onClose(false)} disabled={busy} />
-          </div>
-          <div className="modal-body">
-            {error && <div className="alert alert-danger py-2">{error}</div>}
-            <p className="mb-2">Select all files produced by the <strong>debuild</strong> command:</p>
-            <ul className="mb-3" style={{ fontSize: 13 }}>
-              <li><strong>Mandatory:</strong> *.changes, *.buildinfo, *.deb</li>
-              <li><strong>Optional:</strong> *.dsc, *.tar.xz, *.tar.gz (source package)</li>
-            </ul>
-            <input
-              className="form-control" type="file" multiple
-              accept=".changes,.buildinfo,.deb,.dsc,.tar.xz,.tar.gz"
-              onChange={e => setFiles(e.target.files)}
-            />
-          </div>
-          <div className="modal-footer">
-            <button className="btn btn-secondary" onClick={() => onClose(false)} disabled={busy}>Cancel</button>
-            <button className="btn btn-primary" onClick={handleSave}
-                    disabled={busy || !files || files.length === 0}>
-              {busy && <span className="spinner-border spinner-border-sm me-2" />}Upload
-            </button>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-// ─── S3 Publish modal ─────────────────────────────────────────────────────────
-function S3Modal({ pv, name, version, onClose }) {
-  const [publishS3Enabled, setPublishS3Enabled] = useState(pv.publish_s3 ?? false);
-  const [s3Endpoint,       setS3Endpoint]       = useState(pv.s3_endpoint ?? '');
-  const [s3Path,           setS3Path]           = useState(pv.s3_path ?? '');
-  const [busy,             setBusy]             = useState(false);
-  const [error,            setError]            = useState('');
-
-  async function handleSave() {
-    setBusy(true); setError('');
-    try {
-      await publishS3(name, version, { publish_s3: publishS3Enabled, s3_endpoint: s3Endpoint, s3_path: s3Path });
-      onClose(true);
-    } catch (e) { setError(e.message); setBusy(false); }
-  }
-
-  return (
-    <div className="modal fade show d-block" tabIndex="-1"
-         style={{ backgroundColor: 'rgba(0,0,0,.4)' }}>
-      <div className="modal-dialog modal-dialog-centered">
-        <div className="modal-content">
-          <div className="modal-header">
-            <h5 className="modal-title"><i className="bi bi-cloud-upload me-2" />Publish to S3</h5>
-            <button className="btn-close" onClick={() => onClose(false)} disabled={busy} />
-          </div>
-          <div className="modal-body">
-            {error && <div className="alert alert-danger py-2">{error}</div>}
-            <div className="form-check mb-3">
-              <input className="form-check-input" type="checkbox" id="publish-s3"
-                     checked={publishS3Enabled}
-                     onChange={e => setPublishS3Enabled(e.target.checked)} />
-              <label className="form-check-label fw-semibold" htmlFor="publish-s3">Publish to S3</label>
-            </div>
-            <div className="mb-3">
-              <label className="form-label fw-semibold">S3 Endpoint</label>
-              <input className="form-control" value={s3Endpoint}
-                     disabled={!publishS3Enabled}
-                     placeholder="e.g. https://s3.example.com"
-                     onChange={e => setS3Endpoint(e.target.value)} />
-            </div>
-            <div className="mb-1">
-              <label className="form-label fw-semibold">Publish Path</label>
-              <input className="form-control" value={s3Path}
-                     disabled={!publishS3Enabled}
-                     placeholder="e.g. my-bucket/packages"
-                     onChange={e => setS3Path(e.target.value)} />
-            </div>
-          </div>
-          <div className="modal-footer">
-            <button className="btn btn-secondary" onClick={() => onClose(false)} disabled={busy}>Cancel</button>
-            <button className="btn btn-primary" onClick={handleSave} disabled={busy}>
-              {busy && <span className="spinner-border spinner-border-sm me-2" />}Save
-            </button>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
 
 // ─── Shared: project version info card + tab bar ──────────────────────────────
 function PVHeader({ pv, name, version, onAction }) {
@@ -199,72 +82,7 @@ function PVHeader({ pv, name, version, onAction }) {
             <i className="bi bi-three-dots-vertical" />
           </button>
           <ul className="dropdown-menu dropdown-menu-end">
-            {!pv.is_locked && (
-              <li>
-                <button className="dropdown-item" onClick={() => onAction('edit')}>
-                  <i className="bi bi-pencil me-2" />Edit
-                </button>
-              </li>
-            )}
-            <li>
-              <button className="dropdown-item" onClick={() => onAction('copy')}>
-                <i className="bi bi-copy me-2" />Copy
-              </button>
-            </li>
-            <li>
-              <button className="dropdown-item" onClick={() => onAction('overlay')}>
-                <i className="bi bi-layers me-2" />Create Overlay
-              </button>
-            </li>
-            <li>
-              <button className="dropdown-item" onClick={() => onAction('snapshot')}>
-                <i className="bi bi-camera me-2" />Create Release Snapshot
-              </button>
-            </li>
-            {!pv.is_locked && (
-              <li>
-                <button className="dropdown-item" onClick={() => onAction('lock')}>
-                  <i className="bi bi-lock me-2" />Lock
-                </button>
-              </li>
-            )}
-            {isAdmin && (
-              <li>
-                <button className="dropdown-item" onClick={() => onAction('abortall')}>
-                  <i className="bi bi-x-octagon me-2" />Abort All Builds
-                </button>
-              </li>
-            )}
-            {isAdmin && !pv.is_locked && (
-              <li>
-                <button className="dropdown-item" onClick={() => onAction('retryall')}>
-                  <i className="bi bi-arrow-repeat me-2" />Retry Failed Builds
-                </button>
-              </li>
-            )}
-            {!pv.is_locked && (
-              <li>
-                <button className="dropdown-item" onClick={() => onAction('delete')}>
-                  <i className="bi bi-trash me-2 text-danger" />
-                  <span className="text-danger">Delete</span>
-                </button>
-              </li>
-            )}
-            {!pv.is_locked && <li><hr className="dropdown-divider" /></li>}
-            {!pv.is_locked && (
-              <li>
-                <button className="dropdown-item" onClick={() => onAction('upload')}>
-                  <i className="bi bi-upload me-2" />Upload external build
-                </button>
-              </li>
-            )}
-            {!pv.is_locked && (
-              <li>
-                <button className="dropdown-item" onClick={() => onAction('s3')}>
-                  <i className="bi bi-cloud-upload me-2" />Publish to S3
-                </button>
-              </li>
-            )}
+            <ProjectVersionMenuItems pv={pv} isAdmin={isAdmin} onAction={onAction} />
           </ul>
         </div>
       </div>
@@ -329,53 +147,6 @@ function PVHeader({ pv, name, version, onAction }) {
 }
 
 // ─── simple one-field text input modal ──────────────────────────────────────
-function TextInputModal({ title, label, placeholder, initialValue = '', validate, onConfirm, onClose }) {
-  const [value,   setValue]   = useState(initialValue);
-  const [touched, setTouched] = useState(false);
-  const [busy,    setBusy]    = useState(false);
-  const [error,   setError]   = useState('');
-
-  const validationError = validate ? validate(value) : '';
-  const canSubmit = !validationError;
-
-  async function handleOk() {
-    if (!canSubmit) { setTouched(true); return; }
-    setBusy(true); setError('');
-    try { await onConfirm(value.trim()); onClose(true); }
-    catch (e) { setError(e.message); setBusy(false); }
-  }
-
-  return (
-    <div className="modal fade show d-block" tabIndex="-1"
-         style={{ backgroundColor: 'rgba(0,0,0,.4)' }}>
-      <div className="modal-dialog modal-dialog-centered">
-        <div className="modal-content">
-          <div className="modal-header">
-            <h5 className="modal-title">{title}</h5>
-            <button className="btn-close" onClick={() => onClose(false)} disabled={busy} />
-          </div>
-          <div className="modal-body">
-            {error && <div className="alert alert-danger py-2">{error}</div>}
-            <label className="form-label fw-semibold">{label}</label>
-            <input className={fieldClass(touched && validationError)}
-                   value={value} autoFocus placeholder={placeholder}
-                   onChange={e => setValue(e.target.value)}
-                   onBlur={() => setTouched(true)}
-                   onKeyDown={e => e.key === 'Enter' && handleOk()} />
-            {touched && validationError && <div className="invalid-feedback">{validationError}</div>}
-          </div>
-          <div className="modal-footer">
-            <button className="btn btn-secondary" onClick={() => onClose(false)} disabled={busy}>Cancel</button>
-            <button className="btn btn-primary" onClick={handleOk} disabled={busy || !canSubmit}>
-              {busy && <span className="spinner-border spinner-border-sm me-2" />}Ok
-            </button>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 // ─── Add Dependency modal ─────────────────────────────────────────────────────
 function AddDependencyModal({ pv, onClose }) {
   const [query, setQuery]       = useState('');
@@ -1127,7 +898,6 @@ export default function ProjectVersionDetailPage() {
   const [pv, setPv]       = useState(null);
   const [pvError, setPvError] = useState('');
   const [modal, setModal] = useState(null);
-  const [forceDelete, setForceDelete] = useState(false);
 
   const base = `/project/${name}/${version}`;
 
@@ -1145,118 +915,23 @@ export default function ProjectVersionDetailPage() {
     }
   }
 
-  // ── Action handlers ────────────────────────────────────────────────────────
-  async function handleOverlay(overlayName) {
-    const res = await fetch(apiUrl(`/api2/project/${name}/${version}/overlay`), {
-      method: 'POST', credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: overlayName }),
-    });
-    if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.detail || res.status); }
-    const data = await res.json();
-    navigate(`/project/${name}/${data.name}/info`);
+  function onAction(type) {
+    if (type === 'export') exportProjectVersionFile(pv);
+    else setModal({ type, pv });
   }
-
-  async function handleSnapshot(snapName) {
-    const res = await fetch(apiUrl(`/api2/project/${name}/${version}/snapshot`), {
-      method: 'POST', credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: snapName }),
-    });
-    if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.detail || res.status); }
-    const data = await res.json();
-    navigate(`/project/${name}/${data.name}/info`);
-  }
-
-  function onAction(type) { setModal({ type }); }
 
   return (
     <div className="p-3">
 
       {/* ── Modals ── */}
-      {modal?.type === 'edit' && pv && (
-        <ProjectVersionForm projectName={name} projectVersion={pv} onClose={closeModal} />
-      )}
-      {modal?.type === 'copy' && pv && (
-        <CopyProjectVersionForm
-          projectName={name}
-          projectVersion={pv}
-          onClose={(reload) => { closeModal(); if (reload) navigate(`/project/${name}`); }}
-        />
-      )}
-      {modal?.type === 'overlay' && (
-        <TextInputModal
-          title="Create Overlay"
-          label="Overlay name"
-          placeholder="overlay-name"
-          validate={rules.version}
-          onConfirm={handleOverlay}
-          onClose={closeModal}
-        />
-      )}
-      {modal?.type === 'snapshot' && (
-        <TextInputModal
-          title="Create Release Snapshot"
-          label="Snapshot name"
-          placeholder="snapshot-name"
-          validate={rules.version}
-          onConfirm={handleSnapshot}
-          onClose={closeModal}
-        />
-      )}
-      {modal?.type === 'lock' && pv && (
-        <ConfirmModal
-          title="Lock Project Version"
-          body={<>Lock project version <strong>{pv.name}</strong>? This cannot be undone.</>}
-          onConfirm={() => lockProjectVersion(name, version)}
-          onClose={closeModal}
-        />
-      )}
-      {modal?.type === 'abortall' && pv && (
-        <ConfirmModal
-          title="Abort All Builds"
-          body={<>Abort all unfinished builds of <strong>{pv.name}</strong>?</>}
-          onConfirm={() => abortProjectVersionBuilds(name, version)}
-          onClose={closeModal}
-        />
-      )}
-      {modal?.type === 'retryall' && pv && (
-        <ConfirmModal
-          title="Retry Failed Builds"
-          body={<>Retry all failed builds of <strong>{pv.name}</strong>?</>}
-          onConfirm={() => retryProjectVersionBuilds(name, version)}
-          onClose={closeModal}
-        />
-      )}
-      {modal?.type === 'delete' && pv && (
-        <ConfirmModal
-          title="Delete Project Version"
-          body={<>
-            Delete project version <strong>{pv.name}</strong>? This cannot be undone.
-            {currentUser?.is_admin && (
-              <div className="form-check mt-3">
-                <input className="form-check-input" type="checkbox" id="forceDelete"
-                       checked={forceDelete} onChange={e => setForceDelete(e.target.checked)} />
-                <label className="form-check-label" htmlFor="forceDelete">
-                  Force: abort running builds
-                </label>
-              </div>
-            )}
-          </>}
-          onConfirm={() => deleteProjectVersion(name, version, forceDelete)}
-          onClose={reload => {
-            setModal(null);
-            setForceDelete(false);
-            if (reload) navigate(`/project/${name}`);
-          }}
-        />
-      )}
-      {modal?.type === 'upload' && pv && (
-        <BuildUploadModal name={name} version={version} onClose={closeModal} />
-      )}
-      {modal?.type === 's3' && pv && (
-        <S3Modal pv={pv} name={name} version={version} onClose={closeModal} />
-      )}
+      <ProjectVersionModals
+        modal={modal}
+        isAdmin={!!currentUser?.is_admin}
+        onClose={closeModal}
+        onCreated={newName => { setModal(null); navigate(`/project/${name}/${newName}/info`); }}
+        onCopied={() => { setModal(null); navigate(`/project/${name}`); }}
+        onDeleted={() => { setModal(null); navigate(`/project/${name}`); }}
+      />
 
       {/* ── Header (info card + actions) ── */}
       {pvError && (
