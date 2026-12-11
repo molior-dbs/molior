@@ -9,6 +9,7 @@ while a worker works on it, the tasks arriving meanwhile wait in its list.
 
 import asyncio
 
+from concurrent.futures import ThreadPoolExecutor
 from itertools import count
 
 from sqlalchemy import func
@@ -20,6 +21,9 @@ from ..model.projectversion import ProjectVersion
 
 MAX_PARALLEL_DEFAULT = 4
 PUBLISH_BATCH_SIZE_DEFAULT = 50
+
+# the thread pool of the aptly tasks (file operations, the cleanup plan)
+executor = ThreadPoolExecutor(max_workers=5)
 
 
 class AptlyTask:

@@ -25,7 +25,7 @@ from ....molior.configuration import Configuration
 from ....molior.mirror_update import start_mirror_update
 from ....molior.mirror_watchdog import UPDATE_INTERVALS, UPDATE_INTERVAL_DEFAULT
 from ....molior.scheduler import scheduler
-from ....molior.worker_aptly import create_chroots
+from ....molior.aptly_mirror import create_chroots
 from ....tools import array2db, db2array, escape_for_like
 
 router = APIRouter(prefix="/api2", tags=["mirrors"])

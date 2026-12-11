@@ -138,7 +138,7 @@ class Prepared:
 class Publisher:
     """
     retention: coroutine function (session, deb build, published build ids) -> (build ids, packages) selecting the
-        obsolete builds of a published deb build (worker_aptly.retention_cleanup).
+        obsolete builds of a published deb build (aptly_cleanup.retention_cleanup).
     """
 
     def __init__(self, retention, executor=None):

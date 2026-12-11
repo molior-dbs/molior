@@ -1,5 +1,5 @@
 """
-Tests for AbortTask / AbortProjectversionTask (molior/molior/worker_aptly.py).
+Tests for AbortTask / AbortProjectversionTask (molior/molior/aptly_build.py).
 
 The heavy imports are replaced by stubs, the real source file is loaded.
 """
@@ -73,7 +73,7 @@ class FakeSession:
 
 @pytest.fixture
 def env():
-    """The module molior.molior.worker_aptly with stubbed dependencies."""
+    """The module molior.molior.aptly_build with stubbed dependencies."""
     state = SimpleState()
 
     def coro_mock(name):
@@ -116,9 +116,9 @@ def env():
         sys.modules.pop("molior.molior.scheduler", None)
         sys.modules.pop("molior.molior.publisher", None)
         sys.modules.pop("molior.molior.aptly_queue", None)
-        spec = importlib.util.spec_from_file_location("molior.molior.worker_aptly", ROOT / "molior" / "worker_aptly.py")
+        spec = importlib.util.spec_from_file_location("molior.molior.aptly_build", ROOT / "molior" / "aptly_build.py")
         module = importlib.util.module_from_spec(spec)
-        sys.modules["molior.molior.worker_aptly"] = module
+        sys.modules["molior.molior.aptly_build"] = module
         spec.loader.exec_module(module)
         state.session = session
         state.module = module

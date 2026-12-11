@@ -1058,3 +1058,8 @@ def get_snapshot_name(publish_name, dist, temporary=False):
             temporary (bool): use tempporary extension
     """
     return "{}-{}{}".format(publish_name, dist, "-tmp" if temporary else "")
+
+
+def s3_publish_name(s3_endpoint, s3_path):
+    """The aptly name of an S3 publish point (on aptly, the directory separator is _)."""
+    return f"{s3_endpoint}:{s3_path.replace('/', '_')}"

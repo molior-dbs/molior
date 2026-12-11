@@ -28,7 +28,7 @@ from molior.model.build import Build  # noqa: E402
 from molior.model.project import Project  # noqa: E402
 from molior.model.projectversion import ProjectVersion  # noqa: E402
 from molior.molior import publisher as publisher_module  # noqa: E402
-from molior.molior import worker_aptly  # noqa: E402
+from molior.molior import aptly_build  # noqa: E402
 from molior.molior.aptly_queue import AptlyQueue  # noqa: E402
 
 NOW = datetime.now(timezone.utc)
@@ -118,7 +118,7 @@ class Publishing:
 
 def delete_build(build_id, pv_id):
     """A DeleteBuildTask in the list of the projectversion (the test does not run it)."""
-    task = worker_aptly.DeleteBuildTask(build_id)
+    task = aptly_build.DeleteBuildTask(build_id)
     task.keys = frozenset({pv_id})
     task.find_keys = lambda: task.keys
     return task
@@ -141,7 +141,7 @@ def publishing(db, batch_size=50):
 
     schedule = AsyncMock()
     with patch.object(publisher_module, "Session", lambda: DbSession(db)), \
-         patch.object(worker_aptly, "Session", lambda: DbSession(db)), \
+         patch.object(aptly_build, "Session", lambda: DbSession(db)), \
          patch.object(publisher_module, "repository", repository), \
          patch.object(publisher_module, "prepare_deb", prepare_deb), \
          patch.object(publisher_module, "prepare_source", prepare_source), \
@@ -151,7 +151,7 @@ def publishing(db, batch_size=50):
          patch.object(publisher_module, "buildlogtitle", AsyncMock()), \
          patch.object(publisher_module, "buildlogdone", AsyncMock()), \
          patch.object(publisher_module.scheduler, "schedule", schedule), \
-         patch.object(worker_aptly, "buildlog", AsyncMock()), \
+         patch.object(aptly_build, "buildlog", AsyncMock()), \
          patch("molior.ops.aptly.buildlog", AsyncMock()), \
          patch.object(Build, "abort_waiting_builds", AsyncMock()), \
          patch("molior.model.build.buildlog_header"), patch("molior.model.build.notify", AsyncMock()), \
@@ -352,7 +352,7 @@ def test_abort_while_the_batch_runs_wins(db):
         ctx.start()
         ctx.publish(debs[0].id)
         await until(lambda: repo.added)
-        await worker_aptly.AbortTask(top_id).run()
+        await aptly_build.AbortTask(top_id).run()
         repo.hold.set()
         await ctx.join()
 

@@ -6,7 +6,8 @@ class MoliorScheduler:
     Entry point for all work queued in molior. Callers say what is to be done, the scheduler queues a task for the
     worker that does it (the task classes and their run() are in the worker modules):
     - the task worker (molior.molior.worker.Worker): git, build preparation, build scheduling, build environments
-    - the aptly worker (molior.molior.worker_aptly.AptlyWorker): publishing, repositories, mirrors, deletes, aborts
+    - the aptly worker (molior.molior.worker_aptly.AptlyWorker): publishing, repositories, mirrors, deletes, aborts;
+      the tasks are in aptly_mirror, aptly_projectversion, aptly_build and aptly_cleanup
     - the backend worker (molior.molior.worker_backend.BackendWorker): build jobs and their outcome
     The task classes are imported when they are queued: the worker modules import this module.
     """
@@ -63,58 +64,58 @@ class MoliorScheduler:
         await enqueue_aptly(PublishTask(build_id))
 
     async def init_mirror(self, mirror_id, build_id=None):
-        from .worker_aptly import InitMirrorTask
+        from .aptly_mirror import InitMirrorTask
         await enqueue_aptly(InitMirrorTask(mirror_id, build_id))
 
     async def update_mirror(self, mirror_id, build_id=None):
-        from .worker_aptly import UpdateMirrorTask
+        from .aptly_mirror import UpdateMirrorTask
         await enqueue_aptly(UpdateMirrorTask(mirror_id, build_id))
 
     async def delete_mirror(self, mirror_id, build_id):
-        from .worker_aptly import DeleteMirrorTask
+        from .aptly_mirror import DeleteMirrorTask
         await enqueue_aptly(DeleteMirrorTask(mirror_id, build_id))
 
     async def init_repository(self, basemirror_name, basemirror_version, project_name, project_version,
                               architectures, trigger_builds, build_id=None):
         """build_id: the build of a projectversion copy, trigger_builds are started after the init."""
-        from .worker_aptly import InitRepositoryTask
+        from .aptly_projectversion import InitRepositoryTask
         await enqueue_aptly(InitRepositoryTask(basemirror_name, basemirror_version, project_name, project_version,
                                                architectures, trigger_builds, build_id))
 
     async def snapshot_repository(self, basemirror_name, basemirror_version, project_name, project_version,
                                   architectures, snapshot_name, projectversion_id, debbuild_ids):
-        from .worker_aptly import SnapshotRepositoryTask
+        from .aptly_projectversion import SnapshotRepositoryTask
         await enqueue_aptly(SnapshotRepositoryTask(basemirror_name, basemirror_version, project_name, project_version,
                                                    architectures, snapshot_name, projectversion_id, debbuild_ids))
 
     async def delete_repository(self, projectversion_id, build_id):
-        from .worker_aptly import DeleteRepositoryTask
+        from .aptly_projectversion import DeleteRepositoryTask
         await enqueue_aptly(DeleteRepositoryTask(projectversion_id, build_id))
 
     async def delete_build(self, build_id):
-        from .worker_aptly import DeleteBuildTask
+        from .aptly_build import DeleteBuildTask
         await enqueue_aptly(DeleteBuildTask(build_id))
 
     async def abort(self, build_id, reason=None):
         """Aborts a top level build. reason: line for the build log, default: abort on user request."""
-        from .worker_aptly import AbortTask
+        from .aptly_build import AbortTask
         await enqueue_aptly(AbortTask(build_id, reason))
 
     async def abort_projectversion(self, projectversion_id):
-        from .worker_aptly import AbortProjectversionTask
+        from .aptly_build import AbortProjectversionTask
         await enqueue_aptly(AbortProjectversionTask(projectversion_id))
 
     async def publish_s3(self, projectversion_id):
-        from .worker_aptly import PublishS3Task
+        from .aptly_projectversion import PublishS3Task
         await enqueue_aptly(PublishS3Task(projectversion_id))
 
     async def remove_s3(self, projectversion_id, s3_endpoint, s3_path):
-        from .worker_aptly import RemoveS3Task
+        from .aptly_projectversion import RemoveS3Task
         await enqueue_aptly(RemoveS3Task(projectversion_id, s3_endpoint, s3_path))
 
     async def cleanup(self, dryrun=None, aptly_cleanup=None, user=None):
         """Without arguments: the weekly cleanup job (uses the cleanup settings). With them: a run started by a user."""
-        from .worker_aptly import CleanupTask
+        from .aptly_cleanup import CleanupTask
         await enqueue_aptly(CleanupTask(dryrun, aptly_cleanup, user))
 
     # backend worker

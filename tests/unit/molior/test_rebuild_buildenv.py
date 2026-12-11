@@ -34,7 +34,7 @@ from molior.model.project import Project  # noqa: E402
 from molior.model.projectversion import ProjectVersion  # noqa: E402
 from molior.fastapi.routers.v2 import mirror as mirror_router  # noqa: E402
 from molior.molior import scheduler as scheduler_module  # noqa: E402
-from molior.molior import worker_aptly  # noqa: E402
+from molior.molior import aptly_mirror  # noqa: E402
 
 NOW = datetime.now(timezone.utc)  # SQLite needs a datetime (the column default is the SQL now())
 ADMIN = SimpleNamespace(is_admin=True, username="admin")
@@ -84,7 +84,7 @@ def rebuild(db, user=ADMIN):
          patch.object(Chroot, "get_mirror_keys", lambda self: "http://aptly/molior.asc"), \
          patch("molior.model.build.buildlog_header"), patch("molior.model.build.notify", AsyncMock()), \
          patch("molior.model.build.buildlog", AsyncMock()), patch("molior.model.build.buildlogtitle", AsyncMock()), \
-         patch("molior.model.build.buildlogdone", AsyncMock()), patch.object(worker_aptly, "buildlog", AsyncMock()), \
+         patch("molior.model.build.buildlogdone", AsyncMock()), patch.object(aptly_mirror, "buildlog", AsyncMock()), \
          patch("molior.model.projectversion.notify", AsyncMock()):
         result = asyncio.run(mirror_router.rebuild_buildenv("trixie", "13", current_user=user, db=db))
     return result, enqueue_task

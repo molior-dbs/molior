@@ -1,5 +1,5 @@
 """
-Tests for continuing a mirror after a molior restart (molior/molior/worker_aptly.py):
+Tests for continuing a mirror after a molior restart (molior/molior/aptly_mirror.py):
 mirror_resume_state, mirror_pending_tasks and finalize_mirror.
 
 Case: restart while trixie/13.8 is downloading. aptly has the update tasks of 4 components, 2 of them
@@ -15,8 +15,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from molior.molior import scheduler as scheduler_module
-from molior.molior import worker_aptly
-from molior.molior.worker_aptly import finalize_mirror, mirror_aptly_names, mirror_pending_tasks, mirror_resume_state
+from molior.molior import aptly_mirror
+from molior.molior.aptly_mirror import finalize_mirror, mirror_aptly_names, mirror_pending_tasks, mirror_resume_state
 
 COMPONENTS = ["main", "contrib", "non-free", "non-free-firmware"]
 NAMES = mirror_aptly_names("", "", "trixie", "13.8", COMPONENTS)
@@ -108,7 +108,7 @@ class FakeSession:
         return False
 
     def query(self, model):
-        return Query(self.build if model is worker_aptly.Build else self.mirror)
+        return Query(self.build if model is aptly_mirror.Build else self.mirror)
 
     def commit(self):
         self.commits += 1
@@ -252,10 +252,10 @@ def make_build_and_mirror(mirror_state):
 def run_finalize(aptly, mirror_state, task_ids, components=COMPONENTS):
     build, mirror = make_build_and_mirror(mirror_state)
     aptly.session = FakeSession(build, mirror)
-    with patch.object(worker_aptly, "Session", aptly.session), \
-            patch.object(worker_aptly, "get_aptly_connection", return_value=aptly), \
-            patch.object(worker_aptly, "notify", AsyncMock()), \
-            patch.object(worker_aptly.asyncio, "sleep", AsyncMock()):
+    with patch.object(aptly_mirror, "Session", aptly.session), \
+            patch.object(aptly_mirror, "get_aptly_connection", return_value=aptly), \
+            patch.object(aptly_mirror, "notify", AsyncMock()), \
+            patch.object(aptly_mirror.asyncio, "sleep", AsyncMock()):
         asyncio.run(finalize_mirror(1, "", "", "trixie", "13.8", components, ["amd64"], task_ids))
     return build, mirror
 
@@ -382,12 +382,12 @@ PUBLISHED_TASKS = [dict(t, State=3 if t["ID"] in (1, 5) else 2) for t in RESTART
 
 
 def test_publish_task_name_of_aptly_1_6_3():
-    assert worker_aptly.is_mirror_publish_task(PUBLISH_1_6_3, NAMES)
-    assert worker_aptly.is_mirror_publish_task("Publish snapshot: " + ", ".join(NAMES), NAMES)
+    assert aptly_mirror.is_mirror_publish_task(PUBLISH_1_6_3, NAMES)
+    assert aptly_mirror.is_mirror_publish_task("Publish snapshot: " + ", ".join(NAMES), NAMES)
     # another mirror, or only some of the components
-    assert not worker_aptly.is_mirror_publish_task(PUBLISH_1_6_3.replace("13.8", "13.9"), NAMES)
-    assert not worker_aptly.is_mirror_publish_task(PUBLISH_1_6_3, NAMES[:2])
-    assert not worker_aptly.is_mirror_publish_task("Update mirror trixie-13.8-main", NAMES)
+    assert not aptly_mirror.is_mirror_publish_task(PUBLISH_1_6_3.replace("13.8", "13.9"), NAMES)
+    assert not aptly_mirror.is_mirror_publish_task(PUBLISH_1_6_3, NAMES[:2])
+    assert not aptly_mirror.is_mirror_publish_task("Update mirror trixie-13.8-main", NAMES)
 
 
 def test_resume_finds_the_publish_of_aptly_1_6_3():
@@ -437,7 +437,7 @@ class StartupSession(FakeSession):
         self.results = results
 
     def query(self, model):
-        return ListQuery(self.results["build" if model is worker_aptly.Build else "mirror"])
+        return ListQuery(self.results["build" if model is aptly_mirror.Build else "mirror"])
 
 
 def make_mirror_build(build_id, buildstate):
@@ -456,12 +456,12 @@ def run_startup(tasks, mirrors, builds):
     aptly = MagicMock()
     aptly.get_tasks = AsyncMock(side_effect=tasks)
     loop = MagicMock()
-    with patch.object(worker_aptly, "Session", StartupSession(results)), \
-            patch.object(worker_aptly, "get_aptly_connection", return_value=aptly), \
-            patch.object(worker_aptly, "finalize_mirror", MagicMock()) as finalize, \
-            patch.object(worker_aptly.asyncio, "get_event_loop", return_value=loop), \
-            patch.object(worker_aptly.asyncio, "sleep", AsyncMock()):
-        asyncio.run(worker_aptly.startup_mirror())
+    with patch.object(aptly_mirror, "Session", StartupSession(results)), \
+            patch.object(aptly_mirror, "get_aptly_connection", return_value=aptly), \
+            patch.object(aptly_mirror, "finalize_mirror", MagicMock()) as finalize, \
+            patch.object(aptly_mirror.asyncio, "get_event_loop", return_value=loop), \
+            patch.object(aptly_mirror.asyncio, "sleep", AsyncMock()):
+        asyncio.run(aptly_mirror.startup_mirror())
     return finalize, loop
 
 
@@ -545,7 +545,7 @@ class RecreateAptly:
         names = mirror_aptly_names(base_mirror, base_mirror_version, mirror, version, components)
         missing = [name for name in names if name not in self.existing]
         if missing:
-            raise worker_aptly.AptlyError(f"mirror {missing[0]} not found")
+            raise aptly_mirror.AptlyError(f"mirror {missing[0]} not found")
         self.updated = names
         return [1, 2, 3, 4]
 
@@ -577,17 +577,17 @@ def run_worker(task, aptly, build, mirror, mirrorkey=None, release_date=None, mi
     orig_query = session.query
 
     def query(model):
-        if model is worker_aptly.MirrorKey:
+        if model is aptly_mirror.MirrorKey:
             return Query(mirrorkey)
         return orig_query(model)
     session.query = query
     enqueued = AsyncMock()
-    with patch.object(worker_aptly, "Session", session), \
-            patch.object(worker_aptly, "get_aptly_connection", return_value=aptly), \
+    with patch.object(aptly_mirror, "Session", session), \
+            patch.object(aptly_mirror, "get_aptly_connection", return_value=aptly), \
             patch.object(scheduler_module, "enqueue_aptly", enqueued), \
-            patch.object(worker_aptly, "finalize_mirror", AsyncMock()), \
-            patch.object(worker_aptly, "fetch_mirror_release_date", AsyncMock(return_value=release_date)), \
-            patch.object(worker_aptly, "get_mirrorversion",
+            patch.object(aptly_mirror, "finalize_mirror", AsyncMock()), \
+            patch.object(aptly_mirror, "fetch_mirror_release_date", AsyncMock(return_value=release_date)), \
+            patch.object(aptly_mirror, "get_mirrorversion",
                          MagicMock(return_value=mirrorversion or SimpleNamespace(last_update=None))):
         asyncio.run(task(1).run())
     return enqueued
@@ -600,7 +600,7 @@ def build_log(build):
 def test_update_creates_missing_mirror_first():
     aptly = RecreateAptly(NAMES[1:])
     build, mirror = make_trixie_mirror("error")
-    run_worker(worker_aptly.UpdateMirrorTask, aptly, build, mirror)
+    run_worker(aptly_mirror.UpdateMirrorTask, aptly, build, mirror)
     assert aptly.created == ["trixie-13.8-main"]
     assert aptly.updated == NAMES
     assert mirror.mirror_state == "updating"
@@ -611,7 +611,7 @@ def test_update_creates_missing_mirror_first():
 def test_update_with_all_mirrors_creates_nothing():
     aptly = RecreateAptly(NAMES)
     build, mirror = make_trixie_mirror("error")
-    run_worker(worker_aptly.UpdateMirrorTask, aptly, build, mirror)
+    run_worker(aptly_mirror.UpdateMirrorTask, aptly, build, mirror)
     assert aptly.created == []
     assert aptly.updated == NAMES
     assert "created again" not in build_log(build)
@@ -620,7 +620,7 @@ def test_update_with_all_mirrors_creates_nothing():
 def test_update_fails_the_build_if_the_create_fails():
     aptly = RecreateAptly(NAMES[1:], create_error="unable to fetch Release")
     build, mirror = make_trixie_mirror("error")
-    run_worker(worker_aptly.UpdateMirrorTask, aptly, build, mirror)
+    run_worker(aptly_mirror.UpdateMirrorTask, aptly, build, mirror)
     assert aptly.updated == []
     assert mirror.mirror_state == "error"
     build.set_failed.assert_called_once()
@@ -636,8 +636,8 @@ def test_update_flat_mirror_has_no_components():
     mirror.mirror_distribution = "./"
     mirror.mirror_components = ""
     update_mirror = AsyncMock(return_value=None)
-    with patch.object(worker_aptly, "update_mirror", update_mirror):
-        run_worker(worker_aptly.UpdateMirrorTask, aptly, build, mirror)
+    with patch.object(aptly_mirror, "update_mirror", update_mirror):
+        run_worker(aptly_mirror.UpdateMirrorTask, aptly, build, mirror)
     assert update_mirror.call_args.args[5] == []
     build.set_failed.assert_not_called()
 
@@ -650,7 +650,7 @@ def test_update_skipped_when_the_release_date_is_unchanged():
     aptly = RecreateAptly(NAMES)
     build, mirror = make_trixie_mirror("ready")
     mirrorversion = SimpleNamespace(last_update=RELEASE_DATE)
-    run_worker(worker_aptly.UpdateMirrorTask, aptly, build, mirror, release_date=RELEASE_DATE, mirrorversion=mirrorversion)
+    run_worker(aptly_mirror.UpdateMirrorTask, aptly, build, mirror, release_date=RELEASE_DATE, mirrorversion=mirrorversion)
     assert aptly.updated == []
     assert mirror.mirror_state == "ready"
     build.set_successful.assert_called()
@@ -663,7 +663,7 @@ def test_update_runs_when_the_release_date_changed():
     aptly = RecreateAptly(NAMES)
     build, mirror = make_trixie_mirror("ready")
     mirrorversion = SimpleNamespace(last_update=datetime(2026, 11, 1, tzinfo=timezone.utc))
-    run_worker(worker_aptly.UpdateMirrorTask, aptly, build, mirror, release_date=RELEASE_DATE, mirrorversion=mirrorversion)
+    run_worker(aptly_mirror.UpdateMirrorTask, aptly, build, mirror, release_date=RELEASE_DATE, mirrorversion=mirrorversion)
     assert aptly.updated == NAMES
     assert mirror.mirror_state == "updating"
     assert mirrorversion.last_update == RELEASE_DATE
@@ -676,7 +676,7 @@ def test_update_of_a_failed_mirror_runs_with_an_unchanged_release_date():
     aptly = RecreateAptly(NAMES)
     build, mirror = make_trixie_mirror("error")
     mirrorversion = SimpleNamespace(last_update=RELEASE_DATE)
-    run_worker(worker_aptly.UpdateMirrorTask, aptly, build, mirror, release_date=RELEASE_DATE, mirrorversion=mirrorversion)
+    run_worker(aptly_mirror.UpdateMirrorTask, aptly, build, mirror, release_date=RELEASE_DATE, mirrorversion=mirrorversion)
     assert aptly.updated == NAMES
     assert mirror.mirror_state == "updating"
 
@@ -685,7 +685,7 @@ def test_update_runs_without_a_release_date():
     aptly = RecreateAptly(NAMES)
     build, mirror = make_trixie_mirror("ready")
     mirrorversion = SimpleNamespace(last_update=RELEASE_DATE)
-    run_worker(worker_aptly.UpdateMirrorTask, aptly, build, mirror, release_date=None, mirrorversion=mirrorversion)
+    run_worker(aptly_mirror.UpdateMirrorTask, aptly, build, mirror, release_date=None, mirrorversion=mirrorversion)
     assert aptly.updated == NAMES
     assert mirrorversion.last_update == RELEASE_DATE
 
@@ -730,8 +730,8 @@ class FakeClientSession:
 def fetch_date(status, text, url="https://deb.example.com/debian/", dist="trixie"):
     client = FakeClientSession(status, text)
     client.urls = []
-    with patch.object(worker_aptly.aiohttp, "ClientSession", client):
-        date = asyncio.run(worker_aptly.fetch_mirror_release_date(url, dist))
+    with patch.object(aptly_mirror.aiohttp, "ClientSession", client):
+        date = asyncio.run(aptly_mirror.fetch_mirror_release_date(url, dist))
     return date, client.urls
 
 
@@ -753,7 +753,7 @@ def test_fetch_release_date_not_available(status, text):
 def test_mirror_components(components, expected):
     mirror = MagicMock()
     mirror.mirror_components = components
-    assert worker_aptly.mirror_components(mirror) == expected
+    assert aptly_mirror.mirror_components(mirror) == expected
 
 
 def test_init_skips_existing_mirrors():
@@ -761,12 +761,12 @@ def test_init_skips_existing_mirrors():
     aptly = RecreateAptly(NAMES[1:])
     build, mirror = make_trixie_mirror("init_error")
     mirrorkey = MagicMock(keyurl="", keyids="{}", keyserver="")
-    enqueued = run_worker(worker_aptly.InitMirrorTask, aptly, build, mirror, mirrorkey)
+    enqueued = run_worker(aptly_mirror.InitMirrorTask, aptly, build, mirror, mirrorkey)
     assert aptly.created == ["trixie-13.8-main"]
     assert mirror.mirror_state == "created"
     build.set_failed.assert_not_called()
     # the update continues the mirror build of the init
-    enqueued.assert_called_once_with(worker_aptly.UpdateMirrorTask(1, 100))
+    enqueued.assert_called_once_with(aptly_mirror.UpdateMirrorTask(1, 100))
     assert "I: mirror exists already on aptly: " + ", ".join(NAMES[1:]) + "\n" in build_log(build)
 
 
@@ -794,7 +794,7 @@ def test_mirror_switch_names():
     """
     Update of a published (rolling) mirror: the new snapshot gets the name that is not published
     """
-    from molior.molior.worker_aptly import mirror_switch_names
+    from molior.molior.aptly_mirror import mirror_switch_names
 
     names = ["trixie-13.8-main", "trixie-13.8-contrib"]
     sources = [{"Component": "main", "Name": "trixie-13.8-main"},
