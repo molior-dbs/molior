@@ -28,7 +28,7 @@
 7. [Product deployments](#7-product-deployments)
 8. [Architecture](#8-architecture)
    - [8.1 Components](#81-components)
-   - [8.2 Queues and workers](#82-queues-and-workers)
+   - [8.2 Scheduler: queues and workers](#82-scheduler-queues-and-workers)
    - [8.3 Build backend](#83-build-backend)
    - [8.4 Restarts](#84-restarts)
 9. [Relationship with aptly](#9-relationship-with-aptly)
@@ -337,7 +337,9 @@ A build that had nothing to do ends as *already exists* (built before), *already
 
 ### 6.5 Build order
 
-When packages of a product depend on each other, a package must be built after the packages it needs. A repository lists them under *build after*, by **repository name** (the last part of its git URL, without `.git`), not by package name. Molior looks for them in the version and its dependencies, and holds the binary build back while any of them is still being built or published in those versions. Independent packages build in parallel.
+When packages of a product depend on each other, a package must be built after the packages it needs. A repository lists them under *build after*, by **repository name** (the last part of its git URL, without `.git`), not by package name. Molior looks for them in the version and its dependencies, and holds the binary build back while a build of them that produces packages it needs is still being built or published in those versions: the build on the same architecture, and the build that produces the architecture independent (`Architecture: all`) packages, if there are any. An amd64 build does not wait for the arm64 builds of its dependencies. If a dependency fails, only the builds that needed it are aborted. Independent packages build in parallel.
+
+Builds that other builds wait for are started first: the more builds wait for a build, the earlier it gets a build slot. This shortens the rebuild of a whole product, where many packages wait for a few base libraries.
 
 An entry that matches no repository in the version or its dependencies is an error: the build is not started and waits, and its log says which dependency is missing. The scheduler checks waiting builds again whenever builds finish, so it can start after a repository of that name is added and a build of it is published.
 
@@ -386,8 +388,8 @@ This chapter shows how the workflows above are implemented, at the level of comp
                  │   REST API, live updates   │
 ┌────────────────▼────────────────────────────▼───────────────┐
 │ molior server                                               │
-│   API · live updates · task worker · aptly worker ·         │
-│   build backend · source package builds                     │
+│   API · live updates · scheduler (task worker, aptly        │
+│   worker, build queues) · build backend · source packages   │
 │ database (all metadata: mirrors, projects, builds, users)   │
 └───────┬─────────────────────────────────┬───────────────────┘
         │ repository operations           │ build jobs
@@ -408,16 +410,99 @@ This chapter shows how the workflows above are implemented, at the level of comp
 | **build jobs** | build binary packages in isolated, short-lived containers |
 | **image registry** | holds the build environment images |
 
-### 8.2 Queues and workers
+### 8.2 Scheduler: queues and workers
 
-Work is done in the background, in queues, so that the API stays responsive:
+All work that takes longer than an API request is done in the background by the **scheduler**. The API, the build
+jobs and the recurring jobs (cleanup, mirror updates) only say what is to be done; the scheduler queues it for the
+worker that does it.
 
-- **Task worker**: git operations, preparing builds, source packages, scheduling binary builds, and creating build environments.
-- **aptly worker**: every change to repositories (mirrors, creating and deleting versions, publishing builds, snapshots, cleanup). The work waits in **one list per project version** (a mirror is a project version too). The work of one project version runs one after the other, in arrival order, so a project version is always changed in a defined order and never by two operations at once. Different project versions are served in turn and in parallel. The builds waiting for their publish to a project version are published together: one add of all their files and one republish. The cleanup runs alone. An abort runs at once.
-- **Build queue**: binary builds wait here per architecture until a build slot is free.
-- **Notifications**: every change is sent to the connected web UIs as a live update.
+**Goals:**
 
-Long running work (a mirror download, a binary build) runs alongside the queues and reports its progress. The number of parallel binary builds per architecture, parallel source package builds, parallel build environment creations, parallel aptly operations (`max_parallel_aptly_tasks`, default 4) and builds per publish (`publish_batch_size`, default 50) are limited by configuration.
+- **Responsive:** the API answers at once, the work runs in the background.
+- **Defined order:** the work on one project version (or mirror) runs one after the other, in the order it was
+  requested. A project version is never changed by two operations at once, and a delete or a snapshot sees exactly
+  the builds published before it.
+- **Parallel where independent:** different project versions, mirrors and architectures are worked on at the same
+  time, so a big rebuild of one product does not hold back the others.
+- **Fast rebuilds of whole products:** the builds that other builds wait for are built first, and the builds waiting
+  for their publish to a project version are published together, instead of one publish per build. The aim is that
+  the rebuild of a product is limited by the builds and their dependencies, not by the publishing.
+- **Robust:** the database holds the state of every build; the queues only order the work. After a restart the
+  pending work is queued again from the database (see [8.4](#84-restarts)).
+- **Bounded:** the number of parallel operations is limited by configuration, so neither aptly nor the cluster is
+  overloaded.
+
+**Structure:**
+
+```
+scheduler (entry point)
+ ├─ task worker              git, preparing builds, source packages, build environments
+ │   └─ build scheduling     one run at a time: which binary builds may start, most awaited first
+ │       └─ build queues     one per architecture, by priority, a fixed number of build slots each
+ ├─ aptly worker             all repository changes
+ │   ├─ project versions     one list each: publishes (together), create, snapshot, delete, S3
+ │   ├─ mirrors              one list each: create, update (until published), delete
+ │   ├─ abort                at once
+ │   └─ cleanup              alone
+ ├─ build events             a build job started, ended, its log is complete
+ └─ notifications            live updates to the web UIs
+```
+
+**Task worker.** Clones and updates the source repositories, prepares the build trees, builds the source packages
+(a limited number at the same time) and creates the build environments (also limited). Work on a repository that is
+busy (e.g. being cloned) is put back and tried again shortly after.
+
+**Build scheduling.** Decides which binary builds may start. A binary build is ready when its build environment is
+ready and its build order allows it (see [6.5](#65-build-order)): it waits only for the builds of its dependencies
+that produce packages it needs, on its architecture plus the build of the architecture independent packages. A
+failed dependency aborts only the builds that needed it. Scheduling runs after every publish and whenever builds end;
+only one run at a time, a request during a run makes one more run after it. The ready builds are queued by
+**priority**: the number of builds that wait directly for them. A build that many others need gets the next free
+build slot.
+
+**Build queues.** One per architecture. A fixed number of build slots per architecture take the builds with the
+highest priority first, builds of the same priority in the order they were queued. Builds that were running before a
+restart and are followed again come before new builds.
+
+**aptly worker.** Every change of a repository on aptly goes through it. The work waits in **one list per project
+version** (a mirror is a project version too):
+
+- The lists are served **in turn**: a project version with many builds does not hold back the others. A limited
+  number of project versions are worked on at the same time.
+- Work on several project versions (a snapshot, the delete of a build published in several versions) starts when it
+  is first in all of their lists.
+- **Publish batches:** the builds waiting one after the other at the head of a list are published together, up to a
+  maximum per batch: one add of all their files and one new publish. A delete or a snapshot in between ends the
+  batch, so the order is kept. If the add or the publish fails, all builds of the batch fail and can be retried. The
+  retention of the published packages ([6.7](#67-retention)) runs in the same batch, before the new publish.
+- A **mirror update** keeps its mirror busy until the downloaded mirror is published, which can take hours; the
+  worker is free for other work meanwhile.
+- The **cleanup** runs alone: nothing else runs at the same time, and nothing requested after it starts before it.
+- An **abort** runs at once: it only changes build states, a running publish checks them again before it sets a
+  result.
+
+**Build events.** A build job reports that it started and how it ended, and its log stream ends. A build is finished
+when both its result and its complete log are there: a successful build is queued for its publish, a failed one is
+marked failed.
+
+**Notifications.** Every change of a build, mirror or project version is sent to the connected web UIs.
+
+**Limits** (molior configuration):
+
+| Setting | Limits | Default |
+|---|---|---|
+| build slots per architecture (`builder.<arch>.parallel` of the deployment) | binary builds running at the same time | 1 (the chart sets 10 for amd64) |
+| `max_parallel_source_builds` | source package builds | 4 |
+| `max_parallel_chroots` | build environment creations | 4 |
+| `max_parallel_aptly_tasks` | project versions and mirrors worked on at the same time | 4 |
+| `publish_batch_size` | builds published together in one batch | 50 |
+
+**Maintenance mode** stops new work at the API ([3](#3-roles-and-access)): builds are not triggered and only
+administrators change anything. The work already queued or running is finished by the workers; the recurring jobs
+(cleanup, automatic mirror updates) do not start.
+
+**Not prioritized:** the source package builds (their dependants are mostly not known yet when they wait) and the
+repository work (its order matters for deletes and snapshots).
 
 ### 8.3 Build backend
 
