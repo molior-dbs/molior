@@ -3,7 +3,7 @@
  * projectversion-repo-list / projectversion-aptsources / projectversion-dependents.
  *
  * Route: /project/:name/:version/*
- * Tabs:  Info | Builds | Source Repositories | APT Sources | Dependents
+ * Tabs:  Info | Builds | Source Repositories | APT Sources | APT Preferences | Dependents
  */
 import React, { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate, NavLink, Routes, Route, Navigate } from 'react-router-dom';
@@ -39,6 +39,7 @@ import {
   buildRepository,
   recloneRepository,
   fetchAptSources,
+  fetchAptPreferences,
   uploadExternalBuild,
   publishS3,
 } from '../../api/projectversions';
@@ -1018,6 +1019,55 @@ function AptSourcesTab({ pv }) {
   );
 }
 
+// ─── Tab: APT Preferences ─────────────────────────────────────────────────────
+// Pins of an overlay over its base, as the build pods get them (apt_preferences, served next to the apt sources)
+function AptPreferencesTab({ pv }) {
+  const [prefs,   setPrefs]   = useState('');
+  const [loading, setLoading] = useState(true);
+  const [error,   setError]   = useState(null);
+
+  useEffect(() => {
+    if (!pv) return;
+    setLoading(true);
+    setError(null);
+    fetchAptPreferences(pv.project_name, pv.name)
+      .then(p => { setPrefs(p); setLoading(false); })
+      .catch(e => { setError(e.message); setLoading(false); });
+  }, [pv]);
+
+  function formatPreferences(raw) {
+    const lines = raw.split('\n');
+    // drop trailing empty line
+    if (lines[lines.length - 1] === '') lines.pop();
+    return lines.map((line, i) => {
+      if (line.startsWith('#')) {
+        return <span key={i} className="text-muted">{line}{'\n'}</span>;
+      }
+      if (line.startsWith('Pin:') || line.startsWith('Pin-Priority:')) {
+        return <strong key={i}>{line}{'\n'}</strong>;
+      }
+      return <span key={i}>{line}{'\n'}</span>;
+    });
+  }
+
+  if (loading) return <div className="text-muted py-3">Loading…</div>;
+  if (error) return <div className="alert alert-danger py-2">Failed to load: {error}</div>;
+
+  const hasPins = prefs.split('\n').some(line => line.startsWith('Pin:'));
+  return (
+    <div className="mb-4">
+      <h2 style={{ fontSize: 17, fontWeight: 600 }} className="mb-2">APT Preferences</h2>
+      {hasPins ? (
+        <pre className="bg-light p-3 rounded" style={{ fontSize: 12, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
+          {formatPreferences(prefs)}
+        </pre>
+      ) : (
+        <p className="text-muted">No pins: all repositories have the default priority 500, the highest version wins.</p>
+      )}
+    </div>
+  );
+}
+
 // ─── Tab: Dependents ──────────────────────────────────────────────────────────
 function DependentsTab({ pv }) {
   const navigate  = useNavigate();
@@ -1271,6 +1321,7 @@ export default function ProjectVersionDetailPage() {
           { label: 'Builds',              path: `${base}/builds` },
           { label: 'Source Repositories', path: `${base}/repos` },
           { label: 'APT Sources',         path: `${base}/aptsources` },
+          { label: 'APT Preferences',     path: `${base}/aptpreferences` },
           { label: 'Dependents',          path: `${base}/dependents` },
         ].map(({ label, path }) => (
           <li className="nav-item" key={path}>
@@ -1286,6 +1337,7 @@ export default function ProjectVersionDetailPage() {
         <Route path="builds"     element={<BuildsTab pv={pv} />} />
         <Route path="repos"      element={<ReposTab pv={pv} />} />
         <Route path="aptsources" element={<AptSourcesTab pv={pv} />} />
+        <Route path="aptpreferences" element={<AptPreferencesTab pv={pv} />} />
         <Route path="dependents" element={<DependentsTab pv={pv} />} />
         <Route path="*"          element={<Navigate to={`${base}/info`} replace />} />
       </Routes>

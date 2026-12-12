@@ -193,6 +193,14 @@ export async function fetchAptSources(projectName, versionName, ci = false) {
   return res.text();
 }
 
+// APT preferences (apt_preferences(5)) for builds in the version: pins of an overlay over its base
+export async function fetchAptPreferences(projectName, versionName) {
+  const res = await fetch(apiUrl(`/api2/project/${projectName}/${versionName}/aptpreferences`),
+                          { credentials: 'same-origin' });
+  if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.detail || res.status); }
+  return res.text();
+}
+
 // ─── Base Mirrors ─────────────────────────────────────────────────────────────
 
 export async function fetchBaseMirrors(q = '') {
