@@ -94,6 +94,12 @@ if [ "$?" -ne 0 ]; then
   echo "E: Error getting apt preferences from $prefs_url" >&2
   exit 1
 fi
+# a molior without this endpoint answers with its web UI (index.html, status 200)
+if ! head -n 1 $prefs_file | grep -q '^# APT preferences'; then
+  rm -f $prefs_file
+  echo "E: $prefs_url did not return apt preferences (molior server too old?)" >&2
+  exit 1
+fi
 awk '/^Pin: release l=/ { sub(/^Pin: release l=/, ""); label = $0 }
      /^Pin-Priority:/ { print " - " label ": " $2; n++ }
      END { if (!n) print " - none" }' $prefs_file
