@@ -81,6 +81,22 @@ if [ "$?" -ne 0 ]; then
   exit 1
 fi
 cat /etc/apt/sources.list | sed -e '/^#/d' -e '/^$/d' -e 's/^/ - /'
+echo
+
+# pins of overlays over their base (apt_preferences, no pins outside overlays); the pins match the Release Label of
+# the repositories, which does not depend on the URL (no internal argument)
+log "Adding APT preferences:"
+prefs_url="$MOLIOR_SERVER/api2/project/$PROJECT/$PROJECTVERSION/aptpreferences"
+prefs_file=/etc/apt/preferences.d/molior-overlay.pref
+curl -fsS --max-time 30 "$prefs_url" > $prefs_file
+if [ "$?" -ne 0 ]; then
+  rm -f $prefs_file
+  echo "E: Error getting apt preferences from $prefs_url" >&2
+  exit 1
+fi
+awk '/^Pin: release l=/ { sub(/^Pin: release l=/, ""); label = $0 }
+     /^Pin-Priority:/ { print " - " label ": " $2; n++ }
+     END { if (!n) print " - none" }' $prefs_file
 
 for aptkey in $APT_KEYS
 do
