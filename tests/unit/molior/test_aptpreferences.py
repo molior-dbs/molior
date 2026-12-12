@@ -1,0 +1,138 @@
+"""
+Tests for the APT preferences of a projectversion (get_apt_preferences in molior/molior/core.py): in a build in an
+overlay, the overlay and the overlays below it outrank their base by their aptly Release Label
+(<prefix> <dist>); other projectversions get no pins.
+"""
+import importlib
+import pkgutil
+import re
+
+from unittest.mock import patch
+
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+import molior.model
+from molior.model.database import Base
+
+# all models, so that the relationships between them can be set up
+for _module in pkgutil.iter_modules(molior.model.__path__):
+    importlib.import_module("molior.model." + _module.name)
+from molior.model.project import Project  # noqa: E402
+from molior.model.projectversion import ProjectVersion  # noqa: E402
+from molior.molior.core import get_apt_preferences  # noqa: E402
+
+
+@pytest.fixture
+def db():
+    """in-memory SQLite database (no foreign key checks: a loop or a missing base can be stored)"""
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    session = sessionmaker(bind=engine)()
+    yield session
+    session.close()
+
+
+@pytest.fixture
+def pv(db):
+    """pv(id, name, type, base id): a projectversion of project prod on base mirror trixie/13.5"""
+    mirror = ProjectVersion(id=1, name="13.5", project=Project(name="trixie", is_mirror=True))
+    prod = Project(name="prod")
+    db.add_all([mirror, prod])
+
+    def make(pv_id, name, pvtype="regular", base_id=None, with_basemirror=True):
+        version = ProjectVersion(id=pv_id, name=name, project=prod, basemirror=mirror if with_basemirror else None,
+                                 projectversiontype=pvtype, baseprojectversion_id=base_id)
+        db.add(version)
+        db.flush()
+        return version
+    return make
+
+
+def stanza(label, prio):
+    return f"\nPackage: *\nPin: release l={label}\nPin-Priority: {prio}\n"
+
+
+def header(name):
+    return f"# APT preferences for project prod {name}\n"
+
+
+def test_label(pv):
+    version = pv(2, "1.0")
+    assert version.get_apt_label() == "trixie/13.5/repos/prod/1.0 stable"
+    assert version.get_apt_label("unstable") == "trixie/13.5/repos/prod/1.0 unstable"
+
+
+def test_regular_has_no_pins(pv, db):
+    version = pv(2, "1.0")
+    assert get_apt_preferences(version, db) == header("1.0")
+
+
+def test_snapshot_has_no_pins(pv, db):
+    pv(2, "1.0")
+    snapshot = pv(3, "1.0.1", "snapshot", 2)
+    assert get_apt_preferences(snapshot, db) == header("1.0.1")
+
+
+def test_overlay(pv, db):
+    pv(2, "1.0")
+    overlay = pv(3, "custom", "overlay", 2)
+    result = get_apt_preferences(overlay, db)
+    assert result == (header("custom")
+                      + stanza("trixie/13.5/repos/prod/custom stable", 700)
+                      + stanza("trixie/13.5/repos/prod/custom unstable", 700))
+    assert "prod/1.0" not in result
+
+
+def test_overlay_chain(pv, db):
+    pv(2, "1.0")
+    pv(3, "ovl", "overlay", 2)
+    custom = pv(4, "custom", "overlay", 3)
+    result = get_apt_preferences(custom, db)
+    assert result == (header("custom")
+                      + stanza("trixie/13.5/repos/prod/custom stable", 700)
+                      + stanza("trixie/13.5/repos/prod/custom unstable", 700)
+                      + stanza("trixie/13.5/repos/prod/ovl stable", 690)
+                      + stanza("trixie/13.5/repos/prod/ovl unstable", 690))
+    assert "prod/1.0" not in result
+
+
+def test_floor(pv, db):
+    pv(2, "1.0")
+    overlays = [pv(i, f"o{i}", "overlay", i - 1 if i > 10 else 2) for i in range(10, 35)]
+    result = get_apt_preferences(overlays[-1], db)
+    priorities = [int(p) for p in re.findall(r"^Pin-Priority: (\d+)$", result, re.M)]
+    expected = [max(700 - 10 * i, 510) for i in range(25)]
+    assert priorities == [p for p in expected for _ in (0, 1)]
+    assert min(priorities) == 510
+
+
+def test_missing_base(pv, db):
+    overlay = pv(3, "custom", "overlay", 99)
+    result = get_apt_preferences(overlay, db)
+    assert result == (header("custom")
+                      + stanza("trixie/13.5/repos/prod/custom stable", 700)
+                      + stanza("trixie/13.5/repos/prod/custom unstable", 700))
+
+
+def test_loop(pv, db):
+    a = pv(3, "a", "overlay", 4)
+    pv(4, "b", "overlay", 3)
+    result = get_apt_preferences(a, db)
+    assert result == (header("a")
+                      + stanza("trixie/13.5/repos/prod/a stable", 700)
+                      + stanza("trixie/13.5/repos/prod/a unstable", 700)
+                      + stanza("trixie/13.5/repos/prod/b stable", 690)
+                      + stanza("trixie/13.5/repos/prod/b unstable", 690))
+    assert result.count("repos/prod/a ") == 2
+    assert result.count("repos/prod/b ") == 2
+
+
+def test_overlay_without_basemirror(pv, db):
+    pv(2, "1.0")
+    overlay = pv(3, "custom", "overlay", 2, with_basemirror=False)
+    with patch("molior.molior.core.logger") as logger:
+        result = get_apt_preferences(overlay, db)
+    assert result == header("custom")
+    logger.error.assert_called_once()
