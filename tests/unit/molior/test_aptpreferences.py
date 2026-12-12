@@ -136,3 +136,31 @@ def test_overlay_without_basemirror(pv, db):
         result = get_apt_preferences(overlay, db)
     assert result == header("custom")
     logger.error.assert_called_once()
+
+
+def router():
+    """the v2 projectversion router (fastapi is in the molior image, not in molior-base)"""
+    pytest.importorskip("fastapi")
+    from molior.fastapi.routers.v2 import projectversion as pv_router
+    return pv_router
+
+
+def test_endpoint_overlay(pv, db):
+    pv_router = router()
+    pv(2, "1.0")
+    overlay = pv(3, "custom", "overlay", 2)
+    with patch.object(pv_router, "resolve_projectversion", return_value=overlay) as resolve:
+        result = pv_router.get_aptpreferences("prod", "custom", db=db)
+    resolve.assert_called_once_with("prod", "custom", db)
+    assert result == get_apt_preferences(overlay, db)
+    assert "Pin-Priority: 700" in result
+
+
+def test_endpoint_unknown(db):
+    pv_router = router()
+    from fastapi import HTTPException
+    with patch.object(pv_router, "resolve_projectversion", return_value=None):
+        with pytest.raises(HTTPException) as err:
+            pv_router.get_aptpreferences("prod", "nope", db=db)
+    assert err.value.status_code == 400
+    assert err.value.detail == "projectversion not found"
