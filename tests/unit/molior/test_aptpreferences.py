@@ -164,3 +164,42 @@ def test_endpoint_unknown(db):
             pv_router.get_aptpreferences("prod", "nope", db=db)
     assert err.value.status_code == 400
     assert err.value.detail == "projectversion not found"
+
+
+def test_snapshot_of_overlay_in_chain(pv, db):
+    """a hotfix overlay on a release snapshot of an overlay: the snapshot holds the overlay's packages"""
+    pv(2, "1.0")
+    pv(3, "custom", "overlay", 2)
+    pv(4, "custom-r1", "snapshot", 3)
+    hotfix = pv(5, "r1-hotfix", "overlay", 4)
+    result = get_apt_preferences(hotfix, db)
+    assert result == (header("r1-hotfix")
+                      + stanza("trixie/13.5/repos/prod/r1-hotfix stable", 700)
+                      + stanza("trixie/13.5/repos/prod/r1-hotfix unstable", 700)
+                      + stanza("trixie/13.5/repos/prod/custom-r1 stable", 690)
+                      + stanza("trixie/13.5/repos/prod/custom-r1 unstable", 690)
+                      + stanza("trixie/13.5/repos/prod/custom stable", 680)
+                      + stanza("trixie/13.5/repos/prod/custom unstable", 680))
+    assert "repos/prod/1.0 " not in result
+
+
+def test_snapshot_of_regular_ends_chain(pv, db):
+    """an overlay on a release snapshot of a regular projectversion: the snapshot is the base, not pinned"""
+    pv(2, "1.0")
+    pv(3, "1.0-r1", "snapshot", 2)
+    hotfix = pv(4, "hotfix", "overlay", 3)
+    result = get_apt_preferences(hotfix, db)
+    assert result == (header("hotfix")
+                      + stanza("trixie/13.5/repos/prod/hotfix stable", 700)
+                      + stanza("trixie/13.5/repos/prod/hotfix unstable", 700))
+
+
+def test_label_matches_publish_name(pv):
+    """the pins only work if the label is the Release Label aptly derives from the publish name"""
+    from molior.molior import debianrepository
+    version = pv(2, "1.0")
+    with patch.object(debianrepository, "get_aptly_connection"), patch.object(debianrepository, "Configuration"):
+        repo = debianrepository.DebianRepository("trixie", "13.5", "prod", "1.0", ["amd64"])
+    # aptly: '_' in the publish name is '/' in the prefix; without a Label it uses '<prefix> <distribution>'
+    for dist in repo.DISTS:
+        assert version.get_apt_label(dist) == "{} {}".format(repo.publish_name.replace("_", "/"), dist)
