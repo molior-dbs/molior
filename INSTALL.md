@@ -57,7 +57,7 @@ make create-cluster
 ```
 
 This sets up:
-- A local image registry at `k3d-molior-registry:5000`
+- A local image registry at `k3d-molior-registry:5000` (`5001` on macOS, where the AirPlay Receiver holds port 5000)
 - A k3d cluster named `molior`
 - Port `8000` → Molior web UI
 - Port `8080` → Aptly repository
@@ -66,7 +66,7 @@ Another name: `make create-cluster K3D_CLUSTER=local` creates the cluster `local
 Pass the same `K3D_CLUSTER` to all Local Development targets.
 
 Other host ports, e.g. for a second cluster next to an existing one: `K3D_WEB_PORT` (default 8000), `K3D_APTLY_PORT`
-(8080) and `K3D_REGISTRY_PORT` (5000, also the registry port inside the cluster). Pass them to all Local Development
+(8080) and `K3D_REGISTRY_PORT` (5000, 5001 on macOS, also the registry port inside the cluster). Pass them to all Local Development
 targets too.
 
 `make create-cluster` does not change the current kubectl context. Switch to the new cluster before the next steps:
