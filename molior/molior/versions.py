@@ -19,10 +19,10 @@ async def version_lower(version, other):
     return await process.wait() == 0
 
 
-def latest_release_version(session, projectversion_id, sourcerepository_id=None, sourcename=None,
-                           exclude_parent_id=None):
+def latest_release_build(session, projectversion_id, sourcerepository_id=None, sourcename=None,
+                         exclude_parent_id=None):
     """
-    Returns the version of the latest release deb build (by id, any state) of a source in a projectversion, or None.
+    Returns the latest release deb build (by id, any state) of a source in a projectversion, or None.
 
     The source is the source repository; uploaded builds have none and are matched by the source name.
     exclude_parent_id: the deb builds of this source build are skipped (the upload in progress).
@@ -36,7 +36,14 @@ def latest_release_version(session, projectversion_id, sourcerepository_id=None,
         query = query.filter(Build.sourcename == sourcename)
     if exclude_parent_id is not None:
         query = query.filter(or_(Build.parent_id.is_(None), Build.parent_id != exclude_parent_id))
-    previous = query.order_by(Build.id.desc()).first()
+    return query.order_by(Build.id.desc()).first()
+
+
+def latest_release_version(session, projectversion_id, sourcerepository_id=None, sourcename=None,
+                           exclude_parent_id=None):
+    """Returns the version of the latest release deb build of a source in a projectversion (latest_release_build)."""
+    previous = latest_release_build(session, projectversion_id, sourcerepository_id=sourcerepository_id,
+                                    sourcename=sourcename, exclude_parent_id=exclude_parent_id)
     return previous.version if previous else None
 
 
@@ -51,59 +58,94 @@ async def older_version(session, version, projectversion_id, sourcerepository_id
 
 
 RERELEASE_SUFFIX = re.compile(r"\+u([0-9]+)$")
+CI_SUFFIX = re.compile(r"\+git[0-9]{14}\.[0-9a-f]+$")
 COMMIT_HASH = re.compile(r"^[0-9a-f]{40}$")
 
 
 def rerelease_version(version, taken):
     """
-    The version of a re-release of version: version with the suffix +u<N>, N the lowest number from 1 on that is not
-    in taken (the versions of all builds of the source: source packages are unique). A re-release of a re-release
-    counts on from the original version (1.0+u1 -> 1.0+u2). Sorts after the version and before the next one
-    (1.0 < 1.0+u1 < 1.0.1, 1.0-1 < 1.0-1+u1 < 1.0-1.1 < 1.0-2, 1.0~beta1 < 1.0~beta1+u1 < 1.0~beta2), also with the
-    CI suffix (1.0+u1 < 1.0+u1+git... < 1.0.1). Not before a next version that only appends a number to a version
-    ending in a letter: 1.0+dfsg+u1 > 1.0+dfsg1 (no suffix can sort before it).
+    The version of a re-release of version: version with the suffix +u<N>, N one higher than the highest N of
+    version+u<N> in taken (the versions of all builds of the source: source packages are unique), also of their CI
+    builds (version+u<N>+git...). A re-release of a re-release counts on from the original version (1.0+u1 ->
+    1.0+u2). Sorts after the version and before the next one (1.0 < 1.0+u1 < 1.0.1, 1.0-1 < 1.0-1+u1 < 1.0-1.1 <
+    1.0-2, 1.0~beta1 < 1.0~beta1+u1 < 1.0~beta2), also with the CI suffix (1.0+u1 < 1.0+u1+git... < 1.0.1). Not before
+    a next version that only appends a number to a version ending in a letter: 1.0+dfsg+u1 > 1.0+dfsg1 (no suffix can
+    sort before it).
     """
     base = RERELEASE_SUFFIX.sub("", version)
-    n = 1
-    while f"{base}+u{n}" in taken:
-        n += 1
-    return f"{base}+u{n}"
+    pattern = re.compile(re.escape(base) + r"\+u([0-9]+)(\+git.*)?$")
+    numbers = [int(m.group(1)) for m in (pattern.match(t) for t in taken) if m]
+    return f"{base}+u{max(numbers, default=0) + 1}"
+
+
+def taken_versions(session, repo, sourcename):
+    """The versions (built and forced) of all builds of the source, in all projectversions."""
+    taken = set()
+    for version, forced in session.query(Build.version, Build.force_version).filter(
+            or_(Build.sourcerepository_id == repo.id, Build.sourcename == sourcename)):
+        taken.update(v for v in (version, forced) if v)
+    return taken
+
+
+def outdated_deb(session, projectversion, repo, **filters):
+    """The latest outdated deb build of the repository in the projectversion with the given column values, or None."""
+    return session.query(Build).filter_by(buildtype="deb", projectversion_id=projectversion.id,
+                                          sourcerepository_id=repo.id, outdated=True, **filters) \
+                               .order_by(Build.id.desc()).first()
+
+
+def rerelease_candidate(repo, build, is_ci):
+    """A candidate of rerelease_candidates for the deb build, skipped without a commit hash."""
+    candidate = {"repository": repo, "sourcename": build.sourcename, "version": build.version, "commit": build.git_ref,
+                 "is_ci": is_ci, "ci_branch": build.ci_branch if is_ci else None, "new_version": None,
+                 "force_version": None, "skipped": None}
+    if not build.git_ref or not COMMIT_HASH.match(build.git_ref):
+        candidate["skipped"] = f"no commit hash (git ref: {build.git_ref or 'none'})"
+    return candidate
 
 
 def rerelease_candidates(session, projectversion):
     """
-    The latest release builds of the repositories of the projectversion with an outdated deb build, as a list of
-    dicts: repository, sourcename, version, commit, new_version, and skipped (None, or why it cannot be
-    re-released). Outdated are successful builds and builds that are scheduled, building or (waiting for) publishing
-    (OUTDATED_STATES); a latest version that failed or has not started yet has no outdated deb build, so an older
-    outdated version is not re-released (a lower version than the latest is refused anyway). A re-release builds the
-    exact commit of the build: builds without a commit hash (old builds with a tag name or no git ref) are skipped.
-    Uploaded builds (no repository) are not included.
+    The builds a re-release of the out of date builds of the projectversion builds again, as a list of dicts:
+    repository, sourcename, version, commit, is_ci, ci_branch (CI builds), new_version (the version shown),
+    force_version (the version to build, CI builds: PrepareBuilds adds the CI suffix), and skipped (None, or why it
+    cannot be re-released: builds without a commit hash, old builds with a tag name or no git ref). Each build is
+    built from its exact commit. Uploaded builds (no repository) are not included.
+    Per repository, each at most once (not once per architecture):
+    - release: the latest release version (latest_release_build), if a deb build of it is outdated (OUTDATED_STATES:
+      successful, scheduled, building, (waiting for) publishing; a latest version that failed or has not started
+      yet is not outdated, an older version is not re-released). Built as <version>+u<N> (rerelease_version).
+    - CI: the latest CI version built after the latest release build, if a deb build of it is outdated. CI builds
+      before the latest release are not re-released, the release replaced them. A CI build of the latest release
+      version (<version>+git...) is built as a CI build of the re-released version (<version>+u<N>+git...), so it
+      stays newer than the re-release; a CI build of another version as a new CI build of that version.
     """
     candidates = []
     for repo in sorted(projectversion.sourcerepositories, key=lambda r: r.name):
-        version = latest_release_version(session, projectversion.id, sourcerepository_id=repo.id)
-        if not version:
-            continue
-        outdated = session.query(Build).filter(Build.buildtype == "deb",
-                                               Build.is_ci.isnot(True),
-                                               Build.projectversion_id == projectversion.id,
-                                               Build.sourcerepository_id == repo.id,
-                                               Build.version == version,
-                                               Build.outdated.is_(True)).order_by(Build.id.desc()).first()
-        if not outdated:
-            continue
-        sourcename = outdated.sourcename
-        commit = outdated.git_ref
-        candidate = {"repository": repo, "sourcename": sourcename, "version": version, "commit": commit,
-                     "new_version": None, "skipped": None}
-        if not commit or not COMMIT_HASH.match(commit):
-            candidate["skipped"] = f"no commit hash (git ref: {commit or 'none'})"
-        else:
-            taken = set()
-            for v, forced in session.query(Build.version, Build.force_version).filter(
-                    or_(Build.sourcerepository_id == repo.id, Build.sourcename == sourcename)):
-                taken.update(x for x in (v, forced) if x)
-            candidate["new_version"] = rerelease_version(version, taken)
-        candidates.append(candidate)
+        latest = latest_release_build(session, projectversion.id, sourcerepository_id=repo.id)
+        released = {}  # the release version -> its re-released version
+        build = latest and outdated_deb(session, projectversion, repo, is_ci=False, version=latest.version)
+        if build:
+            candidate = rerelease_candidate(repo, build, is_ci=False)
+            if not candidate["skipped"]:
+                new_version = rerelease_version(build.version, taken_versions(session, repo, build.sourcename))
+                candidate["new_version"] = candidate["force_version"] = new_version
+                released[build.version] = new_version
+            candidates.append(candidate)
+
+        latest_ci = session.query(Build).filter(Build.buildtype == "deb",
+                                                Build.is_ci.is_(True),
+                                                Build.projectversion_id == projectversion.id,
+                                                Build.sourcerepository_id == repo.id,
+                                                Build.id > (latest.id if latest else 0)) \
+                                        .order_by(Build.id.desc()).first()
+        build = latest_ci and outdated_deb(session, projectversion, repo, is_ci=True, version=latest_ci.version)
+        if build:
+            candidate = rerelease_candidate(repo, build, is_ci=True)
+            if not candidate["skipped"]:
+                base = CI_SUFFIX.sub("", build.version)
+                base = released.get(base, base)
+                candidate["force_version"] = base
+                candidate["new_version"] = f"{base}+git<timestamp>.{build.git_ref[:6]}"
+            candidates.append(candidate)
     return candidates

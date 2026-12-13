@@ -63,9 +63,9 @@ def repo(db):
     return repo
 
 
-def deb(db, pv, version, repo=None, state="successful", is_ci=False, sourcename="pkg"):
+def deb(db, pv, version, repo=None, state="successful", is_ci=False, sourcename="pkg", architecture="amd64"):
     build = Build(buildtype="deb", buildstate=state, version=version, sourcename=sourcename, is_ci=is_ci,
-                  sourcerepository=repo, projectversion=pv, architecture="amd64")
+                  sourcerepository=repo, projectversion=pv, architecture=architecture)
     db.add(build)
     db.commit()
     return build
@@ -147,8 +147,9 @@ COMMIT = "f2b79d9282f7095acfa5c3d537148f0ad77f6aee"
     ("1.0-1", set(), "1.0-1+u1"),
     ("1.0-1", {"1.0-1+u1"}, "1.0-1+u2"),
     ("1.0-1+u1", {"1.0-1+u1"}, "1.0-1+u2"),
-    ("1.0-1+u2", {"1.0-1+u2"}, "1.0-1+u1"),
+    ("1.0-1+u2", {"1.0-1+u2"}, "1.0-1+u3"),
     ("1.0~beta47", {"1.0~beta47+u1", "1.0~beta47+u2"}, "1.0~beta47+u3"),
+    ("1.0", {"1.0+u1+git20260101120000.abcdef", "1.0.1+u3"}, "1.0+u2"),
 ])
 def test_rerelease_version(version, taken, expected):
     assert rerelease_version(version, taken) == expected
@@ -164,8 +165,9 @@ def test_rerelease_version_sorts_between(version, newer):
     assert asyncio.run(version_lower(rerelease, newer))
 
 
-def outdated_deb(db, pv, repo, version, git_ref=COMMIT, outdated=True, state="successful"):
-    build = deb(db, pv, version, repo, state=state)
+def outdated_deb(db, pv, repo, version, git_ref=COMMIT, outdated=True, state="successful", is_ci=False,
+                 architecture="amd64"):
+    build = deb(db, pv, version, repo, state=state, is_ci=is_ci, architecture=architecture)
     build.git_ref = git_ref
     build.outdated = outdated
     db.commit()
@@ -177,6 +179,7 @@ def test_rerelease_candidates(db, pv, repo):
     db.commit()
     outdated_deb(db, pv, repo, "1.0", outdated=False)
     outdated_deb(db, pv, repo, "1.1", state="building")
+    outdated_deb(db, pv, repo, "1.1", architecture="arm64")    # one candidate for all architectures
     other_pv = ProjectVersion(name="2", project=pv.project)
     db.add(other_pv)
     db.commit()
@@ -225,3 +228,18 @@ def test_rerelease_needs_the_commit_hash(db, pv, repo):
     [candidate] = rerelease_candidates(db, pv)
     assert candidate["new_version"] is None
     assert candidate["skipped"] == "no commit hash (git ref: v1.0)"
+
+
+def test_rerelease_ci_build(db, pv, repo):
+    pv.sourcerepositories.append(repo)
+    db.commit()
+    ci = "a" * 40
+    outdated_deb(db, pv, repo, "1.0+git20260101120000.aaaaaa", git_ref="b" * 40, is_ci=True)  # before the release
+    outdated_deb(db, pv, repo, "1.0")
+    for architecture in ("amd64", "arm64"):
+        outdated_deb(db, pv, repo, "1.0+git20260201120000.aaaaaa", git_ref=ci, is_ci=True, architecture=architecture)
+    release, ci_build = rerelease_candidates(db, pv)
+    assert (release["is_ci"], release["force_version"]) == (False, "1.0+u1")
+    # a CI build of the re-released version: newer than 1.0+u1
+    assert (ci_build["is_ci"], ci_build["commit"], ci_build["force_version"], ci_build["new_version"]) == \
+        (True, ci, "1.0+u1", "1.0+u1+git<timestamp>.aaaaaa")

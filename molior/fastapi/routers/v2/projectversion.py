@@ -856,7 +856,7 @@ async def retry_projectversion_builds(
 def _rerelease_data(candidate):
     return {"repository_id": candidate["repository"].id, "repository": candidate["repository"].url,
             "sourcename": candidate["sourcename"], "version": candidate["version"],
-            "commit": candidate["commit"], "new_version": candidate["new_version"],
+            "commit": candidate["commit"], "is_ci": candidate["is_ci"], "new_version": candidate["new_version"],
             "skipped": candidate["skipped"]}
 
 
@@ -876,7 +876,7 @@ def list_rerelease(
     current_user: CurrentUser = Depends(require_role("owner")),
     db: Session = Depends(get_db),
 ):
-    """The out of date builds a re-release would build again, with their new version (+u<N>)."""
+    """The out of date builds a re-release would build again, with their new version (rerelease_candidates)."""
     pv = _rerelease_pv(project_id, projectversion_id, db)
     return {"results": [_rerelease_data(c) for c in rerelease_candidates(db, pv)]}
 
@@ -889,9 +889,10 @@ async def rerelease_builds(
     db: Session = Depends(get_db),
 ):
     """
-    Builds the latest release of each repository with an outdated deb build again for this projectversion, from the
-    exact commit of that build, as version <version>+u<N> (rerelease_candidates). Uses the build trigger with a
-    version (POST /api/build): PrepareBuilds writes the version to debian/changelog.
+    Builds the out of date builds of this projectversion again (rerelease_candidates): per repository the latest
+    release as <version>+u<N> and the latest CI build after it as a new CI build, each from the exact commit of the
+    build. Uses the build trigger with a version (POST /api/build): PrepareBuilds writes the version to
+    debian/changelog (CI builds: plus the CI suffix).
     """
     if maintenance_active(db):
         raise HTTPException(status_code=503, detail="Maintenance Mode")
@@ -902,15 +903,16 @@ async def rerelease_builds(
         if candidate["skipped"]:
             continue
         repo = candidate["repository"]
+        is_ci = candidate["is_ci"]
         build = Build(
-            version=None, git_ref=candidate["commit"], ci_branch=None, is_ci=False, sourcename=repo.name,
-            buildstate="new", buildtype="build", title="Molior Build", sourcerepository=repo, maintainer=None,
-            targets=array2db([f"{pv.project.name}/{pv.name}"]), force_ci=False, force_release=True,
-            force_version=candidate["new_version"], requested_by=current_user.username,
+            version=None, git_ref=candidate["commit"], ci_branch=candidate.get("ci_branch"), is_ci=is_ci,
+            sourcename=repo.name, buildstate="new", buildtype="build", title="Molior Build", sourcerepository=repo,
+            maintainer=None, targets=array2db([f"{pv.project.name}/{pv.name}"]), force_ci=is_ci,
+            force_release=not is_ci, force_version=candidate["force_version"], requested_by=current_user.username,
         )
         db.add(build)
         # one INSERT per build: SQLAlchemy sends several rows of one flush as one INSERT with VARCHAR parameters,
-        # which PostgreSQL refuses for the array columns (build.projectversions is integer[])
+        # which PostgreSQL refuses for the array columns (build.targets is varchar[])
         db.flush()
         builds.append(build)
     db.commit()

@@ -267,8 +267,9 @@ function RereleaseModal({ pv, onClose }) {
             {rows?.length > 0 && (
               <>
                 <p className="mb-2">
-                  The latest release of these repositories was built on mirrors updated since. They are built again
-                  for <strong>{pv.project_name}/{pv.name}</strong> from the same commit, with a new version:
+                  These builds (the latest release and the latest CI build of each repository) were built on mirrors
+                  updated since. They are built again for <strong>{pv.project_name}/{pv.name}</strong> from the same
+                  commit, with a new version:
                 </p>
                 <table className="table table-sm mb-0" style={{ fontSize: 13 }}>
                   <thead>
@@ -276,8 +277,8 @@ function RereleaseModal({ pv, onClose }) {
                   </thead>
                   <tbody>
                     {rows.map(r => (
-                      <tr key={r.repository_id} className={r.skipped ? 'text-muted' : ''}>
-                        <td>{r.sourcename}</td>
+                      <tr key={`${r.repository_id}-${r.is_ci}`} className={r.skipped ? 'text-muted' : ''}>
+                        <td>{r.sourcename}{r.is_ci && <span className="badge bg-secondary ms-1">CI</span>}</td>
                         <td>{r.version}</td>
                         <td>{r.skipped ? <em>skipped: {r.skipped}</em> : <strong>{r.new_version}</strong>}</td>
                         <td className="font-monospace">{r.skipped ? '' : r.commit.slice(0, 12)}</td>
