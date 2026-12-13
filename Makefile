@@ -95,8 +95,7 @@ create-cluster:  ## Create the cluster and its registry (web UI http://localhost
 		--registry-use $(K3D_REGISTRY):$(K3D_REGISTRY_PORT) \
 		--port "$(K3D_WEB_PORT):30080@server:0" \
 		--port "$(K3D_APTLY_PORT):30088@server:0" \
-		--k3s-arg "--disable=traefik@server:0" \
-		--k3s-arg "--disable=metrics-server@server:0"
+		--k3s-arg "--disable=traefik@server:0"
 
 docker-image-base:
 	@test -z "$$( $(DOCKERCMD) inspect molior-base:dev 2>/dev/null )" || (echo Building base docker image...; \
