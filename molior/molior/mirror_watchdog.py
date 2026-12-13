@@ -6,9 +6,12 @@ previous check (the first check one interval after molior started or after the m
 automatically), daily (1440) at 03:00 local time. A check reads the Date of the InRelease (or Release) file of the
 mirror source, as the update does, and starts a mirror update build if it differs from the last update.
 
-Only a ready rolling mirror (not locked) without a queued or running mirror build is updated. A mirror in an error
-state and an external repository are not updated automatically. In maintenance mode the watchdog only sleeps (no
-mirror query, no check, no log); after it every mirror starts a new interval.
+Only a mirror without a queued or running mirror build is checked. A ready rolling mirror (not locked) is updated
+when its source has a new release. A failed mirror (state new, init_error or error) gets a new mirror build at each
+check, without comparing the release date (last_update is the time of the last successful update), so that a failing
+mirror does not stop silently: each attempt is in the build list. An external repository is not updated
+automatically. In maintenance mode the watchdog only sleeps (no mirror query, no check, no log); after it every mirror
+starts a new interval.
 """
 import asyncio
 
@@ -18,7 +21,7 @@ from ..logger import logger
 from ..model.database import Session
 from ..model.build import Build
 from ..model.metadata import maintenance_active
-from ..model.mirror import MirrorVersion
+from ..model.mirror import MIRROR_RETRY_STATES, MirrorVersion, mirror_can_update
 from ..model.projectversion import ProjectVersion
 from .mirror_update import start_mirror_update
 from .aptly_mirror import fetch_mirror_release_date
@@ -61,16 +64,23 @@ def autoupdate_mirrors(session):
 
 
 async def check_mirror(mirror_id):
-    """Starts the update of the mirror if its source has a new release. Returns True if an update was started."""
+    """
+    Starts the update of the mirror if its source has a new release, or a new init or update of a failed mirror.
+    Returns True if an update was started.
+    """
     with Session() as session:
         mirror = session.query(ProjectVersion).filter(ProjectVersion.id == mirror_id).first()
         if not mirror or not mirror.mirror_url or mirror.is_deleted or mirror.external_repo:
             return False
         name = "{}/{}".format(mirror.project.name, mirror.name)
-        if mirror.is_locked or mirror.mirror_state != "ready" or mirror_busy(session, mirror_id):
+        if not mirror_can_update(mirror) or mirror_busy(session, mirror_id):
             logger.info("mirror watchdog: %s not checked (state %s%s)", name, mirror.mirror_state,
                         ", locked" if mirror.is_locked else "")
             return False
+        if mirror.mirror_state in MIRROR_RETRY_STATES:
+            logger.info("mirror watchdog: %s is in state %s, starting it again", name, mirror.mirror_state)
+            await start_mirror_update(session, mirror)
+            return True
         url, dist = mirror.mirror_url, mirror.mirror_distribution
 
     release_date = await fetch_mirror_release_date(url, dist)

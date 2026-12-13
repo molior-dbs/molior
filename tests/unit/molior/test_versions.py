@@ -2,8 +2,8 @@
 Prevents building older versions (molior/molior/versions.py), used for the builds from git (CreateBuilds) and the
 external uploads (_finalize_extbuild).
 
-A release build of a version lower than the latest release deb build of the same source in a projectversion is
-refused, also if that build failed. CI builds are not checked and do not count.
+A build (release or CI) of a version lower than the latest release deb build of the same source in a projectversion
+is refused, also if that build failed. CI builds do not count as the latest build.
 
 Runs on an in-memory SQLite database, the versions are compared with dpkg.
 """

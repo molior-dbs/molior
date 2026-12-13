@@ -295,16 +295,28 @@ This lets developers test every change as an installable package without affecti
 Rules that protect releases:
 
 - The same version is built only once. A second trigger for an already built version reuses the existing result.
-- A version lower than one already released in the same project version is refused.
+- A version lower than one already released in the same project version is refused, for release and CI builds
+  (a CI build of `1.0` after the release `1.1` is refused; CI builds do not count as released).
 - Locked versions receive no builds.
 
 Builds are triggered:
 
 - by adding a repository to a version (latest release tag),
 - by "build latest" on a repository,
-- by a git hook or CI system through the API, for a branch, commit or tag,
+- by a git hook or CI system through the API, for a branch, commit or tag (see below),
 - by copying a version with "rebuild latest releases",
 - by uploading prebuilt packages to a version (external build).
+
+A trigger through the API or the "Trigger build" dialog can choose the kind of build and the version:
+
+- **type** `release` or `ci` sets the kind of build, independent of the git tag. Without a type the git state decides
+  as above. The 1.4 flag `force_ci` means `ci` (with a git ref only, as in 1.4).
+- **version** builds another version than the one in `debian/changelog`: molior writes a changelog entry for it
+  ("Build of version X, triggered by user") in the build. It must be a valid Debian version. A version without a type
+  is a release build; a CI build adds its suffix to the given version. The built version (with the CI suffix) must be
+  newer than the last release build of the repository in each target project version, so a CI build of the released
+  version X (X+git...) is allowed. A source package of that version that was already built is reused.
+- Without a git ref the latest tag is built, for the project versions in `debian/molior.yml`.
 
 ### 6.4 What happens when a build runs
 

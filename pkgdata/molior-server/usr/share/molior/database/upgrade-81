@@ -1,0 +1,12 @@
+#!/bin/sh
+
+# build.force_release, build.force_version, build.requested_by: the arguments of a top build triggered with
+# type=release and/or a version (POST /api/build), kept for the start from the database like targets and force_ci.
+
+psql -v ON_ERROR_STOP=1 molior <<EOSQL
+
+ALTER TABLE build ADD COLUMN force_release boolean DEFAULT false;
+ALTER TABLE build ADD COLUMN force_version character varying;
+ALTER TABLE build ADD COLUMN requested_by character varying;
+
+EOSQL

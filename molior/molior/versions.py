@@ -1,6 +1,7 @@
 """
-Prevents building older versions: a release build of a version lower than the latest release deb build of the same
-source in a projectversion is refused, also if that build failed. CI builds are not checked and do not count.
+Prevents building older versions: a build (release or CI) of a version lower than the latest release deb build of the
+same source in a projectversion is refused, also if that build failed. CI builds do not count as the latest build, so
+a release of a version after its CI builds is allowed.
 """
 import asyncio
 

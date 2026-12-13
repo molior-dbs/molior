@@ -5,26 +5,15 @@ The mirror test creates a base mirror that does not exist (host in .invalid), it
 uses a ready base mirror of the valid-1.4 suite (a project version needs a ready base mirror) and a repository that
 does not exist (host in .invalid), the clone fails at once. The deb build test uses a deb build of the valid-1.4
 suite, which runs before."""
-import os
 import re
-import subprocess
 import time
 import uuid
 
 import pytest
 
-from moliortest import Api, ADMIN_PASSWORD, ready_basemirror
+from moliortest import Api, ADMIN_PASSWORD, build_log, ready_basemirror
 
-NAMESPACE = os.environ.get("MOLIOR_NAMESPACE", "molior")
 TITLE = re.compile(r"\| molior: (.+?) +\w{3}, \d")
-
-
-def build_log(build_id):
-    """the build log, read in the molior container (1.5 serves no build log file over HTTP)"""
-    return subprocess.run(
-        ["kubectl", "-n", NAMESPACE, "exec", "deploy/molior", "-c", "molior-server", "--",
-         "cat", f"/var/lib/molior/buildout/{int(build_id)}/build.log"],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60, check=True, text=True).stdout
 
 
 def titles(build_id, last, timeout=60):
