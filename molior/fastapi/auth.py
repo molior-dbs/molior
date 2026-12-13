@@ -334,7 +334,7 @@ def check_maintenance(
     """
     In maintenance mode only administrators change anything: the other callers get HTTP 503 for every request that
     is not a read. The work already started is finished by the workers. Not used on login, logout and the internal
-    endpoints of the build jobs (upload, build log). The build triggers (POST /api/build, extbuild, S3 publishing)
+    endpoints of the build jobs (upload, build log). The build triggers (POST /api/build, extbuild, S3 publishing, re-release)
     are refused for everyone in maintenance mode.
     """
     if request.method in READ_METHODS or (current_user and current_user.is_admin):

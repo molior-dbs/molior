@@ -244,3 +244,18 @@ export async function retryProjectVersionBuilds(projectName, versionName) {
   if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.detail || res.status); }
   return res.json();
 }
+
+export async function fetchRereleaseBuilds(projectName, versionName) {
+  // GET: the out of date builds a re-release builds again, with their new version (+u<N>)
+  const res = await fetch(apiUrl(`/api2/project/${projectName}/${versionName}/rerelease`), { credentials: 'same-origin' });
+  if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.detail || res.status); }
+  return res.json();
+}
+
+export async function rereleaseBuilds(projectName, versionName) {
+  const res = await fetch(apiUrl(`/api2/project/${projectName}/${versionName}/rerelease`), {
+    method: 'POST', credentials: 'same-origin',
+  });
+  if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.detail || res.status); }
+  return res.json();
+}
