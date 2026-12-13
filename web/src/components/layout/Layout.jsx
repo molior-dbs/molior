@@ -39,6 +39,7 @@ const NAV_ITEMS = [
 
 const ADMIN_ITEMS = [
   { path: '/admin',    icon: 'bi-clipboard-data',   label: 'Admin'    },
+  { path: '/nodes',    icon: 'bi-cpu',              label: 'Nodes'    },
   { path: '/about',    icon: 'bi-chat-square-dots', label: 'About'    },
 ];
 

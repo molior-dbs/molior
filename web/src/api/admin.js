@@ -90,3 +90,9 @@ export async function deleteToken(id) {
     throw new Error(err.detail || err.error || String(res.status));
   }
 }
+
+// ── Nodes ────────────────────────────────────────────────────────────────────
+// the nodes of the build backend (Kubernetes) with their build pods, usage from metrics-server if installed
+export async function fetchNodes() {
+  return request('GET', apiUrl('/api/nodes?page_size=1000'));
+}
