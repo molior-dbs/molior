@@ -21,7 +21,7 @@ from ..model.metadata import maintenance_active
 from ..model.mirror import MirrorVersion
 from ..model.projectversion import ProjectVersion
 from .mirror_update import start_mirror_update
-from .worker_aptly import fetch_mirror_release_date
+from .aptly_mirror import fetch_mirror_release_date
 
 # update intervals in minutes offered in the web UI; DAILY is checked once a day at DAILY_AT
 UPDATE_INTERVALS = (30, 60, 1440)

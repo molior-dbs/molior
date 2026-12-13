@@ -29,7 +29,7 @@ from ....model.sourepprover import SouRepProVer
 from ....model.sourcerepository import SourceRepository
 from ....model.user import User
 from ....model.userrole import UserRole, USER_ROLES
-from ....molior.queues import enqueue_aptly
+from ....molior.scheduler import scheduler
 from ....tools import array2db, db2array, escape_for_like, is_name_valid, parse_int
 
 router = APIRouter(prefix="/api2", tags=["projects"])
@@ -192,11 +192,8 @@ async def create_project_version(
         db.add(pdep)
         db.commit()
 
-    await enqueue_aptly({"init_repository": [
-        bm.project.name, bm.name,
-        projectversion.project.name, projectversion.name,
-        body.architectures, [],
-    ]})
+    await scheduler.init_repository(bm.project.name, bm.name, projectversion.project.name, projectversion.name,
+                                    body.architectures, [])
     return {"id": projectversion.id, "name": projectversion.name}
 
 
@@ -671,10 +668,7 @@ async def import_projectversion(
 
     db.commit()
 
-    await enqueue_aptly({"init_repository": [
-        bm.project.name, bm.name,
-        projectversion.project.name, projectversion.name,
-        architectures, [],
-    ]})
+    await scheduler.init_repository(bm.project.name, bm.name, projectversion.project.name, projectversion.name,
+                                    architectures, [])
 
     return {"projectversion": projectversion.data(), "sourcerepositories": sourcerepositories}

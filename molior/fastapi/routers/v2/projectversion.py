@@ -35,8 +35,10 @@ from ....model.sourcerepository import SourceRepository
 from ....model.sourepprover import SouRepProVer
 from ....molior.configuration import Configuration
 from ....aptly.api import get_aptly_connection
-from ....molior.queues import buildlog, buildlogdone, buildlogtitle, enqueue_aptly, enqueue_task
+from ....molior.queues import buildlog, buildlogdone, buildlogtitle
+from ....molior.scheduler import scheduler
 from ....molior.versions import older_version
+from ....ops.deb_build import find_buildorder_repo, get_dependencies_recursive
 from ....tools import array2db, db2array, escape_for_like, is_name_valid
 
 # Session factory for background tasks (no request context / no get_db dependency)
@@ -47,6 +49,27 @@ router = APIRouter(prefix="/api2", tags=["projectversions"])
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+def _copy_dependants(db, pv, topbuilds):
+    """
+    The number of copied repositories waiting directly for each copied repository (build_after of their latest source
+    build, resolved as the scheduler does in the projectversion and its dependencies). Returns {repository id: count}.
+    topbuilds: (top build, source build) of the latest builds.
+    """
+    projectversion_ids = [pv.id]
+    get_dependencies_recursive(pv.dependencies, projectversion_ids)
+    copied = {topbuild.sourcerepository_id for topbuild, _ in topbuilds}
+    waiting = {}
+    resolved = {}
+    for topbuild, source in topbuilds:
+        for builddep in source.builddeps or []:
+            if builddep not in resolved:
+                resolved[builddep] = find_buildorder_repo(db, builddep, projectversion_ids)
+            repo = resolved[builddep]
+            if repo and repo.id in copied and repo.id != topbuild.sourcerepository_id:
+                waiting.setdefault(repo.id, set()).add(topbuild.sourcerepository_id)
+    return {repo_id: len(waiters) for repo_id, waiters in waiting.items()}
 
 
 def _latest_project_builds(db, projectversion_id):
@@ -141,13 +164,7 @@ def _do_overlay(name: str, projectversion_id: int, db: Session):
     db.add(overlay)
     db.commit()
 
-    bm = overlay.basemirror
-    await_enqueue = {"init_repository": [
-        bm.project.name, bm.name,
-        overlay.project.name, overlay.name,
-        db2array(overlay.mirror_architectures), [],
-    ]}
-    return overlay, await_enqueue
+    return overlay
 
 
 # ---------------------------------------------------------------------------
@@ -501,11 +518,14 @@ async def copy_projectversion(
     await log(f"I: CI builds: {'enabled' if body.cibuilds else 'disabled'}, retention: keep {retention_ok} successful"
               f" versions, failed builds {retention_fail} days\n")
 
-    trigger_builds = []
+    # the rebuilds are new top builds with the copy as target, the pickup starts them. They are committed after the
+    # init of the repositories is queued: the aptly queue runs it before their publish (order per projectversion)
+    builds = []
     if not body.buildlatest:
         await log("I: no rebuild of the latest versions requested, the new repository stays empty\n")
     else:
         await log("I: rebuilding the latest versions of the source repositories:\n")
+        topbuilds = []
         for latest_build in _latest_project_builds(db, pv.id):
             topbuild = latest_build.parent.parent
             if topbuild.sourcerepository is None:
@@ -513,24 +533,34 @@ async def copy_projectversion(
                 continue
             if topbuild.sourcerepository not in new_pv.sourcerepositories:
                 continue
+            topbuilds.append((topbuild, latest_build.parent))
+        # most dependants first: the ids follow this order, the pickup and the scheduler start builds in id order
+        # within a priority, so the builds that others wait for are built first
+        dependants = _copy_dependants(db, pv, topbuilds)
+        topbuilds.sort(key=lambda t: (-dependants.get(t[0].sourcerepository_id, 0), t[0].sourcename))
+        for topbuild, _ in topbuilds:
             build = Build(
                 version=topbuild.version, git_ref=topbuild.git_ref,
                 ci_branch=topbuild.ci_branch, is_ci=False, sourcename=topbuild.sourcename,
                 buildstate="new", buildtype="build", title="Molior Build",
                 sourcerepository=topbuild.sourcerepository, maintainer=None,
+                targets=array2db([f"{new_pv.project.name}/{new_pv.name}"]), force_ci=False,
             )
             db.add(build)
-            db.commit()
-            await build.build_added()
-            trigger_builds.append(build.id)
-            await log(f"I:   {topbuild.sourcename} {topbuild.version} (build #{build.id})\n")
-        if not trigger_builds:
+            db.flush()  # the id in this order
+            builds.append(build)
+        for build in builds:
+            count = dependants.get(build.sourcerepository_id, 0)
+            await log(f"I:   {build.sourcename} {build.version} (build #{build.id}, {count} waiting)\n")
+        if not builds:
             await log("I:   no successful builds found\n")
 
-    await enqueue_aptly({"init_repository": [
-        bm.project.name, bm.name, pv.project.name, body.name,
-        body.architectures, trigger_builds, copy_build.id,
-    ]})
+    trigger_builds = [build.id for build in builds]
+    await scheduler.init_repository(bm.project.name, bm.name, pv.project.name, body.name,
+                                    body.architectures, trigger_builds, copy_build.id)
+    db.commit()
+    for build in builds:
+        await build.build_added()
     return {"build_id": copy_build.id, "rebuild_ids": trigger_builds}
 
 
@@ -585,8 +615,10 @@ async def overlay_projectversion(
     pv = resolve_projectversion(project_id, projectversion_id, db)
     if not pv:
         raise HTTPException(status_code=400, detail="Projectversion not found")
-    overlay, enqueue_args = _do_overlay(body.name, pv.id, db)
-    await enqueue_aptly(enqueue_args)
+    overlay = _do_overlay(body.name, pv.id, db)
+    bm = overlay.basemirror
+    await scheduler.init_repository(bm.project.name, bm.name, overlay.project.name, overlay.name,
+                                    db2array(overlay.mirror_architectures), [])
     return {"id": overlay.id, "name": overlay.name}
 
 
@@ -667,12 +699,10 @@ async def snapshot_projectversion(
 
     db.commit()
 
-    await enqueue_aptly({"snapshot_repository": [
-        pv.basemirror.project.name, pv.basemirror.name,
-        pv.project.name, pv.name,
-        db2array(pv.mirror_architectures),
-        new_pv.name, new_pv.id, latest_debbuilds_ids,
-    ]})
+    await scheduler.snapshot_repository(pv.basemirror.project.name, pv.basemirror.name,
+                                        pv.project.name, pv.name,
+                                        db2array(pv.mirror_architectures),
+                                        new_pv.name, new_pv.id, latest_debbuilds_ids)
     return {"id": new_pv.id, "name": new_pv.name}
 
 
@@ -710,8 +740,8 @@ async def delete_projectversion(
     if forceremoval:
         if not current_user.is_admin:
             raise HTTPException(status_code=403, detail="Admin privileges required")
-        # abort all unfinished builds first, handled in order by the aptly worker
-        await enqueue_aptly({"abort_projectversion": [pv.id]})
+        # abort all unfinished builds first (the abort runs at once, the delete waits in the aptly queue)
+        await scheduler.abort_projectversion(pv.id)
     else:
         active = db.query(Build).filter(
             Build.projectversion_id == pv.id,
@@ -744,7 +774,7 @@ async def delete_projectversion(
     await delete_build.set_building()
     db.commit()
 
-    await enqueue_aptly({"delete_repository": [pv.id, delete_build.id]})
+    await scheduler.delete_repository(pv.id, delete_build.id)
     return {"build_id": delete_build.id}
 
 
@@ -763,7 +793,7 @@ async def abort_projectversion_builds(
     if not pv:
         raise HTTPException(status_code=400, detail="Projectversion not found")
     logger.info("aborting all builds of projectversion %d", pv.id)
-    await enqueue_aptly({"abort_projectversion": [pv.id]})
+    await scheduler.abort_projectversion(pv.id)
     return "Abort initiated"
 
 
@@ -803,9 +833,9 @@ async def retry_projectversion_builds(
     db.commit()
 
     for task in tasks:
-        await enqueue_task({"rebuild": task})
+        await scheduler.rebuild(*task)
     if debs:
-        await enqueue_task({"schedule": []})
+        await scheduler.schedule()
     logger.info("retrying %d deb and %d source builds of projectversion %d", len(debs), len(sources), pv.id)
     return {"deb_builds": len(debs), "source_builds": len(sources)}
 
@@ -959,7 +989,6 @@ async def add_repository(
     db: Session = Depends(get_db),
 ):
     from ....giturl import parse_git_url, GitUrlError
-    from ....molior.queues import enqueue_task
 
     if not body.url:
         raise HTTPException(status_code=400, detail="No URL received")
@@ -1019,9 +1048,10 @@ async def add_repository(
             sourcerepository=repo, maintainer=None,
         )
         db.add(build)
+        repo.set_cloning()  # with the top build: the pickup starts it when the clone has ended
         db.commit()
         await build.build_added()
-        await enqueue_task({"clone": [build.id, repo.id]})
+        await scheduler.clone(build.id, repo.id)
     elif body.startbuild:
         build = Build(
             version=None, git_ref=None, ci_branch=None, is_ci=None,
@@ -1031,7 +1061,7 @@ async def add_repository(
         db.add(build)
         db.commit()
         await build.build_added()
-        await enqueue_task({"buildlatest": [repo.id, build.id]})
+        await scheduler.pickup()  # builds the latest tag when the repository is ready
 
     return "SourceRepository added"
 
@@ -1179,13 +1209,13 @@ async def publish_s3(
     db.commit()
 
     if body.publish_s3 and not old_publish:
-        await enqueue_aptly({"publish_s3": [pv.id]})
+        await scheduler.publish_s3(pv.id)
     elif not body.publish_s3 and old_publish:
-        await enqueue_aptly({"remove_s3": [pv.id, old_endpoint, old_path]})
+        await scheduler.remove_s3(pv.id, old_endpoint, old_path)
     elif body.publish_s3 and old_publish:
         if old_endpoint != body.s3_endpoint or old_path != body.s3_path:
-            await enqueue_aptly({"remove_s3": [pv.id, old_endpoint, old_path]})
-            await enqueue_aptly({"publish_s3": [pv.id]})
+            await scheduler.remove_s3(pv.id, old_endpoint, old_path)
+            await scheduler.publish_s3(pv.id)
 
     return {"ok": True}
 
@@ -1445,7 +1475,7 @@ async def _finalize_extbuild(build_id, projectversion_id, srcbuild_id, files, ar
             await srcbuild.set_needs_publish()
             db.commit()
             await srcbuild.log("I: verifying source package\n")
-            await enqueue_aptly({"src_publish": [srcbuild.id]})
+            await scheduler.publish(srcbuild.id)
         else:
             await srcbuild.log("W: no source package to publish\n")
             await srcbuild.set_nothing_done()
@@ -1457,7 +1487,7 @@ async def _finalize_extbuild(build_id, projectversion_id, srcbuild_id, files, ar
             await deb.set_needs_publish()
             db.commit()
             await deb.log("I: verifying debian packages\n")
-            await enqueue_aptly({"publish": [deb.id]})
+            await scheduler.publish(deb.id)
 
     return True
 

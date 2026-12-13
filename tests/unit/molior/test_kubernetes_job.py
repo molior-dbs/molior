@@ -41,6 +41,7 @@ def backend():
         "molior.molior": MagicMock(),
         "molior.molior.configuration": MagicMock(),
         "molior.molior.queues": MagicMock(),
+        "molior.molior.scheduler": MagicMock(),
         "molior.tools": MagicMock(),
     }
     with patch.dict(sys.modules, stubs):
@@ -455,14 +456,18 @@ def finish(kube, ok, message):
         async def buildlog(build_id, msg):
             events.append(msg if msg is None else msg.strip())
 
-        async def enqueue_backend(msg):
-            events.append(msg)
+        class Scheduler:
+            async def build_succeeded(self, build_id):
+                events.append({"succeeded": build_id})
+
+            async def build_failed(self, build_id):
+                events.append({"failed": build_id})
 
         async def call(fn, *args):
             return fn(*args)
 
         kube.module.buildlog = buildlog
-        kube.module.enqueue_backend = enqueue_backend
+        kube.module.scheduler = Scheduler()
         kube.delete_job = delete_job
         ctx = {"job_name": "build-100", "log": asyncio.ensure_future(stream())}
         start = asyncio.get_running_loop().time()

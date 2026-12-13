@@ -33,7 +33,8 @@ from molior.model.mirror import Mirror, MirrorVersion  # noqa: E402
 from molior.model.project import Project  # noqa: E402
 from molior.model.projectversion import ProjectVersion  # noqa: E402
 from molior.fastapi.routers.v2 import mirror as mirror_router  # noqa: E402
-from molior.molior import worker_aptly  # noqa: E402
+from molior.molior import scheduler as scheduler_module  # noqa: E402
+from molior.molior import aptly_mirror  # noqa: E402
 
 NOW = datetime.now(timezone.utc)  # SQLite needs a datetime (the column default is the SQL now())
 ADMIN = SimpleNamespace(is_admin=True, username="admin")
@@ -78,12 +79,13 @@ def basemirror(db, state="ready", is_locked=False, chroots=(("amd64", 1), ("arm6
 
 def rebuild(db, user=ADMIN):
     enqueue_task = AsyncMock()
-    with patch.object(worker_aptly, "enqueue_task", enqueue_task), \
+    scheduler_module.scheduler.pickup_queued = False
+    with patch.object(scheduler_module, "enqueue_task", enqueue_task), \
          patch.object(Chroot, "get_mirror_url", lambda self: "http://aptly/trixie/13"), \
          patch.object(Chroot, "get_mirror_keys", lambda self: "http://aptly/molior.asc"), \
          patch("molior.model.build.buildlog_header"), patch("molior.model.build.notify", AsyncMock()), \
          patch("molior.model.build.buildlog", AsyncMock()), patch("molior.model.build.buildlogtitle", AsyncMock()), \
-         patch("molior.model.build.buildlogdone", AsyncMock()), patch.object(worker_aptly, "buildlog", AsyncMock()), \
+         patch("molior.model.build.buildlogdone", AsyncMock()), patch.object(aptly_mirror, "buildlog", AsyncMock()), \
          patch("molior.model.projectversion.notify", AsyncMock()):
         result = asyncio.run(mirror_router.rebuild_buildenv("trixie", "13", current_user=user, db=db))
     return result, enqueue_task
@@ -110,7 +112,9 @@ def test_rebuild_creates_a_new_mirror_build_with_new_chroot_builds(db, is_locked
     assert sorted((c.architecture, c.build_id) for c in chroots) == sorted((b.architecture, b.id) for b in chroot_builds)
     assert not any(c.ready for c in chroots)
     assert mirror.mirror_state == "updating"
-    assert sorted(c.args[0]["buildenv"][1] for c in enqueue_task.call_args_list) == sorted(b.id for b in chroot_builds)
+    # the pickup starts the scheduled chroot builds (max_parallel_chroots)
+    assert all(b.buildstate == "scheduled" for b in chroot_builds)
+    assert [repr(c.args[0]) for c in enqueue_task.call_args_list] == ["PickupTask()"]
 
 
 def test_rebuild_removes_duplicate_chroot_entries(db):

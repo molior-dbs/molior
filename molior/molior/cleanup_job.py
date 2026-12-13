@@ -7,7 +7,7 @@ from ..cron import WEEKDAYS, parse_time, run_weekly
 from ..logger import logger
 from ..model.database import Session
 from ..model.metadata import MetaData
-from .queues import enqueue_aptly
+from .scheduler import scheduler
 
 _task = None
 
@@ -47,7 +47,7 @@ def schedule_cleanup():
 
     global _task
     logger.info("cleanup job: every %s at %s", settings["cleanup_weekdays"], settings["cleanup_time"])
-    _task = asyncio.ensure_future(run_weekly(weekdays, at, lambda: asyncio.ensure_future(enqueue_aptly({"cleanup": []}))))
+    _task = asyncio.ensure_future(run_weekly(weekdays, at, lambda: asyncio.ensure_future(scheduler.cleanup())))
     return True
 
 

@@ -2,23 +2,25 @@
  * MaintenancePage — port of MaintenanceComponent + maintenance.html.
  *
  * Route: /maintenance  (public — no auth required)
- * Shown to non-admin users when maintenance mode is active.
- * Fetches the maintenance message from GET /api2/maintenance and displays it.
- * Admins can click through to the Admin page.
+ * Shown to non-admin users when maintenance mode is active (RequireAuth sends them here).
+ * Fetches the maintenance message from GET /api/status (public) and displays it.
+ * Admins can click through to the Admin page; everybody else can go back to the builds when maintenance is over.
  */
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { fetchMaintenance } from '../../api/admin';
+import { fetchStatus } from '../../api/admin';
+import { useAuth } from '../../context/AuthContext';
 import moliorLogo from '../../assets/moliorlogo-large.png';
 
 const PRIMARY = '#571845';
 
 export default function MaintenancePage() {
   const navigate = useNavigate();
+  const { currentUser } = useAuth();
   const [message, setMessage] = useState('');
 
   useEffect(() => {
-    fetchMaintenance()
+    fetchStatus()
       .then(data => setMessage(data?.maintenance_message ?? ''))
       .catch(() => {});
   }, []);
@@ -44,14 +46,25 @@ export default function MaintenancePage() {
         )}
       </div>
 
-      <button
-        className="btn btn-outline-secondary"
-        onClick={() => navigate('/admin')}
-        style={{ fontSize: 14 }}
-      >
-        <i className="bi bi-clipboard-data me-2" />
-        Go to Admin Page
-      </button>
+      {currentUser?.is_admin ? (
+        <button
+          className="btn btn-outline-secondary"
+          onClick={() => navigate('/admin')}
+          style={{ fontSize: 14 }}
+        >
+          <i className="bi bi-clipboard-data me-2" />
+          Go to Admin Page
+        </button>
+      ) : (
+        <button
+          className="btn btn-outline-secondary"
+          onClick={() => navigate('/builds')}
+          style={{ fontSize: 14 }}
+        >
+          <i className="bi bi-arrow-clockwise me-2" />
+          Try again
+        </button>
+      )}
     </div>
   );
 }

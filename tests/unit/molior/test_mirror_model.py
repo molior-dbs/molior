@@ -77,7 +77,7 @@ def test_get_mirrorversion_creates_the_rows_once(db):
 def test_get_mirror_build_takes_the_build_of_the_mirror(db):
     """the mirror task finds the build of its own mirror (not any mirror build), the latest one or the given one"""
     from molior.model.build import Build
-    from molior.molior.worker_aptly import get_mirror_build
+    from molior.molior.aptly_mirror import get_mirror_build
     pv = make_mirror(db)
     other = ProjectVersion(name="2", project=Project(name="other", is_mirror=True))
     db.add(other)

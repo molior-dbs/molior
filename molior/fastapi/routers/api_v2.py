@@ -4,11 +4,13 @@ API v2 router — aggregates all /api2/ sub-routers.
 Each sub-module mirrors a file in molior/api2/.
 """
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 
+from ..auth import check_maintenance
 from .v2 import admin, build, mirror, project, projectversion, sourcerepository, token, user
 
-router = APIRouter()
+# in maintenance mode only administrators change anything (check_maintenance)
+router = APIRouter(dependencies=[Depends(check_maintenance)])
 
 router.include_router(admin.router)
 router.include_router(build.router)

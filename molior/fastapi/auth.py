@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from fastapi import Cookie, Depends, Header, HTTPException, status
+from fastapi import Cookie, Depends, Header, HTTPException, Request, status
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 
@@ -320,14 +320,24 @@ def require_role(role):
 
 
 # ---------------------------------------------------------------------------
-# Maintenance mode guard — used by write endpoints
+# Maintenance mode guard — a dependency of the API routers
 # ---------------------------------------------------------------------------
 
-def check_maintenance(db: Session = Depends(get_db)) -> None:
+READ_METHODS = ("GET", "HEAD", "OPTIONS")
+
+
+def check_maintenance(
+    request: Request,
+    current_user: Optional[CurrentUser] = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> None:
     """
-    Raises HTTP 503 if maintenance mode is active.
-    Use as a dependency on any write endpoint that should be blocked during
-    maintenance (POST /api/build, extbuild, etc.).
+    In maintenance mode only administrators change anything: the other callers get HTTP 503 for every request that
+    is not a read. The work already started is finished by the workers. Not used on login, logout and the internal
+    endpoints of the build jobs (upload, build log). The build triggers (POST /api/build, extbuild, S3 publishing)
+    are refused for everyone in maintenance mode.
     """
+    if request.method in READ_METHODS or (current_user and current_user.is_admin):
+        return
     if maintenance_active(db):
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Maintenance mode active")
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Maintenance mode")

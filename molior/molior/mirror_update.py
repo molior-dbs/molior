@@ -4,7 +4,7 @@ Starting a mirror init or update from the API (mirror update, mirror edit, retry
 
 from ..model.build import Build
 from ..model.mirror import MIRROR_RETRY_STATES
-from .queues import enqueue_aptly
+from .scheduler import scheduler
 
 
 async def start_mirror_update(db, mirror, build=None, init_states=("new", "init_error"), maintainer=None):
@@ -61,5 +61,8 @@ async def start_mirror_update(db, mirror, build=None, init_states=("new", "init_
         await build.build_changed()
 
     build_id = build.id if build else None
-    await enqueue_aptly({task: [mirror.id, build_id] if build_id else [mirror.id]})
+    if task == "init_mirror":
+        await scheduler.init_mirror(mirror.id, build_id)
+    else:
+        await scheduler.update_mirror(mirror.id, build_id)
     return build_id

@@ -1,0 +1,17 @@
+#!/bin/sh
+
+# build.targets, build.force_ci: the arguments of a top build (projectversions "project/version", CI build), so a top
+# build waiting for its source repository is started from the database (it was a task in memory, lost at a restart).
+# The top builds still new without a source build were waiting in that memory queue: they are failed, otherwise they
+# would all start after the upgrade.
+
+psql -v ON_ERROR_STOP=1 molior <<EOSQL
+
+ALTER TABLE build ADD COLUMN targets character varying[];
+ALTER TABLE build ADD COLUMN force_ci boolean DEFAULT false;
+
+UPDATE build SET buildstate = 'build_failed', endstamp = now()
+    WHERE buildtype = 'build' AND buildstate = 'new' AND sourcerepository_id IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM build child WHERE child.parent_id = build.id);
+
+EOSQL

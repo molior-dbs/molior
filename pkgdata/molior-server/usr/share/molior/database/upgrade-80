@@ -1,0 +1,13 @@
+#!/bin/sh
+
+# The top builds still new without a source build were waiting in the memory queue of the task worker (before
+# build.targets was written, upgrade-79): they have no targets and would be built into all projectversions of their
+# repository when the builds are started from the database. They are failed.
+
+psql -v ON_ERROR_STOP=1 molior <<EOSQL
+
+UPDATE build SET buildstate = 'build_failed', endstamp = now()
+    WHERE buildtype = 'build' AND buildstate = 'new' AND sourcerepository_id IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM build child WHERE child.parent_id = build.id);
+
+EOSQL

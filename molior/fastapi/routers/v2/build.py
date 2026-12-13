@@ -13,7 +13,7 @@ from ....logger import logger
 from ....model.build import Build, DATETIME_FORMAT
 from ....model.projectversion import ProjectVersion
 from ....molior.mirror_update import start_mirror_update
-from ....molior.queues import enqueue_aptly, enqueue_task
+from ....molior.scheduler import scheduler
 
 router = APIRouter(prefix="/api2", tags=["builds"])
 
@@ -124,7 +124,7 @@ async def rebuild_build(
     await build.set_needs_build()
     db.commit()
 
-    await enqueue_task({"rebuild": [build_id, oldstate]})
+    await scheduler.rebuild(build_id, oldstate)
     return "Rebuild triggered"
 
 
@@ -166,9 +166,9 @@ async def _retry_top_build(top, db):
     db.commit()
 
     for task in tasks:
-        await enqueue_task({"rebuild": task})
+        await scheduler.rebuild(*task)
     if debs:
-        await enqueue_task({"schedule": []})
+        await scheduler.schedule()
     return "Rebuild triggered"
 
 
@@ -213,7 +213,7 @@ async def _retry_mirror_build(mirror_build, current_user, db):
         await mirror_build.set_building()
         db.commit()
         for task in tasks:
-            await enqueue_task({"rebuild": task})
+            await scheduler.rebuild(*task)
         return "Rebuild triggered"
 
     # the plan has only new or failed mirrors: they can be retried, also when they are locked (not rolling)
@@ -275,7 +275,7 @@ async def delete_build(
         b.is_deleted = True
     db.commit()
 
-    await enqueue_aptly({"delete_build": [topbuild.id]})
+    await scheduler.delete_build(topbuild.id)
     return "Build is being deleted"
 
 
@@ -316,7 +316,7 @@ async def abort_build(
         raise HTTPException(status_code=404, detail="No running deb builds found")
 
     logger.info("aborting build %d", topbuild.id)
-    await enqueue_aptly({"abort": [topbuild.id]})
+    await scheduler.abort(topbuild.id)
     return "Abort initiated"
 
 
@@ -361,7 +361,7 @@ async def delete_projectversion_build(
         b.is_deleted = True
     db.commit()
 
-    await enqueue_aptly({"delete_build": [topbuild.id]})
+    await scheduler.delete_build(topbuild.id)
     return "Build is being deleted"
 
 

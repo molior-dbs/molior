@@ -28,7 +28,8 @@ from ..model.projectversion import ProjectVersion
 from ..molior.core import get_target_arch, get_targets, get_buildorder, get_apt_repos, get_apt_keys
 from ..molior.configuration import Configuration
 from ..molior.versions import older_version
-from ..molior.queues import enqueue_task, enqueue_aptly, enqueue_backend, buildlog, buildlogtitle, buildlogdone
+from ..molior.queues import buildlog, buildlogtitle, buildlogdone
+from ..molior.scheduler import scheduler
 
 
 async def BuildDebSrc(repo_id, repo_path, build_id, ci_version, is_ci, author, email):
@@ -250,6 +251,26 @@ async def DownloadDebSrc(repo_id, sourcedir, sourcename, build_id, version, base
     return ret == 0
 
 
+def dsc_has_arch_all(sourcedir, sourcename, version):
+    """
+    Returns whether the source package has Architecture: all packages (the Architecture field of its .dsc lists the
+    architectures of its binary packages), None if the .dsc cannot be read.
+    """
+    dsc = Path(sourcedir) / "{}_{}.dsc".format(sourcename, strip_epoch_version(version))
+    try:
+        with open(dsc, errors="replace") as f:
+            for line in f:
+                if line.startswith("Architecture:"):
+                    return "all" in line.split(":", 1)[1].split()
+    except OSError as exc:
+        logger.warning("cannot read %s: %s", dsc, exc)
+    return None
+
+
+# a source build in one of these states runs (or waits for it): a top build of the same version waits (RETRY)
+RUNNING = ("new", "needs_build", "building", "needs_publish", "publishing")
+
+
 class BuildPreparationState(Enum):
 
     OK = 0
@@ -273,9 +294,8 @@ async def PrepareBuilds(session, parent, repo, git_ref, ci_branch, custom_target
         if existing_src_build:
             if existing_src_build.buildstate == "successful":
                 source_exists = True
-            elif existing_src_build.buildstate == "new" or existing_src_build.buildstate == "building" or \
-                    existing_src_build.buildstate == "needs_publish" or existing_src_build.buildstate == "publishing":
-                logger.info(f"retry because of src build ({existing_src_build.id}) in new, building, needs_publish or publishing")
+            elif existing_src_build.buildstate in RUNNING:
+                logger.info(f"retry because of src build ({existing_src_build.id}) in {existing_src_build.buildstate}")
                 return BuildPreparationState.RETRY, info
             elif existing_src_build.buildstate == "build_failed" or existing_src_build.buildstate == "publish_failed":
                 logger.info(f"abort because of src build ({existing_src_build.id}) in state build_failed or publish_failed")
@@ -305,9 +325,6 @@ async def PrepareBuilds(session, parent, repo, git_ref, ci_branch, custom_target
     if not source_exists:
         await buildlog(parent.id, "I: git checkout {}\n".format(git_ref))
 
-        repo.set_busy()
-        session.commit()
-
         # Checkout
         ret = await asyncio.ensure_future(GitCheckout(repo.src_path, git_ref, parent.id))
         if not ret:
@@ -316,7 +333,6 @@ async def PrepareBuilds(session, parent, repo, git_ref, ci_branch, custom_target
             await buildlogdone(parent.id)
 
             await parent.set_failed()
-            repo.set_ready()
             session.commit()
             return BuildPreparationState.ERROR, info
 
@@ -336,8 +352,6 @@ async def PrepareBuilds(session, parent, repo, git_ref, ci_branch, custom_target
     if not info:
         await parent.set_failed()
         await buildlog(parent.id, "E: Error finding build information\n")
-        if not source_exists:
-            repo.set_ready()
         session.commit()
         logger.info("abort because of no build info found")
         return BuildPreparationState.ERROR, info
@@ -378,7 +392,6 @@ async def PrepareBuilds(session, parent, repo, git_ref, ci_branch, custom_target
             await parent.logtitle("Done", no_footer_newline=True, no_header_newline=False)
             await parent.logdone()
             await parent.set_successful()
-            repo.set_ready()
             session.commit()
             return BuildPreparationState.ERROR, info
 
@@ -395,13 +408,10 @@ async def PrepareBuilds(session, parent, repo, git_ref, ci_branch, custom_target
                                                          Build.version == info.version,
                                                          Build.is_deleted.is_(False)).first()
         if existing_src_build:
-            repo.set_ready()
-            session.commit()
             if existing_src_build.buildstate == "successful":
                 source_exists = True
-            elif existing_src_build.buildstate == "new" or existing_src_build.buildstate == "building" or \
-                    existing_src_build.buildstate == "needs_publish" or existing_src_build.buildstate == "publishing":
-                logger.info(f"retry because of src build ({existing_src_build.id}) in new, building, needs_publish or publishing")
+            elif existing_src_build.buildstate in RUNNING:
+                logger.info(f"retry because of src build ({existing_src_build.id}) in {existing_src_build.buildstate}")
                 return BuildPreparationState.RETRY, info
             elif existing_src_build.buildstate == "build_failed" or existing_src_build.buildstate == "publish_failed":
                 await parent.log(f"E: abort because of src build ({existing_src_build.id}) in state failed\n")
@@ -416,8 +426,6 @@ async def PrepareBuilds(session, parent, repo, git_ref, ci_branch, custom_target
         await parent.log("   %s\n" % str(info.plain_targets))
         await parent.logtitle("Done", no_footer_newline=True, no_header_newline=False)
         await parent.logdone()
-        if not source_exists:
-            repo.set_ready()
         await parent.set_nothing_done()
         session.commit()
         return BuildPreparationState.ERROR, info
@@ -451,7 +459,6 @@ async def PrepareBuilds(session, parent, repo, git_ref, ci_branch, custom_target
             await parent.logtitle("Done", no_footer_newline=True, no_header_newline=False)
             await parent.logdone()
             await parent.set_nothing_done()
-            repo.set_ready()
             session.commit()
             return BuildPreparationState.ERROR, info
 
@@ -475,28 +482,19 @@ async def PrepareBuilds(session, parent, repo, git_ref, ci_branch, custom_target
             await parent.logtitle("Done", no_footer_newline=True, no_header_newline=False)
             await parent.logdone()
 
-            # FIXME: is this needed ?
-            repo.set_ready()
-
             if existing_src_build.parent:
                 other_build = existing_src_build.parent
                 if other_build.buildstate == "successful":
                     await parent.set_already_exists()
                     session.commit()
                     return BuildPreparationState.ALREADY_DONE, info
-                elif other_build.buildstate == "new" or other_build.buildstate == "building" or \
-                        other_build.buildstate == "needs_publish" or other_build.buildstate == "publishing":
-                    logger.info(f"retry because of src build ({other_build.id}) in new, building, needs_publish or publishing")
+                elif other_build.buildstate in RUNNING:
+                    logger.info(f"retry because of build ({other_build.id}) in {other_build.buildstate}")
                     return BuildPreparationState.RETRY, info
                 elif other_build.buildstate == "build_failed" or other_build.buildstate == "publish_failed":
                     await parent.set_already_failed()
                     session.commit()
                     return BuildPreparationState.ALREADY_DONE, info
-
-            # FIXME: needed ?
-            # args = {"schedule": []}
-            # await enqueue_task(args)
-            # return BuildPreparationState.OK, info
 
     return BuildPreparationState.OK, info
 
@@ -531,7 +529,7 @@ async def CreateBuilds(session, parent, repo, info, git_ref, ci_branch, custom_t
         ci_branch=ci_branch,
         is_ci=parent.is_ci,
         sourcename=info.sourcename,
-        buildstate="new",
+        buildstate="new",  # needs_build when its deb builds are created (the pickup starts it then)
         buildtype="source",
         title="Source Build",
         parent=parent,
@@ -645,7 +643,6 @@ async def CreateBuilds(session, parent, repo, info, git_ref, ci_branch, custom_t
             await parent.set_failed()
         else:
             await parent.set_nothing_done()
-        repo.set_ready()
         session.commit()
         return
 
@@ -654,11 +651,8 @@ async def CreateBuilds(session, parent, repo, info, git_ref, ci_branch, custom_t
     await build.build_added()
     for deb_build in debbuilds:
         await deb_build.build_added()
+    await build.set_needs_build()
     session.commit()
-
-    build_id = build.id
-
-    await enqueue_task({"src_build": [build_id]})
 
 
 async def BuildSourcePackage(build_id):
@@ -675,11 +669,6 @@ async def BuildSourcePackage(build_id):
             if not parent:
                 logger.error("BuildProcess: parent build {} not found".format(build.parent_id))
                 return
-            repo = db.query(SourceRepository) .filter(SourceRepository.id == repo_id) .first()
-            if not repo:
-                logger.error("source repository %d not found", repo_id)
-                return
-
             if source_exists:
                 await parent.log("E: downloading source package failed\n")
             else:
@@ -687,7 +676,6 @@ async def BuildSourcePackage(build_id):
             await build.logtitle("Done", no_footer_newline=True, no_header_newline=True)
             await parent.logtitle("Done", no_footer_newline=True, no_header_newline=True)
             await parent.logdone()
-            repo.set_ready()
             await build.set_failed()
             db.commit()
             # FIXME: cancel deb builds, or only create deb builds after source build ok
@@ -701,13 +689,16 @@ async def BuildSourcePackage(build_id):
         repo_id = build.sourcerepository_id
         src_path = build.sourcerepository.src_path
         version = build.version
+        build_sourcename = build.sourcename
         is_ci = build.is_ci
         firstname = build.maintainer.firstname
         lastname = build.maintainer.surname
         email = build.maintainer.email
+        git_ref = build.git_ref
 
-        await build.set_building()
-        db.commit()
+        if build.buildstate != "building":
+            await build.set_building()
+            db.commit()
 
         src_build = db.query(Build).filter(Build.sourcerepository_id == repo_id,
                                            Build.version == version,
@@ -734,6 +725,11 @@ async def BuildSourcePackage(build_id):
 
     try:
         if not source_exists:
+            # the shared clone may have been used by other builds since the preparation: its own commit
+            if git_ref and not await GitCheckout(src_path, git_ref, build_id):
+                await buildlog(build_id, f"E: git checkout of {git_ref} failed\n")
+                await fail()
+                return
             ret = await BuildDebSrc(repo_id, src_path, build_id, version, is_ci,
                                     "{} {}".format(firstname, lastname), email)
         else:
@@ -752,19 +748,15 @@ async def BuildSourcePackage(build_id):
         if not build:
             logger.error("BuildProcess: build {} not found".format(build_id))
             return
-        repo = db.query(SourceRepository) .filter(SourceRepository.id == repo_id) .first()
-        if not repo:
-            logger.error("source repository %d not found", repo_id)
-            return
-
+        # the .dsc is next to the checkout (BuildDebSrc) or moved there (DownloadDebSrc)
+        build.has_arch_all = dsc_has_arch_all(Path(src_path).parent, build_sourcename, version)
+        if build.has_arch_all is not None:
+            await build.parent.log("I: Architecture: all packages: {}\n".format("yes" if build.has_arch_all else "no"))
         await build.set_needs_publish()
         db.commit()
 
-        repo.set_ready()
-        db.commit()
-
     await buildlog(parent_build_id, "I: publishing source package\n")
-    await enqueue_aptly({"src_publish": [build_id]})
+    await scheduler.publish(build_id)
 
 
 # messages of the scheduler per waiting build: the scheduler runs often, a message is logged once while the build waits
@@ -806,12 +798,34 @@ def find_buildorder_repo(session, builddep, projectversion_ids):
     return None
 
 
+def builds_for(dep, arch, session, all_archs=None):
+    """
+    Returns whether the deb build dep of a build order dependency builds packages which a deb build on the
+    architecture arch needs: the packages of the same architecture, or the Architecture: all packages (built by the
+    deb build on the target architecture of the repository in its projectversion, get_target_arch) if the source
+    has some (has_arch_all of the source build; unknown counts as yes).
+    all_archs caches the target architecture per (repository, projectversion) during a scheduler run.
+    """
+    if dep.architecture == arch:
+        return True
+    if dep.parent is not None and dep.parent.has_arch_all is False:
+        return False
+    if all_archs is None:
+        all_archs = {}
+    key = (dep.sourcerepository_id, dep.projectversion_id)
+    if key not in all_archs:
+        all_archs[key] = get_target_arch(dep, session)
+    return dep.architecture == all_archs[key]
+
+
 async def abort_waiting_builds(build, session):
     """
     Aborts the builds waiting on a failed (or aborted) deb or source build: deb builds in needs_build or scheduled
     with a build order dependency (build_after in debian/molior.yml) on its repository, in its projectversions or in
     projectversions depending on them. The abort task of the aptly worker aborts them, their failure aborts the builds
     waiting on them. A waiting build is not aborted when the repository has a successful build for it.
+    A failed deb build aborts only the builds on the architectures which need its packages (builds_for), unless a
+    successful build of the repository builds them.
     """
     repo = build.sourcerepository
     if not repo:
@@ -824,11 +838,14 @@ async def abort_waiting_builds(build, session):
     msg = "E: aborting build: build order dependency {} failed (build {})\n".format(repo.name, build.id)
 
     aborted = set()
+    all_archs = {}
     waiting = session.query(Build).filter(Build.buildtype == "deb",
                                           Build.buildstate.in_(["needs_build", "scheduled"])).all()
     for deb in waiting:
         top = deb.parent.parent if deb.parent else None
         if not top or top in aborted or top is topbuild or not deb.parent.builddeps:
+            continue
+        if build.buildtype == "deb" and not builds_for(build, deb.architecture, session, all_archs):
             continue
         buildorder_projectversions = [deb.projectversion_id]
         get_dependencies_recursive(deb.projectversion.dependencies, buildorder_projectversions)
@@ -841,11 +858,13 @@ async def abort_waiting_builds(build, session):
             successful = session.query(Build).filter(Build.buildtype == "deb",
                                                      Build.buildstate == "successful",
                                                      Build.sourcerepository_id == repo.id,
-                                                     Build.projectversion_id.in_(buildorder_projectversions)).first()
+                                                     Build.projectversion_id.in_(buildorder_projectversions)).all()
+            if build.buildtype == "deb":
+                successful = [b for b in successful if builds_for(b, deb.architecture, session, all_archs)]
             if not successful:
                 logger.info("build %d failed, aborting build %d waiting on it", build.id, top.id)
                 aborted.add(top)
-                await enqueue_aptly({"abort": [top.id, msg]})
+                await scheduler.abort(top.id, msg)
             break
 
 
@@ -873,13 +892,14 @@ async def chroot_ready(build, session):
     return True
 
 
-async def schedule_build(build, session):
+async def schedule_build(build, session, priority=0):
     """
     Sends the given build to
     the task queue.
 
     Args:
         build (molior.model.build.Build): Build to schedule.
+        priority (int): builds with a higher priority get a build slot first.
     """
     if not await chroot_ready(build, session):
         return False
@@ -914,26 +934,23 @@ async def schedule_build(build, session):
     await build.set_scheduled()
     session.commit()
 
-    await enqueue_backend(
-        {
-            "schedule": [
-                build.id,
-                token,
-                build.version,
-                apt_url,
-                arch,
-                arch_any_only,
-                distrelease_name,
-                distrelease_version,
-                "unstable" if build.is_ci else "stable",
-                build.sourcename,
-                project_version.project.name,
-                project_version.name,
-                apt_urls,
-                apt_keys,
-                run_lintian
-            ]
-        }
+    await scheduler.start_build_job(
+        build.id,
+        token,
+        build.version,
+        apt_url,
+        arch,
+        arch_any_only,
+        distrelease_name,
+        distrelease_version,
+        "unstable" if build.is_ci else "stable",
+        build.sourcename,
+        project_version.project.name,
+        project_version.name,
+        apt_urls,
+        apt_keys,
+        run_lintian,
+        priority
     )
 
 
@@ -946,13 +963,66 @@ def get_dependencies_recursive(dependencies, array):
         get_dependencies_recursive(dep.dependencies, array)
 
 
+def pending_waiters(session, buildorder_repo):
+    """
+    The deb builds in new or needs_build per build order dependency: {(repository id, projectversion id): set of
+    builds}, the dependency resolved in the projectversion of the build and the projectversions it depends on.
+    buildorder_repo(builddep, projectversion_ids) resolves a dependency to a repository (cached by the caller).
+    """
+    pending = session.query(Build).filter(Build.buildtype == "deb",
+                                          Build.buildstate.in_(["new", "needs_build"])).all()
+    waiters = {}
+    for build in pending:
+        if not build.parent or not build.parent.builddeps or not build.projectversion:
+            continue
+        projectversions = [build.projectversion_id]
+        get_dependencies_recursive(build.projectversion.dependencies, projectversions)
+        for builddep in build.parent.builddeps:
+            repo = buildorder_repo(builddep, projectversions)
+            if not repo:
+                continue
+            for projectversion_id in projectversions:
+                waiters.setdefault((repo.id, projectversion_id), set()).add(build)
+    return waiters
+
+
+def waiting_builds(session, builds, buildorder_repo, all_archs):
+    """
+    The number of deb builds waiting directly for each given build (its priority): deb builds in new or needs_build
+    with a build order dependency (build_after) on its repository in its projectversion or a projectversion depending
+    on it, on an architecture which needs its packages (builds_for). Returns {build id: count}.
+
+    buildorder_repo(builddep, projectversion_ids) resolves a dependency to a repository (cached by the caller).
+    """
+    waiters = pending_waiters(session, buildorder_repo)
+    return {build.id: sum(1 for waiter in waiters.get((build.sourcerepository_id, build.projectversion_id), ())
+                          if waiter.id != build.id and builds_for(build, waiter.architecture, session, all_archs))
+            for build in builds}
+
+
 async def ScheduleBuilds():
+    """
+    One scheduler run: finds the deb builds in needs_build which may start (build environment ready, build order
+    dependencies built) and sends them to the build queue, the builds with the most builds waiting directly for them
+    first (the build queue takes the highest priority first).
+    """
     with Session() as session:
+        # build order dependency -> repository, once per run (the waiting builds of a repository repeat per arch)
+        buildorder_repos = {}
+
+        def buildorder_repo(builddep, projectversion_ids):
+            key = (builddep, tuple(projectversion_ids))
+            if key not in buildorder_repos:
+                buildorder_repos[key] = find_buildorder_repo(session, builddep, projectversion_ids)
+            return buildorder_repos[key]
+
+        ready_builds = []
 
         needed_builds = session.query(Build).filter(Build.buildstate == "needs_build", Build.buildtype == "deb").all()
         # forget the messages of builds which do not wait any more
         for build_id in set(scheduler_messages) - {build.id for build in needed_builds}:
             del scheduler_messages[build_id]
+        all_archs = {}  # target architecture (Architecture: all packages) per (repository, projectversion)
 
         for build in needed_builds:
             if not await chroot_ready(build, session):
@@ -972,7 +1042,7 @@ async def ScheduleBuilds():
             repo_deps = []
             if build.parent.builddeps:
                 for builddep in build.parent.builddeps:
-                    repo_dep = find_buildorder_repo(session, builddep, buildorder_projectversions)
+                    repo_dep = buildorder_repo(builddep, buildorder_projectversions)
                     if not repo_dep:
                         # no repository for the dependency: the build would wait forever
                         logger.error("build-{}: dependency {} not found in projectversion {}".format(build.id,
@@ -992,8 +1062,7 @@ async def ScheduleBuilds():
                 continue
 
             if not repo_deps:
-                # build.log_state("scheduler: no build order dependencies, scheduling...")
-                await schedule_build(build, session)
+                ready_builds.append(build)
                 continue
 
             for dep_repo_id in repo_deps:
@@ -1002,24 +1071,16 @@ async def ScheduleBuilds():
                     logger.warning("scheduler: repo %d not found", dep_repo_id)
                     continue
 
-                # FIXME: buildconfig arch dependent!
+                # the builds of the dependency which build packages this build needs: the same architecture, and the
+                # architecture which builds the Architecture: all packages if the dependency has some
+                dep_builds = [b for b in session.query(Build).filter(
+                                  Build.buildtype == "deb",
+                                  Build.sourcerepository_id == dep_repo_id,
+                                  Build.projectversion_id.in_(buildorder_projectversions)).all()
+                              if builds_for(b, build.architecture, session, all_archs)]
 
-                # find running builds in the same projectversion
-                # FIXME: check also dependencies which are not mirrors
-
-                # check no build order dep is needs_build, building, publishing, ...
-                # FIXME: this needs maybe checking of source packages as well?
-                running_builds = session.query(Build).filter(or_(
-                            Build.buildstate == "new",
-                            Build.buildstate == "needs_build",
-                            Build.buildstate == "scheduled",
-                            Build.buildstate == "building",
-                            Build.buildstate == "needs_publish",
-                            Build.buildstate == "publishing",
-                        ), Build.buildtype == "deb",
-                        Build.sourcerepository_id == dep_repo_id,
-                        Build.projectversion_id.in_(buildorder_projectversions)).all()
-
+                running_builds = [b for b in dep_builds if b.buildstate in
+                                  ("new", "needs_build", "scheduled", "building", "needs_publish", "publishing")]
                 if running_builds:
                     ready = False
                     builds = [str(b.id) for b in running_builds]
@@ -1027,33 +1088,55 @@ async def ScheduleBuilds():
                                    format(dep_repo.name, ", ".join(builds), pvname))
                     continue
 
-                # find successful builds in the same and dependent projectversions
-                # FIXME: search same architecture as well
-                found = False
-                successful_builds = session.query(Build).filter(
-                        Build.buildstate == "successful",
+                # a successful build is needed, unless the dependency builds nothing for this architecture: no build
+                # of it for this architecture, and no Architecture: all packages (only known after its source build)
+                if dep_builds and not any(b.buildstate == "successful" for b in dep_builds):
+                    ready = False
+                    await log_once(build, "W: waiting for repo {} to be built in projectversion {} or dependencies\n".format(
+                                   dep_repo.name, pvname))
+                    continue
+
+                if not dep_builds and not session.query(Build).filter(
                         Build.buildtype == "deb",
                         Build.sourcerepository_id == dep_repo_id,
-                        Build.projectversion_id.in_(buildorder_projectversions))
-                successful_builds = successful_builds.all()
-
-                if successful_builds:
-                    found = True
-
-                if not found:
+                        Build.projectversion_id.in_(buildorder_projectversions)).first():
+                    # the dependency has no deb build yet (not built, or its source build is running)
                     ready = False
-                    projectversion = session.query(ProjectVersion).filter(
-                            ProjectVersion.id == build.projectversion_id).first()
-                    if not projectversion:
-                        pvname = "unknown"
-                        logger.warning("scheduler: projectversion %d not found", build.projectversion_id)
-                    else:
-                        pvname = projectversion.fullname
-
                     await log_once(build, "W: waiting for repo {} to be built in projectversion {} or dependencies\n".format(
                                    dep_repo.name, pvname))
                     continue
 
             if ready:
-                # build.log_state("scheduler: found all required build order dependencies, scheduling...")
-                await schedule_build(build, session)
+                ready_builds.append(build)
+
+        if not ready_builds:
+            return
+        priorities = waiting_builds(session, ready_builds, buildorder_repo, all_archs)
+        ready_builds.sort(key=lambda b: (-priorities[b.id], b.id))
+        for build in ready_builds:
+            if priorities[build.id]:
+                await log_once(build, "I: %d builds wait for this build\n" % priorities[build.id])
+            await schedule_build(build, session, priorities[build.id])
+
+
+# one scheduler run at a time: a request during a run starts one more run after it (the state may have changed)
+scheduler_running = False
+scheduler_requested = False
+
+
+async def run_scheduler():
+    """Runs ScheduleBuilds, or asks the running one to run once more."""
+    global scheduler_running, scheduler_requested
+    scheduler_requested = True
+    if scheduler_running:
+        return
+    scheduler_running = True
+    try:
+        while scheduler_requested:
+            scheduler_requested = False
+            try:
+                await ScheduleBuilds()
+            except Exception as exc:
+                logger.exception(exc)
+    finally:
+        scheduler_running = False
