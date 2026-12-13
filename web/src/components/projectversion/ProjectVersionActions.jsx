@@ -4,12 +4,12 @@
  *
  * ProjectVersionMenuItems: the menu entries. Props: pv, isAdmin, onAction(type), details (show Details, not on the
  *   project version page itself). Types: 'details'|'edit'|'copy'|'overlay'|'snapshot'|'lock'|'export'|'abortall'|
- *   'retryall'|'delete'|'upload'|'s3'.
+ *   'retryall'|'rerelease'|'delete'|'upload'|'s3'.
  * ProjectVersionModals: the dialogs of the actions. Props: modal ({ type, pv } or null), onClose(reload) when a
  *   dialog closes, onCreated(pv name) after an overlay or snapshot, onCopied() and onDeleted() (else onClose(true)).
  * exportProjectVersionFile(pv): downloads the export (the 'export' action has no dialog).
  */
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import ConfirmModal from '../build/ConfirmModal';
 import ProjectVersionForm from '../project/ProjectVersionForm';
 import CopyProjectVersionForm from '../project/CopyProjectVersionForm';
@@ -19,6 +19,8 @@ import {
   deleteProjectVersion,
   abortProjectVersionBuilds,
   retryProjectVersionBuilds,
+  fetchRereleaseBuilds,
+  rereleaseBuilds,
   lockProjectVersion,
   exportProjectVersion,
   uploadExternalBuild,
@@ -46,6 +48,7 @@ export function ProjectVersionMenuItems({ pv, isAdmin, onAction, details = false
       {item('export', 'bi-download', 'Export Project Version')}
       {isAdmin && item('abortall', 'bi-x-octagon', 'Abort All Builds')}
       {isAdmin && !locked && item('retryall', 'bi-arrow-repeat', 'Retry Failed Builds')}
+      {!locked && item('rerelease', 'bi-exclamation-triangle', 'Re-release Out of Date Builds')}
       {!locked && item('delete', 'bi-trash', 'Delete', 'text-danger')}
       {!locked && <li><hr className="dropdown-divider" /></li>}
       {!locked && item('upload', 'bi-upload', 'Upload external build')}
@@ -226,6 +229,78 @@ function S3Modal({ pv, name, version, onClose }) {
   );
 }
 
+// ─── Re-release out of date builds ──────────────────────────────────────────
+function RereleaseModal({ pv, onClose }) {
+  const [rows,  setRows]  = useState(null);
+  const [busy,  setBusy]  = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    fetchRereleaseBuilds(pv.project_name, pv.name)
+      .then(data => setRows(data.results ?? []))
+      .catch(e => { setError(e.message); setRows([]); });
+  }, [pv]);
+
+  const builds = (rows ?? []).filter(r => !r.skipped);
+
+  async function handleOk() {
+    setBusy(true); setError('');
+    try { await rereleaseBuilds(pv.project_name, pv.name); onClose(true); }
+    catch (e) { setError(e.message); setBusy(false); }
+  }
+
+  return (
+    <div className="modal fade show d-block" tabIndex="-1"
+         style={{ backgroundColor: 'rgba(0,0,0,.4)' }}>
+      <div className="modal-dialog modal-dialog-centered modal-lg">
+        <div className="modal-content">
+          <div className="modal-header">
+            <h5 className="modal-title">
+              <i className="bi bi-exclamation-triangle me-2" />Re-release Out of Date Builds
+            </h5>
+            <button className="btn-close" onClick={() => onClose(false)} disabled={busy} />
+          </div>
+          <div className="modal-body">
+            {error && <div className="alert alert-danger py-2">{error}</div>}
+            {rows === null && <div className="text-muted">Loading…</div>}
+            {rows?.length === 0 && !error && <div className="text-muted">No out of date builds.</div>}
+            {rows?.length > 0 && (
+              <>
+                <p className="mb-2">
+                  The latest release of these repositories was built on mirrors updated since. They are built again
+                  for <strong>{pv.project_name}/{pv.name}</strong> from the same commit, with a new version:
+                </p>
+                <table className="table table-sm mb-0" style={{ fontSize: 13 }}>
+                  <thead>
+                    <tr><th>Source</th><th>Version</th><th>New version</th><th>Commit</th></tr>
+                  </thead>
+                  <tbody>
+                    {rows.map(r => (
+                      <tr key={r.repository_id} className={r.skipped ? 'text-muted' : ''}>
+                        <td>{r.sourcename}</td>
+                        <td>{r.version}</td>
+                        <td>{r.skipped ? <em>skipped: {r.skipped}</em> : <strong>{r.new_version}</strong>}</td>
+                        <td className="font-monospace">{r.skipped ? '' : r.commit.slice(0, 12)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </>
+            )}
+          </div>
+          <div className="modal-footer">
+            <button className="btn btn-secondary" onClick={() => onClose(false)} disabled={busy}>Cancel</button>
+            <button className="btn btn-primary" onClick={handleOk} disabled={busy || builds.length === 0}>
+              {busy && <span className="spinner-border spinner-border-sm me-2" />}
+              Re-release {builds.length > 0 ? `${builds.length} build${builds.length > 1 ? 's' : ''}` : ''}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 async function createFrom(pv, kind, newName) {
   const res = await fetch(apiUrl(`/api2/project/${pv.project_name}/${pv.name}/${kind}`), {
     method: 'POST', credentials: 'same-origin',
@@ -317,6 +392,8 @@ export function ProjectVersionModals({ modal, isAdmin, onClose, onCreated, onCop
           }}
         />
       );
+    case 'rerelease':
+      return <RereleaseModal pv={pv} onClose={onClose} />;
     case 'upload':
       return <BuildUploadModal name={project} version={pv.name} onClose={onClose} />;
     case 's3':

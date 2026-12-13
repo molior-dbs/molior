@@ -37,7 +37,7 @@ from ....molior.configuration import Configuration
 from ....aptly.api import get_aptly_connection
 from ....molior.queues import buildlog, buildlogdone, buildlogtitle
 from ....molior.scheduler import scheduler
-from ....molior.versions import older_version
+from ....molior.versions import older_version, rerelease_candidates
 from ....ops.deb_build import find_buildorder_repo, get_dependencies_recursive
 from ....tools import array2db, db2array, escape_for_like, is_name_valid
 
@@ -851,6 +851,76 @@ async def retry_projectversion_builds(
         await scheduler.schedule()
     logger.info("retrying %d deb and %d source builds of projectversion %d", len(debs), len(sources), pv.id)
     return {"deb_builds": len(debs), "source_builds": len(sources)}
+
+
+def _rerelease_data(candidate):
+    return {"repository_id": candidate["repository"].id, "repository": candidate["repository"].url,
+            "sourcename": candidate["sourcename"], "version": candidate["version"],
+            "commit": candidate["commit"], "new_version": candidate["new_version"],
+            "skipped": candidate["skipped"]}
+
+
+def _rerelease_pv(project_id, projectversion_id, db):
+    pv = resolve_projectversion(project_id, projectversion_id, db)
+    if not pv:
+        raise HTTPException(status_code=400, detail="Projectversion not found")
+    if pv.is_locked:
+        raise HTTPException(status_code=400, detail="Projectversion is locked")
+    return pv
+
+
+@router.get("/project/{project_id}/{projectversion_id}/rerelease")
+def list_rerelease(
+    project_id: str,
+    projectversion_id: str,
+    current_user: CurrentUser = Depends(require_role("owner")),
+    db: Session = Depends(get_db),
+):
+    """The out of date builds a re-release would build again, with their new version (+u<N>)."""
+    pv = _rerelease_pv(project_id, projectversion_id, db)
+    return {"results": [_rerelease_data(c) for c in rerelease_candidates(db, pv)]}
+
+
+@router.post("/project/{project_id}/{projectversion_id}/rerelease")
+async def rerelease_builds(
+    project_id: str,
+    projectversion_id: str,
+    current_user: CurrentUser = Depends(require_role("owner")),
+    db: Session = Depends(get_db),
+):
+    """
+    Builds the latest release of each repository with an outdated deb build again for this projectversion, from the
+    exact commit of that build, as version <version>+u<N> (rerelease_candidates). Uses the build trigger with a
+    version (POST /api/build): PrepareBuilds writes the version to debian/changelog.
+    """
+    if maintenance_active(db):
+        raise HTTPException(status_code=503, detail="Maintenance Mode")
+    pv = _rerelease_pv(project_id, projectversion_id, db)
+    builds = []
+    candidates = rerelease_candidates(db, pv)
+    for candidate in candidates:
+        if candidate["skipped"]:
+            continue
+        repo = candidate["repository"]
+        build = Build(
+            version=None, git_ref=candidate["commit"], ci_branch=None, is_ci=False, sourcename=repo.name,
+            buildstate="new", buildtype="build", title="Molior Build", sourcerepository=repo, maintainer=None,
+            targets=array2db([f"{pv.project.name}/{pv.name}"]), force_ci=False, force_release=True,
+            force_version=candidate["new_version"], requested_by=current_user.username,
+        )
+        db.add(build)
+        # one INSERT per build: SQLAlchemy sends several rows of one flush as one INSERT with VARCHAR parameters,
+        # which PostgreSQL refuses for the array columns (build.projectversions is integer[])
+        db.flush()
+        builds.append(build)
+    db.commit()
+    for build in builds:
+        await build.build_added()
+    if builds:
+        await scheduler.pickup()  # prepares them when the repositories are ready
+    logger.info("re-releasing %d builds of projectversion %d", len(builds), pv.id)
+    return {"build_ids": [build.id for build in builds],
+            "skipped": [_rerelease_data(c) for c in candidates if c["skipped"]]}
 
 
 # ---------------------------------------------------------------------------

@@ -19,7 +19,8 @@ VISIBLE_MENU = "//ul[contains(@class, 'dropdown-menu') and contains(@class, 'sho
 # the entries for an admin
 ITEMS = {
     "unlocked": ["Edit", "Copy", "Create Overlay", "Create Release Snapshot", "Lock", "Export Project Version",
-                 "Abort All Builds", "Retry Failed Builds", "Delete", "Upload external build", "Publish to S3"],
+                 "Abort All Builds", "Retry Failed Builds", "Re-release Out of Date Builds", "Delete",
+                 "Upload external build", "Publish to S3"],
     "locked": ["Copy", "Create Overlay", "Create Release Snapshot", "Export Project Version", "Abort All Builds"],
 }
 
