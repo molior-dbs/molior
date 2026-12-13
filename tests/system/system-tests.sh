@@ -120,7 +120,7 @@ log "cluster $ID"
 TMPDIR=$WORK k3d cluster create "$ID" --registry-use "$REGISTRY:$PORT" --registry-config "$WORK/registries.yaml" \
     --no-lb --wait --timeout 300s \
     --kubeconfig-update-default=false --kubeconfig-switch-context=false \
-    --k3s-arg "--disable=traefik@server:0" --k3s-arg "--disable=metrics-server@server:0" >/dev/null
+    --k3s-arg "--disable=traefik@server:0" >/dev/null
 k3d kubeconfig get "$ID" > "$KUBECONFIG"
 chmod 600 "$KUBECONFIG"
 
