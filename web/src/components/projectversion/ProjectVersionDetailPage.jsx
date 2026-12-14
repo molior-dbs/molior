@@ -3,7 +3,7 @@
  * projectversion-repo-list / projectversion-aptsources / projectversion-dependents.
  *
  * Route: /project/:name/:version/*
- * Tabs:  Info | Builds | Source Repositories | APT Sources | APT Preferences | Dependents
+ * Tabs:  Info | Builds | Source Repositories | APT Sources | Dependents
  */
 import React, { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate, NavLink, Routes, Route, Navigate } from 'react-router-dom';
@@ -39,7 +39,6 @@ import {
   buildRepository,
   recloneRepository,
   fetchAptSources,
-  fetchAptPreferences,
   uploadExternalBuild,
   publishS3,
 } from '../../api/projectversions';
@@ -958,6 +957,37 @@ function ReposTab({ pv }) {
 }
 
 // ─── Tab: APT Sources ─────────────────────────────────────────────────────────
+// The apt sources of an overlay end with its pins over its base: the apt_preferences(5) entries, commented out,
+// after the line "# APT Preferences" (the build pods uncomment them into a preferences file).
+const APT_PREFERENCES_MARKER = '# APT Preferences';
+
+// { sources: the text before the pins, pins: [{ repository, distribution, priority }] in their order }
+function splitAptSources(raw) {
+  const lines = raw.split('\n');
+  const marker = lines.indexOf(APT_PREFERENCES_MARKER);
+  if (marker < 0) return { sources: raw, pins: [] };
+  const before = lines.slice(0, marker);
+  while (before.length && before[before.length - 1] === '') before.pop();
+  const pins = [];
+  let label = null;
+  for (const line of lines.slice(marker + 1)) {
+    if (line.startsWith('# Pin: release l=')) {
+      label = line.slice('# Pin: release l='.length);
+    } else if (line.startsWith('# Pin-Priority:') && label !== null) {
+      // the label is '<mirror>/<mirror version>/repos/<project>/<version> <distribution>'
+      const [path, distribution = ''] = label.split(' ');
+      const repos = path.indexOf('/repos/');
+      pins.push({
+        repository: repos < 0 ? path : path.slice(repos + '/repos/'.length),
+        distribution,
+        priority: line.slice('# Pin-Priority:'.length).trim(),
+      });
+      label = null;
+    }
+  }
+  return { sources: before.join('\n') + '\n', pins };
+}
+
 function AptSourcesTab({ pv }) {
   const [sources,   setSources]   = useState('');
   const [sourcesCI, setSourcesCI] = useState('');
@@ -999,71 +1029,44 @@ function AptSourcesTab({ pv }) {
 
   if (loading) return <div className="text-muted py-3">Loading…</div>;
 
+  const stable = splitAptSources(sources);
+  const ci = splitAptSources(sourcesCI);
   return (
     <div>
       <div className="mb-4">
         <h2 style={{ fontSize: 17, fontWeight: 600 }} className="mb-2">APT Sources</h2>
         <pre className="bg-light p-3 rounded" style={{ fontSize: 12, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
-          {formatSources(sources)}
+          {formatSources(stable.sources)}
         </pre>
       </div>
-      {pv?.ci_builds_enabled && sourcesCI && (
+      {pv?.ci_builds_enabled && ci.sources && (
         <div>
           <h2 style={{ fontSize: 17, fontWeight: 600 }} className="mb-2">APT Sources (CI Builds)</h2>
           <pre className="bg-light p-3 rounded" style={{ fontSize: 12, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
-            {formatSources(sourcesCI)}
+            {formatSources(ci.sources)}
           </pre>
         </div>
       )}
-    </div>
-  );
-}
-
-// ─── Tab: APT Preferences ─────────────────────────────────────────────────────
-// Pins of an overlay over its base, as the build pods get them (apt_preferences, served next to the apt sources)
-function AptPreferencesTab({ pv }) {
-  const [prefs,   setPrefs]   = useState('');
-  const [loading, setLoading] = useState(true);
-  const [error,   setError]   = useState(null);
-
-  useEffect(() => {
-    if (!pv) return;
-    setLoading(true);
-    setError(null);
-    fetchAptPreferences(pv.project_name, pv.name)
-      .then(p => { setPrefs(p); setLoading(false); })
-      .catch(e => { setError(e.message); setLoading(false); });
-  }, [pv]);
-
-  function formatPreferences(raw) {
-    const lines = raw.split('\n');
-    // drop trailing empty line
-    if (lines[lines.length - 1] === '') lines.pop();
-    return lines.map((line, i) => {
-      if (line.startsWith('#')) {
-        return <span key={i} className="text-muted">{line}{'\n'}</span>;
-      }
-      if (line.startsWith('Pin:') || line.startsWith('Pin-Priority:')) {
-        return <strong key={i}>{line}{'\n'}</strong>;
-      }
-      return <span key={i}>{line}{'\n'}</span>;
-    });
-  }
-
-  if (loading) return <div className="text-muted py-3">Loading…</div>;
-  if (error) return <div className="alert alert-danger py-2">Failed to load: {error}</div>;
-
-  const hasPins = prefs.split('\n').some(line => line.startsWith('Pin:'));
-  return (
-    <div className="mb-4">
-      <h2 style={{ fontSize: 17, fontWeight: 600 }} className="mb-2">APT Preferences</h2>
-      {hasPins ? (
-        <pre className="bg-light p-3 rounded" style={{ fontSize: 12, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
-          {formatPreferences(prefs)}
-        </pre>
-      ) : (
-        <p className="text-muted">No pins: all repositories have the default priority 500, the highest version wins.</p>
-      )}
+      <div className="mb-4">
+        <h2 style={{ fontSize: 17, fontWeight: 600 }} className="mb-2">Priorities</h2>
+        {stable.pins.length > 0 ? (
+          <>
+            <table className="table table-sm">
+              <thead>
+                <tr><th>Repository</th><th>Distribution</th><th>Priority</th></tr>
+              </thead>
+              <tbody>
+                {stable.pins.map((pin, i) => (
+                  <tr key={i}><td>{pin.repository}</td><td>{pin.distribution}</td><td>{pin.priority}</td></tr>
+                ))}
+              </tbody>
+            </table>
+            <p className="text-muted">All other repositories: 500</p>
+          </>
+        ) : (
+          <p className="text-muted">No pins: all repositories have priority 500, the highest version wins.</p>
+        )}
+      </div>
     </div>
   );
 }
@@ -1321,7 +1324,6 @@ export default function ProjectVersionDetailPage() {
           { label: 'Builds',              path: `${base}/builds` },
           { label: 'Source Repositories', path: `${base}/repos` },
           { label: 'APT Sources',         path: `${base}/aptsources` },
-          { label: 'APT Preferences',     path: `${base}/aptpreferences` },
           { label: 'Dependents',          path: `${base}/dependents` },
         ].map(({ label, path }) => (
           <li className="nav-item" key={path}>
@@ -1337,7 +1339,6 @@ export default function ProjectVersionDetailPage() {
         <Route path="builds"     element={<BuildsTab pv={pv} />} />
         <Route path="repos"      element={<ReposTab pv={pv} />} />
         <Route path="aptsources" element={<AptSourcesTab pv={pv} />} />
-        <Route path="aptpreferences" element={<AptPreferencesTab pv={pv} />} />
         <Route path="dependents" element={<DependentsTab pv={pv} />} />
         <Route path="*"          element={<Navigate to={`${base}/info`} replace />} />
       </Routes>

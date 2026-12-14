@@ -34,7 +34,7 @@ from ....model.projectversiondependency import ProjectVersionDependency
 from ....model.sourcerepository import SourceRepository
 from ....model.sourepprover import SouRepProVer
 from ....molior.configuration import Configuration
-from ....molior.core import get_apt_preferences, get_apt_preferences_block
+from ....molior.core import get_apt_preferences_block
 from ....aptly.api import get_aptly_connection
 from ....molior.queues import buildlog, buildlogdone, buildlogtitle
 from ....molior.scheduler import scheduler
@@ -282,20 +282,6 @@ def get_aptsources(
     # the pins of an overlay over its base, commented out: build pods write them to an apt preferences file
     sources += get_apt_preferences_block(pv, db)
     return sources
-
-
-@router.get("/project/{project_name}/{project_version}/aptpreferences",
-            response_class=PlainTextResponse)
-def get_aptpreferences(
-    project_name: str,
-    project_version: str,
-    db: Session = Depends(get_db),
-):
-    """APT preferences for builds in the projectversion (no login: build pods fetch them, as the apt sources)"""
-    pv = resolve_projectversion(project_name, project_version, db)
-    if not pv:
-        raise HTTPException(status_code=400, detail="projectversion not found")
-    return get_apt_preferences(pv, db)
 
 
 # ---------------------------------------------------------------------------
