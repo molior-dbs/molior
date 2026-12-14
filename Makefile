@@ -8,7 +8,12 @@ export HELM_NAMESPACE := $(NAMESPACE)
 # local k3d cluster (make create-cluster K3D_CLUSTER=local); its registry container is k3d-<cluster>-registry
 K3D_CLUSTER ?= molior
 K3D_VERSION ?= v5.9.0
-K3D_REGISTRY_PORT ?= 5000
+# 5001 on macOS: the AirPlay Receiver (ControlCenter) holds port 5000 there
+ifeq ($(shell uname -s),Darwin)
+  K3D_REGISTRY_PORT ?= 5001
+else
+  K3D_REGISTRY_PORT ?= 5000
+endif
 K3D_WEB_PORT ?= 8000
 K3D_APTLY_PORT ?= 8080
 APTLY_TARGET ?= ci  # FIXME: switch to release once aptly 1.6.4 is released
@@ -47,16 +52,19 @@ ifndef DOCKERCMD
 endif
 ifeq ($(DOCKERCMD),podman)
   PODMAN_K3D_REGISTRY_ARGS := --default-network podman
+  # the k3d registry serves plain HTTP; podman, unlike docker, does not treat localhost as insecure
+  K3D_PUSH_ARGS := --tls-verify=false
   # rootless podman: files written to the mounted tree belong to the calling user
   TEST_USER_ARGS := --userns=keep-id
 endif
 
-# tag the local <image>:dev images as $(1)/<image>:$(2) and push them: $(call push-images,<registry>,<tag>,<images>)
+# tag the local <image>:dev images as $(1)/<image>:$(2) and push them with the extra push args $(4):
+# $(call push-images,<registry>,<tag>,<images>[,<push args>])
 define push-images
 	@for i in $(3); do \
 		echo "== $$i:dev -> $(1)/$$i:$(2)"; \
 		$(DOCKERCMD) tag $$i:dev $(1)/$$i:$(2) && \
-		$(DOCKERCMD) push $(1)/$$i:$(2) && \
+		$(DOCKERCMD) push $(4) $(1)/$$i:$(2) && \
 		$(DOCKERCMD) rmi $(1)/$$i:$(2) || exit 1; \
 	done
 endef
@@ -108,10 +116,10 @@ docker-images-nocache:  ## Build all images without cache
 	$(DOCKERCMD) build --no-cache $(IMAGE_LABEL) -f docker/aptly/nginx.Dockerfile -t molior-nginx:dev .
 
 deploy:  ## Push the images to the cluster registry (published on localhost)
-	$(call push-images,localhost:$(K3D_REGISTRY_PORT),$(MOLIOR_VERSION),$(IMAGES))
+	$(call push-images,localhost:$(K3D_REGISTRY_PORT),$(MOLIOR_VERSION),$(IMAGES),$(K3D_PUSH_ARGS))
 
 deploy-molior:
-	$(call push-images,localhost:$(K3D_REGISTRY_PORT),$(MOLIOR_VERSION),molior molior-postgres)
+	$(call push-images,localhost:$(K3D_REGISTRY_PORT),$(MOLIOR_VERSION),molior molior-postgres,$(K3D_PUSH_ARGS))
 
 # The registry comes from MOLIOR_REGISTRY (default: the k3d registry of K3D_CLUSTER, the later --set wins).
 # Without VALUES: molior.dev (MOLIOR_DEV) and aptly.publicUrl (K3D_APTLY_PORT) for k3d. VALUES=<file>: the file sets them.

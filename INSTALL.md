@@ -46,6 +46,44 @@ make install-deps
 `restart`, `logs`, ...) use the current kubectl context, they do not pick a context themselves. The k3d targets
 (`create-cluster`, `delete-cluster`, `deploy`) work on the cluster and the registry named by `K3D_CLUSTER`.
 
+### Podman or docker
+
+The Makefile uses `podman` if it is installed, else `docker`. `DOCKERCMD=docker` (environment or command line)
+selects docker on a host with both; podman and docker can be installed side by side, their images and containers are
+separate. With podman, `make deploy` pushes with `--tls-verify=false`: the k3d registry serves plain HTTP, and podman,
+unlike docker, does not allow that for `localhost`.
+
+k3d talks to the docker API: with podman it needs `DOCKER_HOST` pointing to a podman socket. The podman socket and
+the podman CLI have to use the same podman (rootless or rootful), so that the images built by `make docker-images` are
+the images that `make deploy` pushes:
+
+- Rootless podman (your user's podman, needs a subuid/subgid range for the user in `/etc/subuid` and `/etc/subgid`;
+  without one, images with files of other users, e.g. `/etc/shadow`, cannot be unpacked):
+
+  ```sh
+  systemctl --user enable --now podman.socket
+  export DOCKER_HOST=unix://$XDG_RUNTIME_DIR/podman/podman.sock
+  ```
+
+- Rootful podman (the system podman, no subuid range needed): give a group access to the socket with a systemd
+  drop-in (`SocketGroup=<group>` in `/etc/systemd/system/podman.socket.d/`), add the user to the group, then:
+
+  ```sh
+  export DOCKER_HOST=unix:///run/podman/podman.sock
+  export CONTAINER_HOST=unix:///run/podman/podman.sock   # the podman CLI uses the system podman too
+  ```
+
+Some podman versions (seen with podman 4.9 and netavark 1.4) do not forward ports that are published on `0.0.0.0`
+through the docker API, which k3d uses for all its ports: the ports listen but do not answer. Then create the
+registry and the cluster with the commands of `make create-cluster` and `127.0.0.1` binds:
+
+```sh
+k3d registry create molior-registry --port 127.0.0.1:5000 --enforce-port-match --default-network podman
+k3d cluster create molior --kubeconfig-switch-context=false --registry-use k3d-molior-registry:5000 \
+    --api-port 127.0.0.1:6550 --port 127.0.0.1:8000:30080@server:0 --port 127.0.0.1:8080:30088@server:0 \
+    --k3s-arg "--disable=traefik@server:0"
+```
+
 ---
 
 ## 1. Create the local cluster
@@ -57,17 +95,18 @@ make create-cluster
 ```
 
 This sets up:
-- A local image registry at `k3d-molior-registry:5000`
+- A local image registry at `k3d-molior-registry:5000` (`5001` on macOS, where the AirPlay Receiver holds port 5000)
 - A k3d cluster named `molior`
 - Port `8000` → Molior web UI
 - Port `8080` → Aptly repository
 
-Another name: `make create-cluster K3D_CLUSTER=local` creates the cluster `local` and the registry `k3d-local-registry:5000`.
+Another name: `make create-cluster K3D_CLUSTER=local` creates the cluster `local` and the registry `k3d-local-registry:5000`
+(`5001` on macOS).
 Pass the same `K3D_CLUSTER` to all Local Development targets.
 
 Other host ports, e.g. for a second cluster next to an existing one: `K3D_WEB_PORT` (default 8000), `K3D_APTLY_PORT`
-(8080) and `K3D_REGISTRY_PORT` (5000, also the registry port inside the cluster). Pass them to all Local Development
-targets too.
+(8080) and `K3D_REGISTRY_PORT` (5000, 5001 on macOS, also the registry port inside the cluster). Pass them to all Local
+Development targets too.
 
 `make create-cluster` does not change the current kubectl context. Switch to the new cluster before the next steps:
 
