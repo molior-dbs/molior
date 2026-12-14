@@ -34,7 +34,7 @@ from ....model.projectversiondependency import ProjectVersionDependency
 from ....model.sourcerepository import SourceRepository
 from ....model.sourepprover import SouRepProVer
 from ....molior.configuration import Configuration
-from ....molior.core import get_apt_preferences
+from ....molior.core import get_apt_preferences, get_apt_preferences_block
 from ....aptly.api import get_aptly_connection
 from ....molior.queues import buildlog, buildlogdone, buildlogtitle
 from ....molior.scheduler import scheduler
@@ -279,6 +279,8 @@ def get_aptsources(
         sources += "{}\n".format(dep.get_apt_repo(internal=internal))
         if unstable and use_ci and dep.ci_builds_enabled:
             sources += "{}\n".format(dep.get_apt_repo(dist="unstable", internal=internal))
+    # the pins of an overlay over its base, commented out: build pods write them to an apt preferences file
+    sources += get_apt_preferences_block(pv, db)
     return sources
 
 

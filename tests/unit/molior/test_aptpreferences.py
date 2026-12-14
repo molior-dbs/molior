@@ -7,7 +7,7 @@ import importlib
 import pkgutil
 import re
 
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from sqlalchemy import create_engine
@@ -21,7 +21,7 @@ for _module in pkgutil.iter_modules(molior.model.__path__):
     importlib.import_module("molior.model." + _module.name)
 from molior.model.project import Project  # noqa: E402
 from molior.model.projectversion import ProjectVersion  # noqa: E402
-from molior.molior.core import get_apt_preferences  # noqa: E402
+from molior.molior.core import get_apt_preferences, get_apt_preferences_block  # noqa: E402
 
 
 @pytest.fixture
@@ -162,6 +162,70 @@ def test_endpoint_unknown(db):
     with patch.object(pv_router, "resolve_projectversion", return_value=None):
         with pytest.raises(HTTPException) as err:
             pv_router.get_aptpreferences("prod", "nope", db=db)
+    assert err.value.status_code == 400
+    assert err.value.detail == "projectversion not found"
+
+
+def test_block_overlay(pv, db):
+    pv(2, "1.0")
+    overlay = pv(3, "custom", "overlay", 2)
+    assert get_apt_preferences_block(overlay, db) == (
+        "\n# APT Preferences\n"
+        "# Package: *\n# Pin: release l=trixie/13.5/repos/prod/custom stable\n# Pin-Priority: 700\n#\n"
+        "# Package: *\n# Pin: release l=trixie/13.5/repos/prod/custom unstable\n# Pin-Priority: 700\n")
+
+
+def test_block_regular_is_empty(pv, db):
+    assert get_apt_preferences_block(pv(2, "1.0"), db) == ""
+
+
+def aptsources(version, db, unstable=False):
+    """GET /aptsources of the given projectversion: no dependencies, one deb line per repository from its name"""
+    pv_router = router()
+
+    def apt_repo(self, url_only=False, dist="stable", internal=False):
+        return f"deb http://apt/{self.project.name}/{self.name} {dist} main"
+    with patch.object(pv_router, "resolve_projectversion", return_value=version), \
+            patch.object(pv_router, "get_projectversion_deps", return_value=[]), \
+            patch.object(pv_router, "Configuration", MagicMock()), \
+            patch.object(ProjectVersion, "get_apt_repo", apt_repo):
+        return pv_router.get_aptsources("prod", version.name, unstable=unstable, internal=False, db=db)
+
+
+def deb_lines(text):
+    """the lines molior-tools take as deb lines (all but comments and empty lines)"""
+    return [line for line in text.split("\n") if line and not line.startswith("#")]
+
+
+def test_aptsources_overlay_ends_with_block(pv, db):
+    pv(2, "1.0")
+    overlay = pv(3, "custom", "overlay", 2)
+    result = aptsources(overlay, db)
+    assert result.endswith("main\n" + get_apt_preferences_block(overlay, db))
+    assert deb_lines(result) == ["deb http://apt/trixie/13.5 stable main", "deb http://apt/prod/custom stable main"]
+
+
+def test_aptsources_unstable_one_block_at_end(pv, db):
+    pv(2, "1.0")
+    overlay = pv(3, "custom", "overlay", 2)
+    overlay.ci_builds_enabled = True
+    result = aptsources(overlay, db, unstable=True)
+    assert result.count("# APT Preferences") == 1
+    assert result.endswith("deb http://apt/prod/custom unstable main\n" + get_apt_preferences_block(overlay, db))
+
+
+def test_aptsources_regular_has_no_block(pv, db):
+    result = aptsources(pv(2, "1.0"), db)
+    assert "# APT Preferences" not in result
+    assert deb_lines(result) == ["deb http://apt/trixie/13.5 stable main", "deb http://apt/prod/1.0 stable main"]
+
+
+def test_aptsources_unknown(db):
+    pv_router = router()
+    from fastapi import HTTPException
+    with patch.object(pv_router, "resolve_projectversion", return_value=None):
+        with pytest.raises(HTTPException) as err:
+            pv_router.get_aptsources("prod", "nope", unstable=False, internal=False, db=db)
     assert err.value.status_code == 400
     assert err.value.detail == "projectversion not found"
 
