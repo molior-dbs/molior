@@ -88,9 +88,17 @@ install-deps:  ## Install k3d to ~/.local/bin (helm, kubectl and podman or docke
 		~/.local/bin/k3d version | head -1; \
 		echo "$$PATH" | tr : '\n' | grep -qx "$$HOME/.local/bin" || echo "Add ~/.local/bin to the PATH"
 
+# an existing registry is used, it must have the port K3D_REGISTRY_PORT (k3d would use its port without a message)
 create-cluster:  ## Create the cluster and its registry (web UI http://localhost:8000, aptly http://localhost:8080)
-	k3d registry list $(K3D_CLUSTER)-registry >/dev/null 2>&1 || \
-		k3d registry create $(K3D_CLUSTER)-registry --port 0.0.0.0:$(K3D_REGISTRY_PORT) --enforce-port-match $(PODMAN_K3D_REGISTRY_ARGS)
+	@port=$$(k3d registry list $(K3D_REGISTRY) -o json 2>/dev/null | grep -o '"HostPort":"[0-9]*"' | grep -o '[0-9]\+'); \
+	if [ -z "$$port" ]; then \
+		echo k3d registry create $(K3D_CLUSTER)-registry --port 0.0.0.0:$(K3D_REGISTRY_PORT) --enforce-port-match $(PODMAN_K3D_REGISTRY_ARGS); \
+		k3d registry create $(K3D_CLUSTER)-registry --port 0.0.0.0:$(K3D_REGISTRY_PORT) --enforce-port-match $(PODMAN_K3D_REGISTRY_ARGS); \
+	elif [ "$$port" != "$(K3D_REGISTRY_PORT)" ]; then \
+		echo "Error: the registry $(K3D_REGISTRY) exists with port $$port, not K3D_REGISTRY_PORT=$(K3D_REGISTRY_PORT)."; \
+		echo "Use K3D_REGISTRY_PORT=$$port, or delete the registry (its images are lost): k3d registry delete $(K3D_REGISTRY)"; \
+		exit 1; \
+	fi
 	k3d cluster create $(K3D_CLUSTER) --kubeconfig-switch-context=false \
 		--registry-use $(K3D_REGISTRY):$(K3D_REGISTRY_PORT) \
 		--port "$(K3D_WEB_PORT):30080@server:0" \
