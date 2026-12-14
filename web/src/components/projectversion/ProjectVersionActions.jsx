@@ -271,21 +271,24 @@ function RereleaseModal({ pv, onClose }) {
                   updated since. They are built again for <strong>{pv.project_name}/{pv.name}</strong> from the same
                   commit, with a new version:
                 </p>
-                <table className="table table-sm mb-0" style={{ fontSize: 13 }}>
-                  <thead>
-                    <tr><th>Source</th><th>Version</th><th>New version</th><th>Commit</th></tr>
-                  </thead>
-                  <tbody>
-                    {rows.map(r => (
-                      <tr key={`${r.repository_id}-${r.is_ci}`} className={r.skipped ? 'text-muted' : ''}>
-                        <td>{r.sourcename}{r.is_ci && <span className="badge bg-secondary ms-1">CI</span>}</td>
-                        <td>{r.version}</td>
-                        <td>{r.skipped ? <em>skipped: {r.skipped}</em> : <strong>{r.new_version}</strong>}</td>
-                        <td className="font-monospace">{r.skipped ? '' : r.commit.slice(0, 12)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                {/* the list scrolls, the text and the buttons stay on screen */}
+                <div className="border rounded" style={{ maxHeight: '50vh', overflowY: 'auto' }}>
+                  <table className="table table-sm mb-0" style={{ fontSize: 13 }}>
+                    <thead className="sticky-top bg-white">
+                      <tr><th>Source</th><th>Version</th><th>New version</th><th>Commit</th></tr>
+                    </thead>
+                    <tbody>
+                      {rows.map(r => (
+                        <tr key={`${r.repository_id}-${r.is_ci}`} className={r.skipped ? 'text-muted' : ''}>
+                          <td>{r.sourcename}{r.is_ci && <span className="badge bg-secondary ms-1">CI</span>}</td>
+                          <td>{r.version}</td>
+                          <td>{r.skipped ? <em>skipped: {r.skipped}</em> : <strong>{r.new_version}</strong>}</td>
+                          <td className="font-monospace">{r.skipped ? '' : r.commit.slice(0, 12)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               </>
             )}
           </div>
