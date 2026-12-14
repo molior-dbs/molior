@@ -57,16 +57,13 @@ k3d talks to the docker API: with podman it needs `DOCKER_HOST` pointing to a po
 the podman CLI have to use the same podman (rootless or rootful), so that the images built by `make docker-images` are
 the images that `make deploy` pushes:
 
-- Rootless podman (your user's podman, needs a subuid/subgid range for the user in `/etc/subuid` and `/etc/subgid`;
-  without one, images with files of other users, e.g. `/etc/shadow`, cannot be unpacked):
+- Rootless podman (your user's podman):
 
   ```sh
-  systemctl --user enable --now podman.socket
   export DOCKER_HOST=unix://$XDG_RUNTIME_DIR/podman/podman.sock
   ```
 
-- Rootful podman (the system podman, no subuid range needed): give a group access to the socket with a systemd
-  drop-in (`SocketGroup=<group>` in `/etc/systemd/system/podman.socket.d/`), add the user to the group, then:
+- Rootful podman (the system podman):
 
   ```sh
   export DOCKER_HOST=unix:///run/podman/podman.sock
