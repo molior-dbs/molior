@@ -6,6 +6,7 @@ import asyncio
 import aiohttp
 import operator
 import re
+import time
 from datetime import datetime, timezone
 from urllib.parse import quote
 from dataclasses import dataclass
@@ -36,6 +37,9 @@ STARTUP_APTLY_ATTEMPTS = 6
 
 
 STARTUP_APTLY_WAIT = 10
+
+# finalize_mirror: seconds between the lines while aptly has no download totals yet
+WAIT_LOG_INTERVAL = 60
 
 
 def mirror_components(mirror):
@@ -505,6 +509,9 @@ async def finalize_mirror(build_id, base_mirror, base_mirror_version,
             published_sources = None  # set when a published (rolling) mirror is switched to new snapshots
             switch = []
             totals_logged = False
+            # aptly tasks without totals yet: logged once when they end, and every WAIT_LOG_INTERVAL while running
+            waiting_logged = None
+            tasks_ended = set()
 
             if mirror_state == "updating":
                 while True:
@@ -519,14 +526,29 @@ async def finalize_mirror(build_id, base_mirror, base_mirror_version,
                             else:
                                 progress[task_id]["State"] = 3  # mark failed
 
+                    # before the totals: one line per finished component (a component with all packages in the
+                    # pool has nothing to download, its totals stay 0)
+                    if not totals_logged:
+                        for task_id in task_ids:
+                            if task_id not in tasks_ended and progress[task_id]["State"] not in pending:
+                                tasks_ended.add(task_id)
+                                await build.log("I: {}: {}\n".format(
+                                    progress[task_id].get("Name", "aptly task %d" % task_id),
+                                    "done" if progress[task_id]["State"] == TaskState.SUCCESSFUL.value else "failed"))
+
                     # aptly has the totals of a task once it knows what to download (the detail is empty before)
                     if not totals_logged and all(progress[task_id]["State"] not in pending
                                                  or progress[task_id].get("TotalNumberOfPackages", 0) > 0
                                                  for task_id in task_ids):
                         totals_logged = True
-                        await build.log("I: calculated download: {} packages ({})\n".format(
-                            sum(progress[task_id].get("TotalNumberOfPackages", 0) for task_id in task_ids),
-                            format_size(sum(progress[task_id].get("TotalDownloadSize", 0) for task_id in task_ids))))
+                        packages = sum(progress[task_id].get("TotalNumberOfPackages", 0) for task_id in task_ids)
+                        if packages:
+                            await build.log("I: calculated download: {} packages ({})\n".format(
+                                packages, format_size(sum(progress[task_id].get("TotalDownloadSize", 0)
+                                                          for task_id in task_ids))))
+                        else:
+                            await build.log("I: calculated download: nothing to download, all packages are in the "
+                                            "aptly pool already\n")
 
                     # check if at least 1 is queued or running
                     running = False
@@ -561,9 +583,21 @@ async def finalize_mirror(build_id, base_mirror, base_mirror_version,
                                 if field in progress[task_id]:
                                     total_progress[field] += progress[task_id][field]
 
-                    # aptly has no totals while it downloads the package indexes (the detail is empty): not 100 %
+                    # aptly has no totals while it downloads and imports the package indexes (the detail is empty):
+                    # not 100 %; a component without anything to download only ends after the import
                     if running and not totals_logged:
-                        logger.info("mirror %s: waiting for the download totals of aptly", mirrorname)
+                        now = time.monotonic()
+                        if waiting_logged is None or now - waiting_logged >= WAIT_LOG_INTERVAL:
+                            names = [progress[task_id].get("Name", "aptly task %d" % task_id)
+                                     for task_id in task_ids if progress[task_id]["State"] in pending]
+                            if waiting_logged is None:
+                                await build.log("I: aptly is downloading and importing the package indexes, the "
+                                                "download size is known after that\n")
+                            else:
+                                await build.log("I: still running on aptly: {}\n".format(", ".join(names)))
+                            logger.info("mirror %s: aptly is downloading and importing the package indexes: %s",
+                                        mirrorname, ", ".join(names))
+                            waiting_logged = now
                     elif running:
                         if total_progress["TotalNumberOfPackages"] > 0:
                             total_progress["PercentPackages"] = (
