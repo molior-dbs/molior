@@ -395,8 +395,17 @@ class CleanupTask(AptlyTask):
                                         db2array(pv.mirror_architectures), publish_s3=publish_s3)
             await log("I: %s: removing %d package(s)\n" % (pv_name, len(pkgs)))
             try:
-                if not await repo.remove_packages(pkgs) or not await repo.republish():
+                # an old projectversion can have its repository and snapshot on aptly but no publish point:
+                # the republish would fail (404) on every run
+                published = await repo.is_published()
+                if not await repo.remove_packages(pkgs):
                     raise Exception("removing the packages failed")
+                if not published:
+                    await log("W: %s: not published on aptly, packages removed from the repository only\n" % pv_name)
+                    if await repo.delete_tmp_snapshot():
+                        await log("I: %s: deleted the temporary snapshot of a failed republish\n" % pv_name)
+                elif not await repo.republish():
+                    raise Exception("republishing failed")
             except Exception as exc:
                 logger.exception(exc)
                 failed_pvs.add(pv_id)
