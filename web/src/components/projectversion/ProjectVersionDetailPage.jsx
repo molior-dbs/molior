@@ -39,6 +39,7 @@ import {
   buildRepository,
   recloneRepository,
   fetchAptSources,
+  fetchAptPreferences,
   uploadExternalBuild,
   publishS3,
 } from '../../api/projectversions';
@@ -957,10 +958,35 @@ function ReposTab({ pv }) {
 }
 
 // ─── Tab: APT Sources ─────────────────────────────────────────────────────────
+// The pins of an overlay over its base, from its APT preferences (apt_preferences(5), /aptsources?preferences=true):
+// [{ repository, distribution, priority }] in their order
+function parsePins(prefs) {
+  const pins = [];
+  let label = null;
+  for (const line of prefs.split('\n')) {
+    if (line.startsWith('Pin: release l=')) {
+      label = line.slice('Pin: release l='.length);
+    } else if (line.startsWith('Pin-Priority:') && label !== null) {
+      // the label is '<mirror>/<mirror version>/repos/<project>/<version> <distribution>'
+      const [path, distribution = ''] = label.split(' ');
+      const repos = path.indexOf('/repos/');
+      pins.push({
+        repository: repos < 0 ? path : path.slice(repos + '/repos/'.length),
+        distribution,
+        priority: line.slice('Pin-Priority:'.length).trim(),
+      });
+      label = null;
+    }
+  }
+  return pins;
+}
+
 function AptSourcesTab({ pv }) {
-  const [sources,   setSources]   = useState('');
-  const [sourcesCI, setSourcesCI] = useState('');
-  const [loading,   setLoading]   = useState(true);
+  const [sources,    setSources]    = useState('');
+  const [sourcesCI,  setSourcesCI]  = useState('');
+  const [loading,    setLoading]    = useState(true);
+  const [prefs,      setPrefs]      = useState(null);
+  const [prefsError, setPrefsError] = useState(null);
 
   useEffect(() => {
     if (!pv) return;
@@ -970,6 +996,11 @@ function AptSourcesTab({ pv }) {
       pv.ci_builds_enabled ? fetchAptSources(pv.project_name, pv.name, true) : Promise.resolve(''),
     ]).then(([s, c]) => { setSources(s); setSourcesCI(c); setLoading(false); })
       .catch(() => setLoading(false));
+    setPrefs(null);
+    setPrefsError(null);
+    fetchAptPreferences(pv.project_name, pv.name)
+      .then(p => setPrefs(p))
+      .catch(e => setPrefsError(e.message));
   }, [pv]);
 
   function formatSources(raw) {
@@ -996,6 +1027,32 @@ function AptSourcesTab({ pv }) {
     });
   }
 
+  function priorities() {
+    if (prefsError) {
+      return <div className="alert alert-danger py-2">Failed to load the priorities: {prefsError}</div>;
+    }
+    if (prefs === null) return <div className="text-muted">Loading…</div>;
+    const pins = parsePins(prefs);
+    if (pins.length === 0) {
+      return <p className="text-muted">No pins: all repositories have priority 500, the highest version wins.</p>;
+    }
+    return (
+      <>
+        <table className="table table-sm">
+          <thead>
+            <tr><th>Repository</th><th>Distribution</th><th>Priority</th></tr>
+          </thead>
+          <tbody>
+            {pins.map((pin, i) => (
+              <tr key={i}><td>{pin.repository}</td><td>{pin.distribution}</td><td>{pin.priority}</td></tr>
+            ))}
+          </tbody>
+        </table>
+        <p className="text-muted">All other repositories: 500</p>
+      </>
+    );
+  }
+
   if (loading) return <div className="text-muted py-3">Loading…</div>;
 
   return (
@@ -1014,6 +1071,10 @@ function AptSourcesTab({ pv }) {
           </pre>
         </div>
       )}
+      <div className="mb-4">
+        <h2 style={{ fontSize: 17, fontWeight: 600 }} className="mb-2">Priorities</h2>
+        {priorities()}
+      </div>
     </div>
   );
 }

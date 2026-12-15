@@ -855,7 +855,7 @@ Endpoints are grouped by the chapters above. `/api` is the original API, `/api2`
 | POST | `/api2/project/{p}/{v}/overlay` | owner | create a hotfix overlay |
 | POST | `/api2/project/{p}/{v}/retry` | owner | retry all failed builds |
 | POST | `/api2/project/{p}/{v}/abort` | owner | abort running builds |
-| GET | `/api2/project/{p}/{v}/aptsources` | public | APT sources of the version and its dependencies |
+| GET | `/api2/project/{p}/{v}/aptsources` | public | APT sources of the version and its dependencies; `?preferences=true`: its APT preferences (pins of an overlay over its base) |
 | GET | `/api/projectsources/{p}/{v}` | public | APT sources (original API) |
 | GET | `/api2/project/{p}/{v}/export` | public | export a version definition |
 | POST | `/api2/projectbase/projectversion/import` | owner | import a version definition |

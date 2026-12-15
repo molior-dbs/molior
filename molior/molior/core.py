@@ -234,6 +234,61 @@ def get_apt_repos(project_version, session, is_ci=False):
     return urls
 
 
+# APT priorities of the overlays in a build in an overlay: the overlay being built, then each overlay below it
+# one step less, never below the minimum. All other repositories keep the default 500: the overlays beat their base
+# whatever the version, and staying below 1000 never downgrades a package installed in the build image.
+OVERLAY_PIN_PRIORITY = 700
+OVERLAY_PIN_STEP = 10
+OVERLAY_PIN_MIN = 510
+
+
+def is_pinned_overlay(project_version, session):
+    """
+    True for an overlay, and for a release snapshot of an overlay: the snapshot holds the overlay's packages, so an
+    overlay based on it keeps them over the base.
+    """
+    if project_version.projectversiontype == "overlay":
+        return True
+    if project_version.projectversiontype == "snapshot" and project_version.baseprojectversion_id:
+        base = session.get(ProjectVersion, project_version.baseprojectversion_id)
+        return bool(base) and base.projectversiontype == "overlay"
+    return False
+
+
+def get_apt_preferences(project_version, session):
+    """
+    Returns the APT preferences (apt_preferences(5)) for builds in the given projectversion.
+
+    In an overlay, the overlay and the overlays below it (following baseprojectversion_id, through release snapshots
+    of overlays) are pinned by the Label of their repositories, stable and unstable. Other projectversions get no pins
+    (only the header).
+
+    Args:
+        project_version (ProjectVersion): The projectversion.
+        session: The database session.
+
+    Returns:
+        str: The preferences file.
+    """
+    prefs = "# APT preferences for project {} {}\n".format(project_version.project.name, project_version.name)
+    current = project_version
+    priority = OVERLAY_PIN_PRIORITY
+    seen = set()
+    while current and current.id not in seen and is_pinned_overlay(current, session):
+        seen.add(current.id)
+        if not current.basemirror:
+            logger.error("apt preferences: projectversion without basemirror: {}".format(current.id))
+        else:
+            for dist in ("stable", "unstable"):
+                prefs += "\nPackage: *\nPin: release l={}\nPin-Priority: {}\n".format(current.get_apt_label(dist),
+                                                                                      priority)
+        if not current.baseprojectversion_id:
+            break
+        current = session.get(ProjectVersion, current.baseprojectversion_id)
+        priority = max(priority - OVERLAY_PIN_STEP, OVERLAY_PIN_MIN)
+    return prefs
+
+
 def get_apt_keys(project_version, session):
     """
     Returns a list of all needed apt key urls

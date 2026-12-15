@@ -164,6 +164,15 @@ class ProjectVersion(Base):
         full = "deb {0} {1} {2}".format(url, dist, "main")
         return url if url_only else full
 
+    def get_apt_label(self, dist="stable"):
+        """
+        Returns the Label of the Release file of the projectversion's repository for the distribution, e.g.
+        'trixie/13.5/repos/prod/1.0 stable'. molior publishes without Origin and Label, so aptly sets both to
+        '<prefix> <distribution>': apt pins (Pin: release l=...) can tell projectversions apart by it.
+        """
+        return "{}/{}/repos/{}/{} {}".format(self.basemirror.project.name, self.basemirror.name,
+                                             self.project.name, self.name, dist)
+
     def data(self, build_counts=None):
         """
         Returns the given projectversion object
