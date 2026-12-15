@@ -94,6 +94,31 @@ def outdated_deb(session, projectversion, repo, **filters):
                                .order_by(Build.id.desc()).first()
 
 
+async def mark_replaced_ci_builds(session, release):
+    """
+    Flags the CI deb builds that the published release deb build replaces as outdated: same repository, architecture
+    and projectversion, a lower version, not flagged yet. A CI build of the released version (<version>+git...) is
+    newer and is not flagged. Release builds are only flagged by mirror updates (mark_outdated_builds). The re-release
+    does not build these CI builds again (rerelease_candidates: only the CI builds after the latest release). The
+    caller commits and notifies the web clients. Returns the ids of the builds flagged.
+    """
+    if release.is_ci or not release.sourcerepository_id or not release.version:
+        return []
+    builds = session.query(Build).filter(Build.buildtype == "deb",
+                                         Build.is_ci.is_(True),
+                                         Build.outdated.isnot(True),
+                                         Build.projectversion_id == release.projectversion_id,
+                                         Build.sourcerepository_id == release.sourcerepository_id,
+                                         Build.architecture == release.architecture,
+                                         Build.id != release.id).all()
+    flagged = []
+    for build in builds:
+        if build.version and await version_lower(build.version, release.version):
+            build.outdated = True
+            flagged.append(build.id)
+    return flagged
+
+
 def rerelease_candidate(repo, build, is_ci):
     """A candidate of rerelease_candidates for the deb build, skipped without a commit hash."""
     candidate = {"repository": repo, "sourcename": build.sourcename, "version": build.version, "commit": build.git_ref,

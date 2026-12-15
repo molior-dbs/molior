@@ -267,6 +267,7 @@ def run_finalize(aptly, mirror_state, task_ids, components=COMPONENTS, release_d
             patch.object(aptly_mirror, "notify", AsyncMock()), \
             patch.object(aptly_mirror, "get_mirrorversion", MagicMock(return_value=mirrorversion)), \
             patch.object(aptly_mirror, "mark_outdated_builds", mark or MagicMock(return_value=[])), \
+            patch.object(aptly_mirror, "auto_rerelease_after_mirror", AsyncMock()), \
             patch.object(aptly_mirror.asyncio, "sleep", AsyncMock()):
         asyncio.run(finalize_mirror(1, "", "", "trixie", "13.8", components, ["amd64"], task_ids, release_date))
     return build, mirror
@@ -613,6 +614,7 @@ def run_worker(task, aptly, build, mirror, mirrorkey=None, release_date=None, mi
             patch.object(scheduler_module, "enqueue_aptly", enqueued), \
             patch.object(aptly_mirror, "finalize_mirror", finalize or AsyncMock()), \
             patch.object(aptly_mirror, "fetch_mirror_release_date", AsyncMock(return_value=release_date)), \
+            patch.object(aptly_mirror, "auto_rerelease_after_mirror", AsyncMock()), \
             patch.object(aptly_mirror, "get_mirrorversion",
                          MagicMock(return_value=mirrorversion or SimpleNamespace(last_update=None))):
         asyncio.run(task(1).run())

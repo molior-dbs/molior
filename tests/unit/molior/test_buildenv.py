@@ -11,7 +11,7 @@ import sys
 
 import pytest
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 BUILDENV_PY = os.path.join(os.path.dirname(__file__), "..", "..", "..", "molior", "ops", "buildenv.py")
 
@@ -66,6 +66,7 @@ class FakeChroot:
     def __init__(self, basemirror):
         self.id = 7
         self.basemirror = basemirror
+        self.basemirror_id = 1
         self.ready = False
 
 
@@ -145,6 +146,7 @@ def run_buildenv(build_rc, publish_rc, sibling_states=()):
         "molior.model.build": MagicMock(Build=StubBuild),
         "molior.model.chroot": MagicMock(Chroot=StubChroot),
         "molior.molior.queues": MagicMock(enqueue_task=enqueue_task, buildlog=buildlog),
+        "molior.molior.rerelease": MagicMock(auto_rerelease_after_mirror=AsyncMock()),
     }
     with patch.dict(sys.modules, stubs):
         sys.modules.pop("molior.ops.buildenv", None)

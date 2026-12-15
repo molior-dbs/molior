@@ -109,6 +109,7 @@ class CreateProjectVersionBody(BaseModel):
     description: Optional[str] = None
     dependency_policy: str = "strict"
     cibuilds: Optional[bool] = False
+    auto_rerelease: Optional[bool] = False
     architectures: List[str]
     basemirror: Optional[str] = None
     baseproject: Optional[str] = None
@@ -174,6 +175,7 @@ async def create_project_version(
         description=body.description,
         dependency_policy=body.dependency_policy,
         ci_builds_enabled=body.cibuilds,
+        auto_rerelease=bool(body.auto_rerelease),
         mirror_architectures=array2db(body.architectures),
         basemirror=bm,
         mirror_state=None,
@@ -205,6 +207,7 @@ class EditProjectVersionBody(BaseModel):
     description: Optional[str] = None
     dependency_policy: Optional[str] = None
     cibuilds: Optional[bool] = None
+    auto_rerelease: Optional[bool] = None
     retention_successful_builds: Optional[int] = None
     retention_failed_builds: Optional[int] = None
 
@@ -246,6 +249,8 @@ def update_project_version(
     projectversion.description = body.description
     if body.cibuilds is not None:
         projectversion.ci_builds_enabled = body.cibuilds
+    if body.auto_rerelease is not None:
+        projectversion.auto_rerelease = body.auto_rerelease
     projectversion.retention_successful_builds = retention_ok
     projectversion.retention_failed_builds = retention_fail
     db.commit()
@@ -574,6 +579,7 @@ async def import_projectversion(
     architectures = json_data.get("architectures")
     basemirror = json_data.get("basemirror")
     cibuilds = json_data.get("ci_builds_enabled")
+    auto_rerelease = bool(json_data.get("auto_rerelease"))
     dependency_policy = json_data.get("dependency_policy")
     retention_ok = json_data.get("retention_successful_builds")
     retention_fail = json_data.get("retention_failed_builds")
@@ -634,6 +640,7 @@ async def import_projectversion(
         description=description,
         dependency_policy=dependency_policy,
         ci_builds_enabled=cibuilds,
+        auto_rerelease=auto_rerelease,
         mirror_architectures=array2db(architectures),
         basemirror=bm,
         mirror_state=None,

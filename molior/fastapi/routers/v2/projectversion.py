@@ -37,7 +37,8 @@ from ....molior.configuration import Configuration
 from ....aptly.api import get_aptly_connection
 from ....molior.queues import buildlog, buildlogdone, buildlogtitle
 from ....molior.scheduler import scheduler
-from ....molior.versions import older_version, rerelease_candidates
+from ....molior.versions import older_version
+from ....molior.rerelease import create_rerelease_builds, rerelease_list
 from ....ops.deb_build import find_buildorder_repo, get_dependencies_recursive
 from ....tools import array2db, db2array, escape_for_like, is_name_valid
 
@@ -445,6 +446,7 @@ class CopyBody(BaseModel):
     baseproject: Optional[str] = None
     architectures: List[str]
     cibuilds: Optional[bool] = False
+    auto_rerelease: Optional[bool] = False
     buildlatest: Optional[bool] = False
     retention_successful_builds: Optional[int] = None
     retention_failed_builds: Optional[int] = None
@@ -492,7 +494,8 @@ async def copy_projectversion(
         raise HTTPException(status_code=400, detail=err)
 
     new_pv = pv.copy(db, body.name, body.description, body.dependency_policy,
-                     bm.id, body.architectures, body.cibuilds, retention_ok, retention_fail)
+                     bm.id, body.architectures, body.cibuilds, retention_ok, retention_fail,
+                     auto_rerelease=bool(body.auto_rerelease))
 
     if body.baseproject:
         db.add(ProjectVersionDependency(
@@ -878,7 +881,7 @@ def list_rerelease(
 ):
     """The out of date builds a re-release would build again, with their new version (rerelease_candidates)."""
     pv = _rerelease_pv(project_id, projectversion_id, db)
-    return {"results": [_rerelease_data(c) for c in rerelease_candidates(db, pv)]}
+    return {"results": [_rerelease_data(c) for c in rerelease_list(db, pv)]}
 
 
 @router.post("/project/{project_id}/{projectversion_id}/rerelease")
@@ -897,24 +900,7 @@ async def rerelease_builds(
     if maintenance_active(db):
         raise HTTPException(status_code=503, detail="Maintenance Mode")
     pv = _rerelease_pv(project_id, projectversion_id, db)
-    builds = []
-    candidates = rerelease_candidates(db, pv)
-    for candidate in candidates:
-        if candidate["skipped"]:
-            continue
-        repo = candidate["repository"]
-        is_ci = candidate["is_ci"]
-        build = Build(
-            version=None, git_ref=candidate["commit"], ci_branch=candidate.get("ci_branch"), is_ci=is_ci,
-            sourcename=repo.name, buildstate="new", buildtype="build", title="Molior Build", sourcerepository=repo,
-            maintainer=None, targets=array2db([f"{pv.project.name}/{pv.name}"]), force_ci=is_ci,
-            force_release=not is_ci, force_version=candidate["force_version"], requested_by=current_user.username,
-        )
-        db.add(build)
-        # one INSERT per build: SQLAlchemy sends several rows of one flush as one INSERT with VARCHAR parameters,
-        # which PostgreSQL refuses for the array columns (build.targets is varchar[])
-        db.flush()
-        builds.append(build)
+    builds, candidates = create_rerelease_builds(db, pv, current_user.username)
     db.commit()
     for build in builds:
         await build.build_added()

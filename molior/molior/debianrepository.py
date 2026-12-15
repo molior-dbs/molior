@@ -285,6 +285,17 @@ class DebianRepository:
 
         return True
 
+    async def is_published(self, ci_build=False):
+        """True if the publish point of the repository exists on aptly (an old projectversion can have none)."""
+        return await self.aptly.publish_exists(self.publish_name, "unstable" if ci_build else "stable")
+
+    async def delete_tmp_snapshot(self, ci_build=False):
+        """Deletes the temporary snapshot of a republish that failed, if there is one. Returns True if deleted."""
+        snapshot_name = get_snapshot_name(self.publish_name, "unstable" if ci_build else "stable", temporary=True)
+        if not await self.aptly.snapshot_exists(snapshot_name):
+            return False
+        return await self.aptly.wait_task(await self.aptly.snapshot_delete(snapshot_name))
+
     async def republish(self, ci_build=False):
         dist = "unstable" if ci_build else "stable"
         repo_name = self.name + "-%s" % dist

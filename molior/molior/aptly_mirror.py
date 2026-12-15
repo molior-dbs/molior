@@ -22,6 +22,7 @@ from .aptly_build import finish_build
 from .aptly_queue import AptlyTask
 from .queues import buildlog
 from .scheduler import scheduler
+from .rerelease import auto_rerelease_after_mirror
 
 from ..model.database import Session
 from ..model.build import Build, mark_outdated_builds
@@ -460,8 +461,22 @@ async def finalize_mirror(build_id, base_mirror, base_mirror_version,
     Follows the aptly tasks of a mirror update until the mirror is published (snapshot, publish or switch).
     release_date: the Date of the Release file of the update, stored as mirrorversion.last_update once the mirror is
     published. None when continued after a molior restart (not known): last_update is kept, the next update runs
-    again.
+    again. At the end (published or failed) the automatic re-release runs (rerelease.auto_rerelease).
     """
+    try:
+        await _finalize_mirror(build_id, base_mirror, base_mirror_version, mirror_project, mirror_version,
+                               components, architectures, task_ids, release_date)
+    finally:
+        with Session() as session:
+            build = session.query(Build).filter(Build.id == build_id).first()
+            mirror_id = build.projectversion_id if build else None
+        if mirror_id:
+            await auto_rerelease_after_mirror(mirror_id)
+
+
+async def _finalize_mirror(build_id, base_mirror, base_mirror_version,
+                           mirror_project, mirror_version, components, architectures, task_ids, release_date=None):
+    """finalize_mirror without the automatic re-release."""
     try:
         mirrorname = "{}-{}".format(mirror_project, mirror_version)
         logger.debug("finalizing mirror %s tasks %s, build_%d", mirrorname, str(task_ids), build_id)
@@ -1020,6 +1035,16 @@ class UpdateMirrorTask(AptlyTask):
         return {self.mirror_id}
 
     async def run(self):
+        finalizing = None
+        try:
+            finalizing = await self._run()
+            return finalizing
+        finally:
+            # skipped (already up to date) or failed: the update ends here; else finalize_mirror runs the hook
+            if finalizing is None:
+                await auto_rerelease_after_mirror(self.mirror_id)
+
+    async def _run(self):
         with Session() as session:
 
             build = get_mirror_build(session, self.mirror_id, self.build_id)

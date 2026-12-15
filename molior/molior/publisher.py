@@ -16,8 +16,10 @@ from shutil import rmtree
 from ..logger import logger
 from ..ops.aptly import prepare_source, prepare_deb, repo_add, remove_files, delete_buildtask, repository
 from .aptly_queue import AptlyTask, source_projectversions
+from .notifier import Subject, Event, notify
 from .queues import buildlog, buildlogtitle, buildlogdone
 from .scheduler import scheduler
+from .versions import mark_replaced_ci_builds
 
 from ..model.database import Session
 from ..model.build import Build
@@ -342,11 +344,17 @@ class Publisher:
             if build.buildstate != "publishing":
                 logger.info("publisher: build %d was aborted while publishing", build_id)
                 return False
+            replaced = []
             if ok:
                 await build.set_successful()
+                replaced = await mark_replaced_ci_builds(session, build)
             else:
                 await build.set_publish_failed()
             session.commit()
+        if replaced:
+            logger.info("publisher: build %d replaces %d CI build(s), marked outdated", build_id, len(replaced))
+        for replaced_id in replaced:
+            await notify(Subject.build.value, Event.changed.value, {"id": replaced_id, "outdated": True})
         if ok:
             remove_files(files)
         return ok
