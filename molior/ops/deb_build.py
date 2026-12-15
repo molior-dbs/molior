@@ -423,16 +423,18 @@ async def PrepareBuilds(session, parent, repo, git_ref, ci_branch, custom_target
 
     # set CI version
     if is_ci:
-        info.origversion = info.version
-        # without a given version: not below the latest release (a branch with an older debian/changelog)
-        if not force_version and not source_exists:
-            info.version = await ci_base_version(session, info.version, [t.projectversion_id for t in targets],
-                                                 repo.id)
-            if info.version != info.origversion:
-                await buildlog(parent.id, f"I: CI build based on the latest release {info.version} "
-                                          f"(debian/changelog: {info.origversion})\n")
-        # create CI version with git hash suffix
-        info.version += "+git{}.{}".format(datetime.now().strftime("%Y%m%d%H%M%S"), info.commit_hash[:6])
+        # an existing source build: the version of the parent has the CI suffix already
+        if not source_exists:
+            info.origversion = info.version
+            # without a given version: not below the latest release (a branch with an older debian/changelog)
+            if not force_version:
+                info.version = await ci_base_version(session, info.version, [t.projectversion_id for t in targets],
+                                                     repo.id)
+                if info.version != info.origversion:
+                    await buildlog(parent.id, f"I: CI build based on the latest release {info.version} "
+                                              f"(debian/changelog: {info.origversion})\n")
+            # create CI version with git hash suffix
+            info.version += "+git{}.{}".format(datetime.now().strftime("%Y%m%d%H%M%S"), info.commit_hash[:6])
 
     # check for existing source builds with real version
     if not force_ci and not source_exists:
