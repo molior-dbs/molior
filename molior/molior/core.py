@@ -289,26 +289,6 @@ def get_apt_preferences(project_version, session):
     return prefs
 
 
-def get_apt_preferences_block(project_version, session):
-    """
-    Returns the APT preferences of the given projectversion as the block at the end of its apt sources: an empty line,
-    the line '# APT Preferences', then the entries of get_apt_preferences with each line commented out ('# ', an empty
-    line between entries as '#'). sources.list and the molior-tools skip it as comments, the build script uncomments
-    it into a preferences file.
-
-    Args:
-        project_version (ProjectVersion): The projectversion.
-        session: The database session.
-
-    Returns:
-        str: The block, or '' without pins.
-    """
-    entries = get_apt_preferences(project_version, session).split("\n", 1)[1].strip("\n")
-    if not entries:
-        return ""
-    return "\n# APT Preferences\n" + "".join("# {}\n".format(line) if line else "#\n" for line in entries.split("\n"))
-
-
 def get_apt_keys(project_version, session):
     """
     Returns a list of all needed apt key urls

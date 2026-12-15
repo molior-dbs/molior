@@ -21,7 +21,7 @@ for _module in pkgutil.iter_modules(molior.model.__path__):
     importlib.import_module("molior.model." + _module.name)
 from molior.model.project import Project  # noqa: E402
 from molior.model.projectversion import ProjectVersion  # noqa: E402
-from molior.molior.core import get_apt_preferences, get_apt_preferences_block  # noqa: E402
+from molior.molior.core import get_apt_preferences  # noqa: E402
 
 
 @pytest.fixture
@@ -146,22 +146,9 @@ def router():
 
 
 def test_no_aptpreferences_route():
-    """the pins are in the apt sources, there is no endpoint of their own"""
+    """the pins come from /aptsources?preferences=true, there is no endpoint of their own"""
     pv_router = router()
     assert [r.path for r in pv_router.router.routes if r.path.endswith("/aptpreferences")] == []
-
-
-def test_block_overlay(pv, db):
-    pv(2, "1.0")
-    overlay = pv(3, "custom", "overlay", 2)
-    assert get_apt_preferences_block(overlay, db) == (
-        "\n# APT Preferences\n"
-        "# Package: *\n# Pin: release l=trixie/13.5/repos/prod/custom stable\n# Pin-Priority: 700\n#\n"
-        "# Package: *\n# Pin: release l=trixie/13.5/repos/prod/custom unstable\n# Pin-Priority: 700\n")
-
-
-def test_block_regular_is_empty(pv, db):
-    assert get_apt_preferences_block(pv(2, "1.0"), db) == ""
 
 
 def aptsources(version, db, unstable=False, preferences=False):
@@ -183,27 +170,16 @@ def deb_lines(text):
     return [line for line in text.split("\n") if line and not line.startswith("#")]
 
 
-def test_aptsources_overlay_ends_with_block(pv, db):
-    pv(2, "1.0")
-    overlay = pv(3, "custom", "overlay", 2)
-    result = aptsources(overlay, db)
-    assert result.endswith("main\n" + get_apt_preferences_block(overlay, db))
-    assert deb_lines(result) == ["deb http://apt/trixie/13.5 stable main", "deb http://apt/prod/custom stable main"]
-
-
-def test_aptsources_unstable_one_block_at_end(pv, db):
+def test_aptsources_has_no_pins(pv, db):
+    """the default output is read by molior-tools, liat and spectra: no pins in it"""
     pv(2, "1.0")
     overlay = pv(3, "custom", "overlay", 2)
     overlay.ci_builds_enabled = True
     result = aptsources(overlay, db, unstable=True)
-    assert result.count("# APT Preferences") == 1
-    assert result.endswith("deb http://apt/prod/custom unstable main\n" + get_apt_preferences_block(overlay, db))
-
-
-def test_aptsources_regular_has_no_block(pv, db):
-    result = aptsources(pv(2, "1.0"), db)
+    assert "Pin" not in result
     assert "# APT Preferences" not in result
-    assert deb_lines(result) == ["deb http://apt/trixie/13.5 stable main", "deb http://apt/prod/1.0 stable main"]
+    assert deb_lines(result) == ["deb http://apt/trixie/13.5 stable main", "deb http://apt/prod/custom stable main",
+                                 "deb http://apt/prod/custom unstable main"]
 
 
 def test_aptsources_unknown(db):
