@@ -64,3 +64,6 @@ oldweb/
 # database dumps (user data)
 *.dump.gz
 deploy-test-results/
+
+# the aptly deb of make docker-images APTLY_TARGET=file:<path>
+docker/aptly/debs/
