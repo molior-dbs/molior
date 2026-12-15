@@ -6,6 +6,10 @@ The automatic re-release runs when the option is turned on, and at the end of ev
 failed or already up to date): for each projectversion using the mirror (as base mirror or dependency, also through
 other projectversions) with the option on, not locked, when none of its mirrors is updating any more. So several
 mirrors updated one after the other (base, security, updates) give one re-release, after the last one. Not time based.
+Also at molior startup (an update that ended while molior was down, or a hook lost by the restart), and when a
+re-release build is published while its deb build was flagged outdated (a mirror switched during the build: the
+re-release of that mirror update was skipped, as the re-release was still running). No loop: a re-release is only
+outdated when a mirror was updated during its build.
 """
 from sqlalchemy import text
 
@@ -156,6 +160,55 @@ async def auto_rerelease_enabled(session, pv):
     builds = _rerelease_projectversion(session, pv)
     await _start(builds)
     return len(builds)
+
+
+def auto_rerelease_all_projectversions(session):
+    """The projectversions with auto_rerelease on, not locked, not deleted, not mirrors."""
+    return [pv for pv in session.query(ProjectVersion).filter(ProjectVersion.auto_rerelease.is_(True),
+                                                              ProjectVersion.is_locked.isnot(True),
+                                                              ProjectVersion.is_deleted.isnot(True))
+                                                      .order_by(ProjectVersion.id).all()
+            if not pv.project.is_mirror]
+
+
+async def auto_rerelease_startup():
+    """
+    At molior startup (after the mirror updates are continued): re-releases the out of date builds of all
+    projectversions with auto_rerelease on whose mirrors are not updating (the end of the update does the others).
+    Not in maintenance mode. Errors are logged.
+    """
+    from ..model.database import Session
+    try:
+        with Session() as session:
+            if maintenance_active(session):
+                return 0
+            started = []
+            for pv in auto_rerelease_all_projectversions(session):
+                started.extend(_rerelease_projectversion(session, pv))
+            await _start(started)
+            return len(started)
+    except Exception as exc:
+        logger.exception(exc)
+        logger.error("auto re-release at startup failed: %s", exc)
+        return 0
+
+
+async def auto_rerelease_after_build(projectversion_id):
+    """
+    A deb build of a re-release (top build with force_version) was published while flagged outdated (a mirror
+    switched during the build): re-releases the projectversion again once the re-release has ended (auto_rerelease
+    on). The re-release of the mirror update was skipped while it ran (rerelease_pending). Errors are logged.
+    """
+    from ..model.database import Session
+    try:
+        with Session() as session:
+            pv = session.query(ProjectVersion).filter(ProjectVersion.id == projectversion_id).first()
+            if pv and pv.auto_rerelease and not pv.is_deleted:
+                await auto_rerelease_enabled(session, pv)
+    except Exception as exc:
+        logger.exception(exc)
+        logger.error("auto re-release after a re-release build in projectversion %d failed: %s",
+                     projectversion_id, exc)
 
 
 async def auto_rerelease_after_mirror(mirror_id):

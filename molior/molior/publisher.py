@@ -20,6 +20,7 @@ from .notifier import Subject, Event, notify
 from .queues import buildlog, buildlogtitle, buildlogdone
 from .scheduler import scheduler
 from .versions import mark_replaced_ci_builds
+from .rerelease import TOP_BUILD_RUNNING, auto_rerelease_after_build
 
 from ..model.database import Session
 from ..model.build import Build
@@ -345,18 +346,27 @@ class Publisher:
                 logger.info("publisher: build %d was aborted while publishing", build_id)
                 return False
             replaced = []
+            rerelease_pv = None
             if ok:
                 await build.set_successful()
                 replaced = await mark_replaced_ci_builds(session, build)
             else:
                 await build.set_publish_failed()
             session.commit()
+            # a re-release has ended: if a mirror switched during its build (a deb build flagged outdated), the
+            # re-release of that mirror update was skipped (rerelease_pending), it runs now
+            top = build.parent.parent if build.parent else None
+            if ok and top and top.force_version and top.buildstate not in TOP_BUILD_RUNNING and any(
+                    deb.outdated for deb in build.parent.children if deb.projectversion_id == build.projectversion_id):
+                rerelease_pv = build.projectversion_id
         if replaced:
             logger.info("publisher: build %d replaces %d CI build(s), marked outdated", build_id, len(replaced))
         for replaced_id in replaced:
             await notify(Subject.build.value, Event.changed.value, {"id": replaced_id, "outdated": True})
         if ok:
             remove_files(files)
+        if rerelease_pv:
+            await auto_rerelease_after_build(rerelease_pv)
         return ok
 
     async def source_done(self, source, projectversion_id):

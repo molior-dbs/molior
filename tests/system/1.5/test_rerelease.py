@@ -164,7 +164,8 @@ def test_builds_before_the_mirror_update(admin, setup):
 def test_lower_ci_build_is_refused(admin, setup):
     build_id = trigger(admin, setup["pvs"]["release-off"], "ci", "3.9")
     assert wait_build(admin, build_id)["buildstate"] == "build_failed"
-    assert "version 3.9+git" in build_log(build_id) and "is not newer than the last build 4.0" in build_log(build_id)
+    log = build_log(build_id)
+    assert "version 3.9+git" in log and "is not newer than the last build 4.0, trigger a version above 4.0" in log
 
 
 def test_mirror_update_rereleases_with_the_option_on(admin, setup):

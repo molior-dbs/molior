@@ -6,6 +6,7 @@ import asyncio
 from ..logger import logger
 from .aptly_cleanup import retention_cleanup
 from .aptly_mirror import startup_mirror
+from .rerelease import auto_rerelease_startup
 from .aptly_queue import aptly_queue, executor, MAX_PARALLEL_DEFAULT, PUBLISH_BATCH_SIZE_DEFAULT
 from .publisher import Publisher
 from .configuration import Configuration
@@ -50,6 +51,8 @@ class AptlyWorker:
             logger.exception(exc)
         for mirror_id, future in finalizing.items():
             aptly_queue.hold({mirror_id}, future)
+        # the projectversions of the continued mirrors are busy, the end of their update re-releases them
+        await auto_rerelease_startup()
 
         try:
             await aptly_queue.run(self.process)

@@ -477,6 +477,7 @@ async def finalize_mirror(build_id, base_mirror, base_mirror_version,
 async def _finalize_mirror(build_id, base_mirror, base_mirror_version,
                            mirror_project, mirror_version, components, architectures, task_ids, release_date=None):
     """finalize_mirror without the automatic re-release."""
+    published = False  # the mirror is published: a later error (outdated flags, cleanup) does not fail the mirror
     try:
         mirrorname = "{}-{}".format(mirror_project, mirror_version)
         logger.debug("finalizing mirror %s tasks %s, build_%d", mirrorname, str(task_ids), build_id)
@@ -816,6 +817,8 @@ async def _finalize_mirror(build_id, base_mirror, base_mirror_version,
                                      {"id": mirror_id, "progress": pct})
                     await asyncio.sleep(5)
 
+            published = True
+
             # an update of a published rolling mirror changes the APT sources of the builds using it: the deb
             # builds which started before (or run, publish) are outdated, the ones starting from now are not
             if rolling and (switch or published_before):
@@ -859,6 +862,39 @@ async def _finalize_mirror(build_id, base_mirror, base_mirror_version,
 
     except Exception as exc:
         logger.exception(exc)
+        await _finalize_failed(build_id, published, exc)
+
+
+async def _finalize_failed(build_id, published, exc):
+    """
+    An unexpected error in finalize_mirror: ends the mirror build and the mirror state, so that the mirror can be
+    updated again and its projectversions are not waiting for it (auto re-release). Before the publish the mirror
+    is in error and the build failed; after the publish the mirror is ready (it is published), the build failed.
+    In its own session: the one of finalize_mirror may be broken.
+    """
+    try:
+        with Session() as session:
+            build = session.query(Build).filter(Build.id == build_id).first()
+            if not build or build.buildstate not in ("building", "publishing"):
+                return  # ended already (or a build environment runs)
+            mirror = session.query(ProjectVersion).filter(ProjectVersion.id == build.projectversion_id).first()
+            if published:
+                await build.log("E: unexpected error after the publish (the mirror is published): %s\n" % exc)
+                if mirror and mirror.mirror_state in ("updating", "publishing"):
+                    await mirror.set_mirror_state("ready")
+                await build.set_failed()
+            else:
+                await build.log("E: unexpected error: %s\n" % exc)
+                if mirror and mirror.mirror_state in ("updating", "publishing"):
+                    await mirror.set_mirror_state("error")
+                if build.buildstate == "publishing":
+                    await build.set_publish_failed()
+                else:
+                    await build.set_failed()
+            await build.logdone()
+            session.commit()
+    except Exception as error:
+        logger.exception(error)
 
 
 async def create_chroots(mirror, build, mirror_project, mirror_version, session):

@@ -450,7 +450,7 @@ async def PrepareBuilds(session, parent, repo, git_ref, ci_branch, custom_target
                 projectversion = session.query(ProjectVersion).filter(
                         ProjectVersion.id == target.projectversion_id).first()
                 await parent.log(f"E: {projectversion.fullname}: version {info.version} is not newer than the last "
-                                 f"build {existing}\n")
+                                 f"build {existing}, trigger a version above {existing}\n")
                 return BuildPreparationState.ERROR, info
 
     if not targets:
