@@ -1,7 +1,8 @@
 """
 Prevents building older versions: a build (release or CI) of a version lower than the latest release deb build of the
 same source in a projectversion is refused, also if that build failed. CI builds do not count as the latest build, so
-a release of a version after its CI builds is allowed.
+a release of a version after its CI builds is allowed. A CI build without a given version is based on the latest
+release if debian/changelog is lower (ci_base_version), so it is newer than the release.
 """
 import asyncio
 import re
@@ -55,6 +56,20 @@ async def older_version(session, version, projectversion_id, sourcerepository_id
     if existing and version and await version_lower(version, existing):
         return existing
     return None
+
+
+async def ci_base_version(session, version, projectversion_ids, sourcerepository_id):
+    """
+    The version a CI build adds its suffix to: version (debian/changelog), or the highest latest release build of the
+    source in the projectversions if that is higher (a branch with an older debian/changelog after a release), so the
+    CI build (<base>+git...) is newer than the latest release in all of them.
+    """
+    base = version
+    for projectversion_id in projectversion_ids:
+        existing = latest_release_version(session, projectversion_id, sourcerepository_id=sourcerepository_id)
+        if existing and await version_lower(base, existing):
+            base = existing
+    return base
 
 
 RERELEASE_SUFFIX = re.compile(r"\+u([0-9]+)$")
