@@ -3,7 +3,8 @@ Prevents building older versions (molior/molior/versions.py), used for the build
 external uploads (_finalize_extbuild). The re-release of out of date builds (version +u<N>, exact commit).
 
 A build (release or CI) of a version lower than the latest release deb build of the same source in a projectversion
-is refused, also if that build failed. CI builds do not count as the latest build.
+is refused, also if that build failed. CI builds do not count as the latest build. A CI build without a given version
+is based on the latest release if debian/changelog is lower.
 
 Runs on an in-memory SQLite database, the versions are compared with dpkg.
 """
@@ -34,7 +35,7 @@ from molior.model.sourcerepository import SourceRepository  # noqa: E402
 from molior.model.projectversiondependency import ProjectVersionDependency  # noqa: E402
 from molior.molior import rerelease  # noqa: E402
 from molior.molior.versions import (  # noqa: E402
-    mark_replaced_ci_builds, older_version, rerelease_candidates, rerelease_version, version_lower)
+    ci_base_version, mark_replaced_ci_builds, older_version, rerelease_candidates, rerelease_version, version_lower)
 
 
 @pytest.fixture
@@ -112,6 +113,21 @@ def test_ci_build_does_not_block_the_release(db, pv, repo):
     deb(db, pv, "1.1+git20260101120000.abcdef", repo, is_ci=True)
     assert refused(db, pv, "1.1", repo) is None
     assert refused(db, pv, "0.9", repo) == "1.0"
+
+
+@pytest.mark.parametrize("changelog, expected", [
+    ("0.9", "1.1"),       # branch with an older debian/changelog: based on the highest latest release
+    ("1.1", "1.1"),       # the released version: 1.1+git... is newer
+    ("1.2", "1.2"),       # a newer debian/changelog is kept
+])
+def test_ci_base_version(db, pv, repo, changelog, expected):
+    other_pv = ProjectVersion(name="2", project=pv.project)
+    db.add(other_pv)
+    db.commit()
+    deb(db, pv, "1.0", repo)
+    deb(db, other_pv, "1.1", repo)
+    deb(db, other_pv, "1.5+git20260101120000.abcdef", repo, is_ci=True)    # CI builds do not count
+    assert asyncio.run(ci_base_version(db, changelog, [pv.id, other_pv.id], repo.id)) == expected
 
 
 def test_other_projectversion_and_repository(db, pv, repo):

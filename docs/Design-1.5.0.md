@@ -287,7 +287,7 @@ Molior distinguishes two kinds of builds, decided by the git state:
 | | Release build | CI build |
 |---|---|---|
 | Trigger | a **git tag** that matches the version in `debian/changelog` (e.g. tag `v1.2.3` for version `1.2.3`) | any other commit, e.g. a push to a branch |
-| Version | the changelog version | the changelog version plus date and commit, so it is always newer and always unique |
+| Version | the changelog version | the changelog version plus date and commit, so it is always newer and always unique; based on the latest release if the changelog version is lower |
 | Published to | **release channel** (stable) | **CI channel** (unstable) |
 | Uses | released dependencies | released dependencies, plus CI channels where configured |
 | Allowed | always (unless the version is locked) | only if CI builds are enabled for the system and the version |
@@ -299,8 +299,10 @@ This lets developers test every change as an installable package without affecti
 Rules that protect releases:
 
 - The same version is built only once. A second trigger for an already built version reuses the existing result.
-- A version lower than one already released in the same project version is refused, for release and CI builds
-  (a CI build of `1.0` after the release `1.1` is refused; CI builds do not count as released).
+- A version lower than one already released in the same project version is refused, for release builds and for CI
+  builds of a given version (CI builds do not count as released). A CI build without a given version is based on the
+  latest release if `debian/changelog` is lower: a branch with `1.0` after the release `1.1` builds `1.1+git...`
+  (with several project versions, the highest of their latest releases).
 - Locked versions receive no builds.
 
 Builds are triggered:
