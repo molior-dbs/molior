@@ -2,10 +2,10 @@
 Re-release of the out of date builds of a projectversion: by hand (POST /api2/project/{p}/{v}/rerelease) and
 automatically after the mirror updates (projectversion option auto_rerelease).
 
-The automatic re-release runs at the end of every update of a mirror (successful, failed or already up to date): for
-each projectversion using the mirror (as base mirror or dependency, also through other projectversions) with the
-option on, not locked, when none of its mirrors is updating any more. So several mirrors updated one after the other
-(base, security, updates) give one re-release, after the last one. Not time based.
+The automatic re-release runs when the option is turned on, and at the end of every update of a mirror (successful,
+failed or already up to date): for each projectversion using the mirror (as base mirror or dependency, also through
+other projectversions) with the option on, not locked, when none of its mirrors is updating any more. So several
+mirrors updated one after the other (base, security, updates) give one re-release, after the last one. Not time based.
 """
 from sqlalchemy import text
 
@@ -108,41 +108,59 @@ def auto_rerelease_projectversions(session, mirror_id):
         if ids else []
 
 
+async def _start(builds):
+    for build in builds:
+        await build.build_added()
+    if builds:
+        from .scheduler import scheduler
+        await scheduler.pickup()  # prepares them when the repositories are ready
+
+
+def _rerelease_projectversion(session, pv):
+    """Creates the re-release builds of the projectversion if none of its mirrors is updating. Commits."""
+    busy = mirrors_updating(session, pv)
+    if busy:
+        logger.info("auto re-release: %s: waits for the mirror update of %s", pv.fullname, ", ".join(busy))
+        return []
+    builds, _ = create_rerelease_builds(session, pv, AUTO_REQUESTER)
+    session.commit()
+    if builds:
+        logger.info("auto re-release: %s: re-releasing %d out of date build(s)", pv.fullname, len(builds))
+    return builds
+
+
 async def auto_rerelease(session, mirror_id):
     """
     Called at the end of an update of the mirror: re-releases the out of date builds of the projectversions using
     it with auto_rerelease on, once none of their mirrors is updating. Not in maintenance mode. Logs to the server
     log (the build log of the mirror update is closed). Returns the number of builds started.
     """
-    def info(msg):
-        logger.info("auto re-release: %s", msg)
-
     if maintenance_active(session):
         return 0
     started = []
     for pv in auto_rerelease_projectversions(session, mirror_id):
-        if pv.project.is_mirror:
-            continue
-        busy = mirrors_updating(session, pv)
-        if busy:
-            info(f"{pv.fullname}: re-release waits for the mirror update of {', '.join(busy)}")
-            continue
-        builds, _ = create_rerelease_builds(session, pv, AUTO_REQUESTER)
-        session.commit()
-        if builds:
-            info(f"{pv.fullname}: re-releasing {len(builds)} out of date build(s)")
-        started.extend(builds)
-    for build in started:
-        await build.build_added()
-    if started:
-        from .scheduler import scheduler
-        await scheduler.pickup()  # prepares them when the repositories are ready
+        if not pv.project.is_mirror:
+            started.extend(_rerelease_projectversion(session, pv))
+    await _start(started)
     return len(started)
+
+
+async def auto_rerelease_enabled(session, pv):
+    """
+    The option auto_rerelease was turned on: re-releases the out of date builds of the projectversion now (not
+    locked, not in maintenance mode, none of its mirrors updating; else the end of the next mirror update does it).
+    Returns the number of builds started.
+    """
+    if pv.is_locked or pv.project.is_mirror or maintenance_active(session):
+        return 0
+    builds = _rerelease_projectversion(session, pv)
+    await _start(builds)
+    return len(builds)
 
 
 async def auto_rerelease_after_mirror(mirror_id):
     """
-    The end of an update of the mirror (published, failed, already up to date, or its build environments ended):
+    The end of an update of the mirror (published, failed or already up to date):
     auto_rerelease in its own session. Errors are logged, the mirror update is not affected.
     """
     from ..model.database import Session

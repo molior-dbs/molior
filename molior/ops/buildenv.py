@@ -7,7 +7,6 @@ from ..model.chroot import Chroot
 
 from ..molior.queues import buildlog
 from ..molior.scheduler import scheduler
-from ..molior.rerelease import auto_rerelease_after_mirror
 
 
 async def _fail_mirror(session, build, chroot_id):
@@ -121,14 +120,9 @@ async def CreateBuildEnv(chroot_id, build_id, dist,
             await chroot.basemirror.set_mirror_state("ready")
 
         session.commit()
-        mirror_id = chroot.basemirror_id
 
         # Schedule builds
         await scheduler.schedule()
-
-        # the update of a base mirror ends with its build environments: the automatic re-release can run now
-        if done:
-            await auto_rerelease_after_mirror(mirror_id)
 
         return True
 

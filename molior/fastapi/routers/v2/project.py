@@ -30,6 +30,7 @@ from ....model.sourcerepository import SourceRepository
 from ....model.user import User
 from ....model.userrole import UserRole, USER_ROLES
 from ....molior.scheduler import scheduler
+from ....molior.rerelease import auto_rerelease_enabled
 from ....tools import array2db, db2array, escape_for_like, is_name_valid, parse_int
 
 router = APIRouter(prefix="/api2", tags=["projects"])
@@ -213,7 +214,7 @@ class EditProjectVersionBody(BaseModel):
 
 
 @router.put("/project/{project_id}/{projectversion_id}")
-def update_project_version(
+async def update_project_version(
     project_id: str,
     projectversion_id: str,
     body: EditProjectVersionBody,
@@ -249,11 +250,14 @@ def update_project_version(
     projectversion.description = body.description
     if body.cibuilds is not None:
         projectversion.ci_builds_enabled = body.cibuilds
+    enable_rerelease = bool(body.auto_rerelease) and not projectversion.auto_rerelease
     if body.auto_rerelease is not None:
         projectversion.auto_rerelease = body.auto_rerelease
     projectversion.retention_successful_builds = retention_ok
     projectversion.retention_failed_builds = retention_fail
     db.commit()
+    if enable_rerelease:  # the builds out of date now are re-released at once
+        await auto_rerelease_enabled(db, projectversion)
     return {"id": projectversion.id, "name": projectversion.name}
 
 
