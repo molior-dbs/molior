@@ -9,6 +9,7 @@ Runs on an in-memory SQLite database, the versions are compared with dpkg.
 """
 import asyncio
 import importlib
+from unittest.mock import AsyncMock, patch
 import pkgutil
 import shutil
 
@@ -30,8 +31,10 @@ from molior.model.build import Build  # noqa: E402
 from molior.model.project import Project  # noqa: E402
 from molior.model.projectversion import ProjectVersion  # noqa: E402
 from molior.model.sourcerepository import SourceRepository  # noqa: E402
+from molior.model.projectversiondependency import ProjectVersionDependency  # noqa: E402
+from molior.molior import rerelease  # noqa: E402
 from molior.molior.versions import (  # noqa: E402
-    older_version, rerelease_candidates, rerelease_version, version_lower)
+    mark_replaced_ci_builds, older_version, rerelease_candidates, rerelease_version, version_lower)
 
 
 @pytest.fixture
@@ -243,3 +246,39 @@ def test_rerelease_ci_build(db, pv, repo):
     # a CI build of the re-released version: newer than 1.0+u1
     assert (ci_build["is_ci"], ci_build["commit"], ci_build["force_version"], ci_build["new_version"]) == \
         (True, ci, "1.0+u1", "1.0+u1+git<timestamp>.aaaaaa")
+
+
+def test_release_flags_the_older_ci_builds(db, pv, repo):
+    old_ci = deb(db, pv, "1.0+git20260101120000.aaaaaa", repo, is_ci=True)
+    other_arch = deb(db, pv, "1.0+git20260101120000.aaaaaa", repo, is_ci=True, architecture="arm64")
+    release = deb(db, pv, "1.1", repo)
+    new_ci = deb(db, pv, "1.1+git20260201120000.bbbbbb", repo, is_ci=True)  # a CI build of the release: newer
+    assert asyncio.run(mark_replaced_ci_builds(db, release)) == [old_ci.id]
+    assert (old_ci.outdated, other_arch.outdated, new_ci.outdated) == (True, False, False)
+    assert asyncio.run(mark_replaced_ci_builds(db, new_ci)) == []  # a CI build flags nothing
+
+
+def test_auto_rerelease_after_the_last_mirror_update(db, pv, repo):
+    base = ProjectVersion(name="13", project=Project(name="trixie", is_mirror=True), mirror_state="ready")
+    security = ProjectVersion(name="13-security", project=base.project, mirror_state="updating")
+    db.add_all([base, security])
+    pv.basemirror = base
+    pv.auto_rerelease = True
+    pv.sourcerepositories.append(repo)
+    db.commit()
+    db.add(ProjectVersionDependency(projectversion_id=pv.id, dependency_id=security.id))
+    db.commit()
+    outdated_deb(db, pv, repo, "1.0")
+
+    # the base mirror is updated, security is still updating: the re-release waits
+    with patch.object(rerelease, "maintenance_active", return_value=False):
+        assert asyncio.run(rerelease.auto_rerelease(db, base.id)) == 0
+        security.mirror_state = "ready"
+        db.commit()
+        with patch.object(Build, "build_added", AsyncMock()), \
+                patch("molior.molior.scheduler.scheduler.pickup", AsyncMock()):
+            assert asyncio.run(rerelease.auto_rerelease(db, security.id)) == 1
+            # its re-release has not ended yet: not started again by the next mirror update
+            assert asyncio.run(rerelease.auto_rerelease(db, base.id)) == 0
+    [build] = db.query(Build).filter(Build.buildtype == "build").all()
+    assert (build.force_version, build.requested_by) == ("1.0+u1", "auto-rerelease")

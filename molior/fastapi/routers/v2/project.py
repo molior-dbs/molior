@@ -30,6 +30,7 @@ from ....model.sourcerepository import SourceRepository
 from ....model.user import User
 from ....model.userrole import UserRole, USER_ROLES
 from ....molior.scheduler import scheduler
+from ....molior.rerelease import auto_rerelease_enabled
 from ....tools import array2db, db2array, escape_for_like, is_name_valid, parse_int
 
 router = APIRouter(prefix="/api2", tags=["projects"])
@@ -109,6 +110,7 @@ class CreateProjectVersionBody(BaseModel):
     description: Optional[str] = None
     dependency_policy: str = "strict"
     cibuilds: Optional[bool] = False
+    auto_rerelease: Optional[bool] = False
     architectures: List[str]
     basemirror: Optional[str] = None
     baseproject: Optional[str] = None
@@ -174,6 +176,7 @@ async def create_project_version(
         description=body.description,
         dependency_policy=body.dependency_policy,
         ci_builds_enabled=body.cibuilds,
+        auto_rerelease=bool(body.auto_rerelease),
         mirror_architectures=array2db(body.architectures),
         basemirror=bm,
         mirror_state=None,
@@ -205,12 +208,13 @@ class EditProjectVersionBody(BaseModel):
     description: Optional[str] = None
     dependency_policy: Optional[str] = None
     cibuilds: Optional[bool] = None
+    auto_rerelease: Optional[bool] = None
     retention_successful_builds: Optional[int] = None
     retention_failed_builds: Optional[int] = None
 
 
 @router.put("/project/{project_id}/{projectversion_id}")
-def update_project_version(
+async def update_project_version(
     project_id: str,
     projectversion_id: str,
     body: EditProjectVersionBody,
@@ -246,9 +250,14 @@ def update_project_version(
     projectversion.description = body.description
     if body.cibuilds is not None:
         projectversion.ci_builds_enabled = body.cibuilds
+    enable_rerelease = bool(body.auto_rerelease) and not projectversion.auto_rerelease
+    if body.auto_rerelease is not None:
+        projectversion.auto_rerelease = body.auto_rerelease
     projectversion.retention_successful_builds = retention_ok
     projectversion.retention_failed_builds = retention_fail
     db.commit()
+    if enable_rerelease:  # the builds out of date now are re-released at once
+        await auto_rerelease_enabled(db, projectversion)
     return {"id": projectversion.id, "name": projectversion.name}
 
 
@@ -574,6 +583,7 @@ async def import_projectversion(
     architectures = json_data.get("architectures")
     basemirror = json_data.get("basemirror")
     cibuilds = json_data.get("ci_builds_enabled")
+    auto_rerelease = bool(json_data.get("auto_rerelease"))
     dependency_policy = json_data.get("dependency_policy")
     retention_ok = json_data.get("retention_successful_builds")
     retention_fail = json_data.get("retention_failed_builds")
@@ -634,6 +644,7 @@ async def import_projectversion(
         description=description,
         dependency_policy=dependency_policy,
         ci_builds_enabled=cibuilds,
+        auto_rerelease=auto_rerelease,
         mirror_architectures=array2db(architectures),
         basemirror=bm,
         mirror_state=None,

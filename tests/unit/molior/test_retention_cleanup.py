@@ -248,7 +248,8 @@ def weekly_run(db, remove_ok=True, dryrun="false"):
     repos = {}
 
     def repository(base, base_version, project, project_version, archs, publish_s3=None):
-        repo = MagicMock(remove_packages=AsyncMock(return_value=remove_ok), republish=AsyncMock(return_value=True))
+        repo = MagicMock(remove_packages=AsyncMock(return_value=remove_ok), republish=AsyncMock(return_value=True),
+                         is_published=AsyncMock(return_value=True))
         repos[project_version] = repo
         return repo
 

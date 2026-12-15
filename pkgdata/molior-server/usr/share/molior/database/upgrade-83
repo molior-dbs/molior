@@ -1,0 +1,9 @@
+#!/bin/sh
+
+# projectversion.auto_rerelease: re-release the out of date builds automatically after the mirror updates.
+
+psql -v ON_ERROR_STOP=1 molior <<EOSQL
+
+ALTER TABLE projectversion ADD COLUMN auto_rerelease boolean DEFAULT false;
+
+EOSQL

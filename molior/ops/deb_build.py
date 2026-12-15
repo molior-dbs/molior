@@ -450,7 +450,7 @@ async def PrepareBuilds(session, parent, repo, git_ref, ci_branch, custom_target
                 projectversion = session.query(ProjectVersion).filter(
                         ProjectVersion.id == target.projectversion_id).first()
                 await parent.log(f"E: {projectversion.fullname}: version {info.version} is not newer than the last "
-                                 f"build {existing}\n")
+                                 f"build {existing}, trigger a version above {existing}\n")
                 return BuildPreparationState.ERROR, info
 
     if not targets:
@@ -579,8 +579,10 @@ async def CreateBuilds(session, parent, repo, info, git_ref, ci_branch, custom_t
         # prevent building older versions, also CI builds (CI builds do not count as the existing version)
         existing = await older_version(session, info.version, projectversion.id, sourcerepository_id=repo.id)
         if existing:
+            # a CI build of a released or re-released version (1.0+git... < 1.0+u1) needs a newer debian/changelog
+            hint = ", update debian/changelog" if parent.is_ci else ""
             await parent.log(f"E: {projectversion.fullname}: version {info.version} is lower "
-                             f"than existing {existing}\n")
+                             f"than existing {existing}{hint}\n")
             fail = True
             continue
 

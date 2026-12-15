@@ -139,6 +139,12 @@ function PVHeader({ pv, name, version, onAction }) {
                   ? `${pv.retention_failed_builds} day(s)` : '—'}
               </td>
             </tr>
+            <tr>
+              <td className="pe-4 py-1"><strong>Auto Re-release</strong></td>
+              <td className="pe-5 py-1">
+                <i className={`bi ${pv.auto_rerelease ? 'bi-check-lg text-success' : 'bi-dash'}`} />
+              </td>
+            </tr>
           </tbody>
         </table>
       </div>

@@ -46,6 +46,7 @@ export default function ProjectVersionForm({ projectName, projectVersion, onClos
   const [basemirror,  setBasemirror]  = useState(projectVersion?.basemirror ?? '');
   const [depPolicy,   setDepPolicy]   = useState(projectVersion?.dependency_policy ?? 'strict');
   const [ciBuilds,    setCiBuilds]    = useState(projectVersion?.ci_builds_enabled ?? false);
+  const [autoRerelease, setAutoRerelease] = useState(projectVersion?.auto_rerelease ?? false);
   const [selArchs,    setSelArchs]    = useState(projectVersion?.architectures ?? []);
 
   // retention
@@ -99,6 +100,7 @@ export default function ProjectVersionForm({ projectName, projectVersion, onClos
           description,
           dependency_policy: depPolicy,
           cibuilds: ciBuilds,
+          auto_rerelease: autoRerelease,
           retention_successful_builds: retOkEnabled ? retOk : 0,
           retention_failed_builds: retFailEnabled ? retFail : 0,
         });
@@ -110,6 +112,7 @@ export default function ProjectVersionForm({ projectName, projectVersion, onClos
           architectures: selArchs,
           dependency_policy: depPolicy,
           cibuilds: ciBuilds,
+          auto_rerelease: autoRerelease,
           retention_successful_builds: retOkEnabled ? retOk : 0,
           retention_failed_builds: retFailEnabled ? retFail : 0,
         });
@@ -205,6 +208,14 @@ export default function ProjectVersionForm({ projectName, projectVersion, onClos
                      id="cibuilds" checked={ciBuilds}
                      onChange={e => setCiBuilds(e.target.checked)} />
               <label className="form-check-label" htmlFor="cibuilds">Enable CI Builds</label>
+            </div>
+
+            {/* Re-release automatically */}
+            <div className="mb-3 form-check">
+              <input className="form-check-input" type="checkbox" id="autorerelease"
+                     checked={autoRerelease} onChange={e => setAutoRerelease(e.target.checked)} />
+              <label className="form-check-label" htmlFor="autorerelease">Re-release out of date builds automatically</label>
+              <div className="form-text">After the updates of the rolling mirrors, when none of them is updating any more.</div>
             </div>
 
             {/* Retention — successful */}

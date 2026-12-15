@@ -28,7 +28,7 @@ export async function createProjectVersion(projectName, body) {
 }
 
 export async function editProjectVersion(projectName, versionName, body) {
-  // PUT /api2/project/{project_id}/{projectversion_id} — accepts description, dependency_policy, cibuilds, retention_*
+  // PUT /api2/project/{project_id}/{projectversion_id} — accepts description, dependency_policy, cibuilds, auto_rerelease, retention_*
   const res = await fetch(apiUrl(`/api2/project/${projectName}/${versionName}`), {
     method: 'PUT', credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
