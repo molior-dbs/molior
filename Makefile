@@ -191,15 +191,15 @@ unit-tests: docker-image-ci  ## Run the unit tests with coverage (in TEST_IMAGE)
 	$(TEST_RUN) python3 -m pytest -q -p no:cacheprovider --cov --cov-config=.coveragerc --cov-report= \
 		--junitxml=unit-test-report.xml tests/unit
 
-# tests/system/system-tests.sh uses docker, so the base image is built with docker too
+# tests/system/system-tests.sh uses docker, so the images are built with docker too (the script pushes them with make push)
 system-tests:  ## Run the system tests in a temporary k3d cluster (TEST=valid-1.4/validation_tests.py::test_build_order)
-	@$(MAKE) --no-print-directory docker-image-base DOCKERCMD=docker
+	@$(MAKE) --no-print-directory docker-images DOCKERCMD=docker
 	tests/system/system-tests.sh $(TEST)
 
 # runs pytest on this host: needs molior-deploy (molior-tools), passwordless sudo and the host tools of the variants
 # (CI: .github/scripts/install-molior-tools.sh)
 deploy-tests:  ## Run the deploy tests (molior-deploy on this host) against a temporary k3d cluster
-	@$(MAKE) --no-print-directory docker-image-base DOCKERCMD=docker
+	@$(MAKE) --no-print-directory docker-images DOCKERCMD=docker
 	tests/deploy/deploy-tests.sh $(DEPLOY_TEST)
 
 # test auth proxy (tests/auth-proxy): the ConfigMap molior-auth-test with the script, for the sidecar of

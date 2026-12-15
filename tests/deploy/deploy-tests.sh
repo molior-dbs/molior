@@ -16,7 +16,7 @@
 #   TEST_TIMEOUT  seconds per test (pytest-timeout), a test that takes longer fails and the run goes on (default 3600)
 #   RUN_TIMEOUT   seconds for the whole pytest run; when reached pytest is killed and the run fails (default 14400)
 #
-# Requires the image molior-base:dev (make deploy-tests builds it). The molior image is the one of the system tests
+# Requires the images of make docker-images (make deploy-tests builds them). The molior image is the one of the system tests
 # (tests/system/test.Dockerfile: the working copy, with server coverage).
 # The current kubectl context and ~/.kube/config are not touched.
 
@@ -135,16 +135,20 @@ TMPDIR=$WORK k3d cluster create "$ID" --registry-use "$REGISTRY:$PORT" --registr
 k3d kubeconfig get "$ID" > "$KUBECONFIG"
 chmod 600 "$KUBECONFIG"
 
-log "building images (in parallel)"
+log "pushing the images of make docker-images"
 cd "$TOP"
+make --no-print-directory push DOCKERCMD=docker MOLIOR_REGISTRY="localhost:$PORT" MOLIOR_VERSION=dev >"$WORK/push.log" 2>&1 ||
+    { cat "$WORK/push.log"; exit 1; }
+
+log "building the test images"
 build() {  # build <dockerfile> <image>: push it to the test registry, keep no local tag (the build cache stays)
     docker build -q -f "$1" -t "localhost:$PORT/$2:dev" . >/dev/null 2>"$WORK/build-$2.err" &&
         docker push -q "localhost:$PORT/$2:dev" >/dev/null 2>>"$WORK/build-$2.err" &&
         docker rmi "localhost:$PORT/$2:dev" >/dev/null 2>>"$WORK/build-$2.err" || return 1
     log "  $2"
 }
-for spec in tests/system/test.Dockerfile:molior docker/molior/postgres.Dockerfile:molior-postgres \
-            docker/aptly/aptly.Dockerfile:aptly docker/aptly/nginx.Dockerfile:molior-nginx; do
+# molior with server coverage replaces molior:dev of make push
+for spec in tests/system/test.Dockerfile:molior; do
     build "${spec%%:*}" "${spec##*:}" &
     pids="$pids $!:${spec##*:}"
 done
