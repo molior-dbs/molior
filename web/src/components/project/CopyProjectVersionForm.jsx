@@ -44,6 +44,7 @@ export default function CopyProjectVersionForm({ projectName, projectVersion: pv
   const [selArchs,    setSelArchs]    = useState(pv.architectures ?? []);
   const [depPolicy,   setDepPolicy]   = useState(pv.dependency_policy ?? 'strict');
   const [ciBuilds,    setCiBuilds]    = useState(pv.ci_builds_enabled ?? false);
+  const [autoRerelease, setAutoRerelease] = useState(pv.auto_rerelease ?? false);
   const [buildLatest, setBuildLatest] = useState(false);
 
   // retention
@@ -101,6 +102,7 @@ export default function CopyProjectVersionForm({ projectName, projectVersion: pv
         architectures: archs,
         dependency_policy: depPolicy,
         cibuilds: ciBuilds,
+        auto_rerelease: autoRerelease,
         buildlatest: buildLatest,
         retention_successful_builds: retOkEnabled  ? retOk   : 0,
         retention_failed_builds:     retFailEnabled ? retFail : 0,
@@ -231,6 +233,14 @@ export default function CopyProjectVersionForm({ projectName, projectVersion: pv
               <input className="form-check-input" type="checkbox" id="cibuilds"
                      checked={ciBuilds} onChange={e => setCiBuilds(e.target.checked)} />
               <label className="form-check-label" htmlFor="cibuilds">Enable CI Builds</label>
+            </div>
+
+            {/* Re-release automatically */}
+            <div className="mb-3 form-check">
+              <input className="form-check-input" type="checkbox" id="autorerelease"
+                     checked={autoRerelease} onChange={e => setAutoRerelease(e.target.checked)} />
+              <label className="form-check-label" htmlFor="autorerelease">Re-release out of date builds automatically</label>
+              <div className="form-text">After the updates of the rolling mirrors, when none of them is updating any more.</div>
             </div>
 
             {/* Retention — successful */}

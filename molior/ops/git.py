@@ -171,6 +171,23 @@ async def GitCleanLocal(repo_path, build):
     return True
 
 
+async def local_branches(repo_path):
+    """The names of the local branches of the clone."""
+    refs = []
+
+    async def outh(line):
+        if line.strip():
+            refs.append(line.strip())
+
+    async def errh(line):
+        logger.error("git for-each-ref: %s", line)
+
+    process = Launchy("git for-each-ref --format=%(refname:short) refs/heads", outh, errh, cwd=str(repo_path))
+    await process.launch()
+    await process.wait()
+    return refs
+
+
 async def GitCheckout(repo_path, git_ref, build_id):
     with Session() as session:
         build = session.query(Build).filter(Build.id == build_id).first()
@@ -178,13 +195,17 @@ async def GitCheckout(repo_path, git_ref, build_id):
             logger.error("checkout: build %d not found", build_id)
             return False
 
-        # cleanup local changes
-        if not await run_git("git reset --hard origin", repo_path, build, write_output_log=False):
+        # new and moved branches and tags, deleted ones removed
+        if not await run_git("git fetch --prune origin +refs/heads/*:refs/remotes/origin/* +refs/tags/*:refs/tags/*",
+                             repo_path, build, write_output_log=False):
             return False
-        # delete old tag, update moved tags, fetch new tags
-        if not await run_git("git fetch --prune origin +refs/tags/*:refs/tags/*", repo_path, build, write_output_log=False):
+        # no local branches: a branch name is checked out as a new branch from origin/<branch> (git checkout creates
+        # it), never from a local branch of an earlier checkout; a tag or commit hash is checked out detached
+        if not await run_git("git checkout --force --detach", repo_path, build, write_output_log=False):
             return False
-        # checkout
+        branches = await local_branches(repo_path)
+        if branches and not await run_git("git branch -D " + " ".join(branches), repo_path, build, write_output_log=False):
+            return False
         if not await run_git("git checkout --force {}".format(git_ref), repo_path, build, write_output_log=False):
             return False
 

@@ -6,6 +6,7 @@ import asyncio
 import aiohttp
 import operator
 import re
+import time
 from datetime import datetime, timezone
 from urllib.parse import quote
 from dataclasses import dataclass
@@ -21,9 +22,10 @@ from .aptly_build import finish_build
 from .aptly_queue import AptlyTask
 from .queues import buildlog
 from .scheduler import scheduler
+from .rerelease import auto_rerelease_after_mirror
 
 from ..model.database import Session
-from ..model.build import Build
+from ..model.build import Build, mark_outdated_builds
 from ..model.project import Project
 from ..model.projectversion import ProjectVersion
 from ..model.chroot import Chroot
@@ -36,6 +38,9 @@ STARTUP_APTLY_ATTEMPTS = 6
 
 
 STARTUP_APTLY_WAIT = 10
+
+# finalize_mirror: seconds between the lines while aptly has no download totals yet
+WAIT_LOG_INTERVAL = 60
 
 
 def mirror_components(mirror):
@@ -456,8 +461,23 @@ async def finalize_mirror(build_id, base_mirror, base_mirror_version,
     Follows the aptly tasks of a mirror update until the mirror is published (snapshot, publish or switch).
     release_date: the Date of the Release file of the update, stored as mirrorversion.last_update once the mirror is
     published. None when continued after a molior restart (not known): last_update is kept, the next update runs
-    again.
+    again. At the end (published or failed) the automatic re-release runs (rerelease.auto_rerelease).
     """
+    try:
+        await _finalize_mirror(build_id, base_mirror, base_mirror_version, mirror_project, mirror_version,
+                               components, architectures, task_ids, release_date)
+    finally:
+        with Session() as session:
+            build = session.query(Build).filter(Build.id == build_id).first()
+            mirror_id = build.projectversion_id if build else None
+        if mirror_id:
+            await auto_rerelease_after_mirror(mirror_id)
+
+
+async def _finalize_mirror(build_id, base_mirror, base_mirror_version,
+                           mirror_project, mirror_version, components, architectures, task_ids, release_date=None):
+    """finalize_mirror without the automatic re-release."""
+    published = False  # the mirror is published: a later error (outdated flags, cleanup) does not fail the mirror
     try:
         mirrorname = "{}-{}".format(mirror_project, mirror_version)
         logger.debug("finalizing mirror %s tasks %s, build_%d", mirrorname, str(task_ids), build_id)
@@ -497,10 +517,17 @@ async def finalize_mirror(build_id, base_mirror, base_mirror_version,
             # with a new connection from the pool (pool_pre_ping).
             mirror_id = mirror.id
             mirror_state = mirror.mirror_state
+            # a rolling (not locked) mirror published before (continued after a restart: no switch list known)
+            mirrorversion = session.query(MirrorVersion).filter(MirrorVersion.projectversion_id == mirror_id).first()
+            rolling = not mirror.is_locked
+            published_before = bool(mirrorversion and mirrorversion.last_update)
             session.commit()
             published_sources = None  # set when a published (rolling) mirror is switched to new snapshots
             switch = []
             totals_logged = False
+            # aptly tasks without totals yet: logged once when they end, and every WAIT_LOG_INTERVAL while running
+            waiting_logged = None
+            tasks_ended = set()
 
             if mirror_state == "updating":
                 while True:
@@ -515,14 +542,29 @@ async def finalize_mirror(build_id, base_mirror, base_mirror_version,
                             else:
                                 progress[task_id]["State"] = 3  # mark failed
 
+                    # before the totals: one line per finished component (a component with all packages in the
+                    # pool has nothing to download, its totals stay 0)
+                    if not totals_logged:
+                        for task_id in task_ids:
+                            if task_id not in tasks_ended and progress[task_id]["State"] not in pending:
+                                tasks_ended.add(task_id)
+                                await build.log("I: {}: {}\n".format(
+                                    progress[task_id].get("Name", "aptly task %d" % task_id),
+                                    "done" if progress[task_id]["State"] == TaskState.SUCCESSFUL.value else "failed"))
+
                     # aptly has the totals of a task once it knows what to download (the detail is empty before)
                     if not totals_logged and all(progress[task_id]["State"] not in pending
                                                  or progress[task_id].get("TotalNumberOfPackages", 0) > 0
                                                  for task_id in task_ids):
                         totals_logged = True
-                        await build.log("I: calculated download: {} packages ({})\n".format(
-                            sum(progress[task_id].get("TotalNumberOfPackages", 0) for task_id in task_ids),
-                            format_size(sum(progress[task_id].get("TotalDownloadSize", 0) for task_id in task_ids))))
+                        packages = sum(progress[task_id].get("TotalNumberOfPackages", 0) for task_id in task_ids)
+                        if packages:
+                            await build.log("I: calculated download: {} packages ({})\n".format(
+                                packages, format_size(sum(progress[task_id].get("TotalDownloadSize", 0)
+                                                          for task_id in task_ids))))
+                        else:
+                            await build.log("I: calculated download: nothing to download, all packages are in the "
+                                            "aptly pool already\n")
 
                     # check if at least 1 is queued or running
                     running = False
@@ -557,9 +599,21 @@ async def finalize_mirror(build_id, base_mirror, base_mirror_version,
                                 if field in progress[task_id]:
                                     total_progress[field] += progress[task_id][field]
 
-                    # aptly has no totals while it downloads the package indexes (the detail is empty): not 100 %
+                    # aptly has no totals while it downloads and imports the package indexes (the detail is empty):
+                    # not 100 %; a component without anything to download only ends after the import
                     if running and not totals_logged:
-                        logger.info("mirror %s: waiting for the download totals of aptly", mirrorname)
+                        now = time.monotonic()
+                        if waiting_logged is None or now - waiting_logged >= WAIT_LOG_INTERVAL:
+                            names = [progress[task_id].get("Name", "aptly task %d" % task_id)
+                                     for task_id in task_ids if progress[task_id]["State"] in pending]
+                            if waiting_logged is None:
+                                await build.log("I: aptly is downloading and importing the package indexes, the "
+                                                "download size is known after that\n")
+                            else:
+                                await build.log("I: still running on aptly: {}\n".format(", ".join(names)))
+                            logger.info("mirror %s: aptly is downloading and importing the package indexes: %s",
+                                        mirrorname, ", ".join(names))
+                            waiting_logged = now
                     elif running:
                         if total_progress["TotalNumberOfPackages"] > 0:
                             total_progress["PercentPackages"] = (
@@ -763,6 +817,19 @@ async def finalize_mirror(build_id, base_mirror, base_mirror_version,
                                      {"id": mirror_id, "progress": pct})
                     await asyncio.sleep(5)
 
+            published = True
+
+            # an update of a published rolling mirror changes the APT sources of the builds using it: the deb
+            # builds which started before (or run, publish) are outdated, the ones starting from now are not
+            if rolling and (switch or published_before):
+                outdated = mark_outdated_builds(session, mirror_id)
+                session.commit()
+                if outdated:
+                    await build.log(f"I: {len(outdated)} deb build(s) using this mirror are outdated now\n")
+                    logger.info("mirror %s: %d deb build(s) marked outdated", mirrorname, len(outdated))
+                for outdated_id in outdated:
+                    await notify(Subject.build.value, Event.changed.value, {"id": outdated_id, "outdated": True})
+
             # after a switch: the old snapshots are free now, the new ones get the mirror names
             for _, _, old, new in switch:
                 try:
@@ -795,6 +862,39 @@ async def finalize_mirror(build_id, base_mirror, base_mirror_version,
 
     except Exception as exc:
         logger.exception(exc)
+        await _finalize_failed(build_id, published, exc)
+
+
+async def _finalize_failed(build_id, published, exc):
+    """
+    An unexpected error in finalize_mirror: ends the mirror build and the mirror state, so that the mirror can be
+    updated again and its projectversions are not waiting for it (auto re-release). Before the publish the mirror
+    is in error and the build failed; after the publish the mirror is ready (it is published), the build failed.
+    In its own session: the one of finalize_mirror may be broken.
+    """
+    try:
+        with Session() as session:
+            build = session.query(Build).filter(Build.id == build_id).first()
+            if not build or build.buildstate not in ("building", "publishing"):
+                return  # ended already (or a build environment runs)
+            mirror = session.query(ProjectVersion).filter(ProjectVersion.id == build.projectversion_id).first()
+            if published:
+                await build.log("E: unexpected error after the publish (the mirror is published): %s\n" % exc)
+                if mirror and mirror.mirror_state in ("updating", "publishing"):
+                    await mirror.set_mirror_state("ready")
+                await build.set_failed()
+            else:
+                await build.log("E: unexpected error: %s\n" % exc)
+                if mirror and mirror.mirror_state in ("updating", "publishing"):
+                    await mirror.set_mirror_state("error")
+                if build.buildstate == "publishing":
+                    await build.set_publish_failed()
+                else:
+                    await build.set_failed()
+            await build.logdone()
+            session.commit()
+    except Exception as error:
+        logger.exception(error)
 
 
 async def create_chroots(mirror, build, mirror_project, mirror_version, session):
@@ -971,6 +1071,16 @@ class UpdateMirrorTask(AptlyTask):
         return {self.mirror_id}
 
     async def run(self):
+        finalizing = None
+        try:
+            finalizing = await self._run()
+            return finalizing
+        finally:
+            # skipped (already up to date) or failed: the update ends here; else finalize_mirror runs the hook
+            if finalizing is None:
+                await auto_rerelease_after_mirror(self.mirror_id)
+
+    async def _run(self):
         with Session() as session:
 
             build = get_mirror_build(session, self.mirror_id, self.build_id)
