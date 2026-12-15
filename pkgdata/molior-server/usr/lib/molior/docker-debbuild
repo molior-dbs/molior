@@ -83,19 +83,26 @@ fi
 cat /etc/apt/sources.list | sed -e '/^#/d' -e '/^$/d' -e 's/^/ - /'
 echo
 
-# pins of overlays over their base: the end of the apt sources, after the line "# APT Preferences", is the
-# apt_preferences(5) file with each line commented out; no such line: no pins
+# pins of overlays over their base (apt_preferences(5), no pins outside overlays) from /aptsources?preferences=true;
+# the pins match the Release Label of the repositories, which does not depend on the URL (no internal argument)
 log "Adding APT preferences:"
+prefs_url="$MOLIOR_SERVER/api2/project/$PROJECT/$PROJECTVERSION/aptsources?preferences=true"
 prefs_file=/etc/apt/preferences.d/molior-overlay.pref
-sed -n '/^# APT Preferences$/,${/^# APT Preferences$/d;s/^# \{0,1\}//;p}' /etc/apt/sources.list > $prefs_file
-if [ -s $prefs_file ]; then
-  awk '/^Pin: release l=/ { sub(/^Pin: release l=/, ""); label = $0 }
-       /^Pin-Priority:/ { print " - " label ": " $2; n++ }
-       END { if (!n) print " - none" }' $prefs_file
-else
+curl -fsS --max-time 30 "$prefs_url" > $prefs_file
+if [ "$?" -ne 0 ]; then
   rm -f $prefs_file
-  echo " - none"
+  echo "E: Error getting apt preferences from $prefs_url" >&2
+  exit 1
 fi
+# a molior without the parameter answers with its apt sources, a wrong URL with the web UI (index.html, status 200)
+if ! head -n 1 $prefs_file | grep -q '^# APT preferences'; then
+  rm -f $prefs_file
+  echo "E: $prefs_url did not return apt preferences (molior server too old?)" >&2
+  exit 1
+fi
+awk '/^Pin: release l=/ { sub(/^Pin: release l=/, ""); label = $0 }
+     /^Pin-Priority:/ { print " - " label ": " $2; n++ }
+     END { if (!n) print " - none" }' $prefs_file
 
 for aptkey in $APT_KEYS
 do
