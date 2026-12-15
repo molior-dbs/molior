@@ -34,7 +34,7 @@ from ....model.projectversiondependency import ProjectVersionDependency
 from ....model.sourcerepository import SourceRepository
 from ....model.sourepprover import SouRepProVer
 from ....molior.configuration import Configuration
-from ....molior.core import get_apt_preferences_block
+from ....molior.core import get_apt_preferences, get_apt_preferences_block
 from ....aptly.api import get_aptly_connection
 from ....molior.queues import buildlog, buildlogdone, buildlogtitle
 from ....molior.scheduler import scheduler
@@ -253,11 +253,20 @@ def get_aptsources(
     project_version: str,
     unstable: Optional[bool] = Query(default=False),
     internal: Optional[bool] = Query(default=False),
+    preferences: Optional[bool] = Query(default=False),
     db: Session = Depends(get_db),
 ):
+    """
+    APT sources of the projectversion and its dependencies (no login: build pods fetch them).
+    preferences=true: the APT preferences for builds in the projectversion instead, apt_preferences(5): the pins of an
+    overlay over its base (they match the Release Label, so unstable and internal do not change them).
+    """
     pv = resolve_projectversion(project_name, project_version, db)
     if not pv:
         raise HTTPException(status_code=400, detail="projectversion not found")
+
+    if preferences:
+        return get_apt_preferences(pv, db)
 
     deps = [(pv.id, pv.ci_builds_enabled)] + get_projectversion_deps(pv.id, db)
 

@@ -164,7 +164,7 @@ def test_block_regular_is_empty(pv, db):
     assert get_apt_preferences_block(pv(2, "1.0"), db) == ""
 
 
-def aptsources(version, db, unstable=False):
+def aptsources(version, db, unstable=False, preferences=False):
     """GET /aptsources of the given projectversion: no dependencies, one deb line per repository from its name"""
     pv_router = router()
 
@@ -174,7 +174,8 @@ def aptsources(version, db, unstable=False):
             patch.object(pv_router, "get_projectversion_deps", return_value=[]), \
             patch.object(pv_router, "Configuration", MagicMock()), \
             patch.object(ProjectVersion, "get_apt_repo", apt_repo):
-        return pv_router.get_aptsources("prod", version.name, unstable=unstable, internal=False, db=db)
+        return pv_router.get_aptsources("prod", version.name, unstable=unstable, internal=False,
+                                        preferences=preferences, db=db)
 
 
 def deb_lines(text):
@@ -213,6 +214,27 @@ def test_aptsources_unknown(db):
             pv_router.get_aptsources("prod", "nope", unstable=False, internal=False, db=db)
     assert err.value.status_code == 400
     assert err.value.detail == "projectversion not found"
+
+
+def test_aptsources_preferences_overlay(pv, db):
+    pv(2, "1.0")
+    overlay = pv(3, "custom", "overlay", 2)
+    result = aptsources(overlay, db, unstable=True, preferences=True)
+    assert result == get_apt_preferences(overlay, db)
+    assert "Pin-Priority: 700" in result
+
+
+def test_aptsources_preferences_regular(pv, db):
+    assert aptsources(pv(2, "1.0"), db, preferences=True) == header("1.0")
+
+
+def test_aptsources_preferences_unknown(db):
+    pv_router = router()
+    from fastapi import HTTPException
+    with patch.object(pv_router, "resolve_projectversion", return_value=None):
+        with pytest.raises(HTTPException) as err:
+            pv_router.get_aptsources("prod", "nope", unstable=False, internal=False, preferences=True, db=db)
+    assert err.value.status_code == 400
 
 
 def test_snapshot_of_overlay_in_chain(pv, db):
