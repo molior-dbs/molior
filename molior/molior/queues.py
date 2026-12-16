@@ -2,13 +2,12 @@ import asyncio
 import heapq
 import itertools
 
-from datetime import datetime
+from datetime import datetime, timezone
 from aiofile import AIOFile, Writer
 from pathlib import Path
 from concurrent.futures._base import CancelledError
 
 from ..logger import logger
-from ..tools import get_local_tz
 from ..molior.configuration import Configuration
 
 # worker queues: the tasks of the workers (the task classes with run() are in the worker modules)
@@ -180,7 +179,7 @@ async def buildlog(build_id, msg):
 
 
 def format_logtitle(title, no_footer_newline=False, no_header_newline=True, error=False):
-    now = get_local_tz().localize(datetime.now(), is_dst=None)
+    now = datetime.now(timezone.utc)
     date = datetime.strftime(now, "%a, %d %b %Y %H:%M:%S %z")
 
     header_newline = "\n"

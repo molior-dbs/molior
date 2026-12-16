@@ -106,7 +106,7 @@ function CleanupTab() {
               <td className="py-1">{data.cleanup_max ?? '—'}</td>
             </tr>
             <tr>
-              <td className="pe-4 py-1"><strong>Time</strong></td>
+              <td className="pe-4 py-1"><strong>Time (server local)</strong></td>
               <td className="py-1 font-monospace">{data.cleanup_time ?? '—'}</td>
             </tr>
             <tr>
@@ -266,7 +266,7 @@ function CleanupModal({ initial, onClose }) {
 
             {/* Time selector */}
             <div className="mb-3">
-              <label className="form-label fw-semibold">Time</label>
+              <label className="form-label fw-semibold">Time (server local)</label>
               <div className="d-flex align-items-center gap-2">
                 <select className="form-select w-auto" value={hour}
                         onChange={e => setHour(Number(e.target.value))}>
