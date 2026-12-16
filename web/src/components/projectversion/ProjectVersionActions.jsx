@@ -368,7 +368,7 @@ export function ProjectVersionModals({ modal, isAdmin, onClose, onCreated, onCop
       return (
         <ConfirmModal
           title="Retry Failed Builds"
-          body={<>Retry all failed builds of <strong>{pv.name}</strong>?</>}
+          body={<>Retry the failed builds of the latest build of each repository in <strong>{pv.name}</strong>?</>}
           onConfirm={() => retryProjectVersionBuilds(project, pv.name)}
           onClose={onClose}
         />

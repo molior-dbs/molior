@@ -35,7 +35,8 @@ from molior.model.sourcerepository import SourceRepository  # noqa: E402
 from molior.model.projectversiondependency import ProjectVersionDependency  # noqa: E402
 from molior.molior import rerelease  # noqa: E402
 from molior.molior.versions import (  # noqa: E402
-    ci_base_version, mark_replaced_ci_builds, older_version, rerelease_candidates, rerelease_version, version_lower)
+    ci_base_version, latest_failed_builds, mark_replaced_ci_builds, older_version, rerelease_candidates, rerelease_version,
+    version_lower)
 
 
 @pytest.fixture
@@ -298,3 +299,38 @@ def test_auto_rerelease_after_the_last_mirror_update(db, pv, repo):
             assert asyncio.run(rerelease.auto_rerelease(db, base.id)) == 0
     [build] = db.query(Build).filter(Build.buildtype == "build").all()
     assert (build.force_version, build.requested_by) == ("1.0+u1", "auto-rerelease")
+
+
+def build_tree(db, pv, repo, version, source_state="successful", deb_states=()):
+    """A top build with its source build (for pv) and one deb build per state (amd64, arm64, ...)."""
+    top = Build(buildtype="build", buildstate="building", version=version, sourcerepository=repo)
+    db.add(top)
+    db.commit()
+    source = Build(buildtype="source", buildstate=source_state, version=version, sourcerepository=repo,
+                   parent_id=top.id, projectversions="{%d}" % pv.id)
+    db.add(source)
+    db.commit()
+    debs = []
+    for arch, state in zip(["amd64", "arm64"], deb_states):
+        build = Build(buildtype="deb", buildstate=state, version=version, sourcerepository=repo, projectversion=pv,
+                      architecture=arch, parent_id=source.id)
+        db.add(build)
+        debs.append(build)
+    db.commit()
+    return top, source, debs
+
+
+def test_retry_only_the_failed_builds_of_the_latest_build_of_each_repository(db, pv, repo):
+    other = SourceRepository(name="other", url="https://git.example.com/other.git")
+    db.add(other)
+    db.commit()
+    build_tree(db, pv, repo, "1.0", deb_states=["build_failed", "build_failed"])  # old: not retried
+    _, _, latest = build_tree(db, pv, repo, "1.1", deb_states=["successful", "build_failed"])
+    _, other_source, _ = build_tree(db, pv, other, "2.0", source_state="build_failed")
+    # a newer top build without a source build (its preparation failed): the 1.1 builds are still the latest
+    db.add(Build(buildtype="build", buildstate="build_failed", sourcerepository=repo))
+    db.commit()
+
+    debs, sources = latest_failed_builds(db, pv.id)
+    assert [b.id for b in debs] == [latest[1].id]
+    assert [b.id for b in sources] == [other_source.id]
