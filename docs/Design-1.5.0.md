@@ -510,6 +510,7 @@ marked failed.
 | Setting | Limits | Default |
 |---|---|---|
 | build slots per architecture (`builder.<arch>.parallel` of the deployment) | binary builds running at the same time | 1 (the chart sets 10 for amd64) |
+| `max_parallel_top_builds` | top builds in their preparation (git checkout, build information, creating the builds) | 4 |
 | `max_parallel_source_builds` | source package builds | 4 |
 | `max_parallel_chroots` | build environment creations | 4 |
 | `max_parallel_aptly_tasks` | project versions and mirrors worked on at the same time | 4 |

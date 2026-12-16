@@ -66,6 +66,8 @@ data:
 
     max_parallel_source_builds: {{ .Values.molior.maxParallelSourceBuilds }}
 
+    max_parallel_top_builds: {{ .Values.molior.maxParallelTopBuilds }}
+
     max_parallel_aptly_tasks: {{ .Values.molior.maxParallelAptlyTasks | default 4 }}
 
     publish_batch_size: {{ .Values.molior.publishBatchSize | default 50 }}
