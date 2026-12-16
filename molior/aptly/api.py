@@ -343,6 +343,47 @@ class AptlyApi:
             tasks.append(task["ID"])
         return tasks
 
+    async def mirror_dry_run(self, base_mirror, base_mirror_version, mirror, version, components):
+        """
+        Runs the update of the aptly mirrors (one per component) as dry run (DryRun, needs an aptly with dry run):
+        aptly fetches the indexes and calculates the download queue, nothing is downloaded or changed.
+
+        Returns:
+            (packages, size): the number and size of the files to download, over all components
+
+        Raises:
+            AptlyError: a dry run task failed or returned no download totals
+        """
+        name, _ = self.get_aptly_names(base_mirror, base_mirror_version, mirror, version, is_mirror=True)
+
+        tasks = {}
+        for component in components or [None]:  # a flat mirror has no components: one aptly mirror
+            mirrorname = f"{name}-{component}" if component else name
+            data = {"Name": mirrorname, "ForceUpdate": True, "SkipExistingPackages": True, "DryRun": True}
+            tasks[mirrorname] = (await self.PUT(f"/mirrors/{quote(mirrorname, safe='')}", data=data))["ID"]
+
+        packages = size = 0
+        for mirrorname, task_id in tasks.items():
+            # the totals are in the detail of the task, wait_task deletes the task: poll its state here
+            delay = self.TASK_POLL_FIRST
+            while True:
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, self.TASK_POLL_MAX)
+                state = (await self.get_task_state(task_id)).get("State")
+                if state in (TaskState.SUCCESSFUL.value, TaskState.FAILED.value):
+                    break
+            detail = await self.GET(f"/tasks/{task_id}/detail")
+            output = await self.GET(f"/tasks/{task_id}/output")
+            await self.delete_task(task_id)
+            if state != TaskState.SUCCESSFUL.value:
+                raise AptlyError(f"dry run of mirror {mirrorname} failed", str(output))
+            if not isinstance(detail, dict) or "TotalNumberOfPackages" not in detail:
+                raise AptlyError(f"dry run of mirror {mirrorname}: no download totals (aptly without dry run?)",
+                                 str(output))
+            packages += detail["TotalNumberOfPackages"]
+            size += detail.get("TotalDownloadSize", 0)
+        return packages, size
+
     async def mirror_delete(self, base_mirror, base_mirror_version, mirror, version, mirror_distribution, components,
                             slash_workaround=False, log=None):
         """

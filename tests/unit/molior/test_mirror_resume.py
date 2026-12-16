@@ -113,6 +113,9 @@ class FakeSession:
     def commit(self):
         self.commits += 1
 
+    def refresh(self, obj):
+        pass
+
 
 class FakeAptly:
     """aptly with the tasks of RESTART_TASKS: the downloads 1 and 3 run for `polls` polls, then succeed."""
@@ -541,11 +544,14 @@ def test_startup_without_tasks_fails_the_mirror_build():
 class RecreateAptly:
     """aptly with the mirrors in `existing`; records creates and updates."""
 
-    def __init__(self, existing, create_error=None):
+    def __init__(self, existing, create_error=None, published=(), dry_run=None):
         self.existing = set(existing)
         self.create_error = create_error
         self.created = []
         self.updated = []
+        self.published = published  # the sources of the publish point (a published mirror)
+        self.dry_run = dry_run      # (packages, size) of mirror_dry_run
+        self.dry_runs = 0
 
     async def mirror_exists(self, name):
         return name in self.existing
@@ -567,6 +573,13 @@ class RecreateAptly:
 
     async def snapshot_exists(self, name):
         return False
+
+    async def mirror_publish_sources(self, *args):
+        return [{"Name": name} for name in self.published]
+
+    async def mirror_dry_run(self, base_mirror, base_mirror_version, mirror, version, components):
+        self.dry_runs += 1
+        return self.dry_run
 
     async def mirror_update(self, base_mirror, base_mirror_version, mirror, version, components):
         names = mirror_aptly_names(base_mirror, base_mirror_version, mirror, version, components)
@@ -709,6 +722,31 @@ def test_update_of_a_failed_mirror_runs_with_an_unchanged_release_date():
     run_worker(aptly_mirror.UpdateMirrorTask, aptly, build, mirror, release_date=RELEASE_DATE, mirrorversion=mirrorversion)
     assert aptly.updated == NAMES
     assert mirror.mirror_state == "updating"
+
+
+@pytest.mark.parametrize("packages", [0, 3])
+def test_update_of_a_published_mirror_after_a_dry_run(packages):
+    """a published ready mirror is updated only if the dry run has packages to download, else only last_update"""
+    aptly = RecreateAptly(NAMES, published=NAMES, dry_run=(packages, packages * 1024))
+    build, mirror = make_trixie_mirror("ready")
+    build.buildstate = "building"
+    build.set_nothing_done = AsyncMock(side_effect=lambda: setattr(build, "buildstate", "nothing_done"))
+    mirrorversion = SimpleNamespace(last_update=datetime(2026, 11, 1, tzinfo=timezone.utc))
+    run_worker(aptly_mirror.UpdateMirrorTask, aptly, build, mirror, release_date=RELEASE_DATE,
+               mirrorversion=mirrorversion)
+    assert aptly.dry_runs == 1
+    assert f"I: dry run: {packages} package(s) to download" in build_log(build)
+    if packages:
+        assert aptly.updated == NAMES
+        assert mirror.mirror_state == "updating"
+        build.set_nothing_done.assert_not_called()
+    else:
+        assert aptly.updated == []
+        assert mirror.mirror_state == "ready"
+        assert mirrorversion.last_update == RELEASE_DATE
+        assert build.buildstate == "nothing_done"
+        build.set_successful.assert_not_called()
+        build.logdone.assert_called_once()
 
 
 def test_update_runs_without_a_release_date():
