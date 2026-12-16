@@ -341,31 +341,32 @@ async def PrepareBuilds(session, parent, repo, git_ref, ci_branch, custom_target
     if not source_exists:
         await buildlog(parent.id, "I: git checkout {}\n".format(git_ref))
 
-        # Checkout, no transaction (database connection) open during the git commands
+        # Checkout and build information, no transaction (database connection) open during the git commands: up to
+        # GetBuildInfo only parent_id and src_path, no ORM attribute (an expired attribute opens a new transaction)
         parent_id = parent.id
         src_path = repo.src_path
         session.commit()
         ret = await GitCheckout(src_path, git_ref, parent_id)
         if not ret:
-            await buildlog(parent.id, "E: git checkout failed\n")
-            await buildlogtitle(parent.id, "Done", no_footer_newline=True, no_header_newline=False)
-            await buildlogdone(parent.id)
+            await buildlog(parent_id, "E: git checkout failed\n")
+            await buildlogtitle(parent_id, "Done", no_footer_newline=True, no_header_newline=False)
+            await buildlogdone(parent_id)
 
             await parent.set_failed()
             session.commit()
             return BuildPreparationState.ERROR, info
 
-        await buildlog(parent.id, "\nI: get build information\n")
+        await buildlog(parent_id, "\nI: get build information\n")
 
         try:
-            info = await GetBuildInfo(repo.src_path, git_ref)
+            info = await GetBuildInfo(src_path, git_ref)
         except Exception as exc:
             logger.exception(exc)
 
         if not info:
-            await buildlog(parent.id, "E: Error getting build information\n")
-            await buildlogtitle(parent.id, "Done", no_footer_newline=True, no_header_newline=False)
-            await buildlogdone(parent.id)
+            await buildlog(parent_id, "E: Error getting build information\n")
+            await buildlogtitle(parent_id, "Done", no_footer_newline=True, no_header_newline=False)
+            await buildlogdone(parent_id)
 
     # no build info found, abort
     if not info:
@@ -394,8 +395,7 @@ async def PrepareBuilds(session, parent, repo, git_ref, ci_branch, custom_target
                 nonlocal gittag
                 gittag += line
 
-            src_path = repo.src_path
-            session.commit()  # no transaction open during the git command
+            session.commit()  # no transaction open during the git command (src_path: set before the checkout)
             process = Launchy("git describe --tags --abbrev=40", outh, outh, cwd=str(src_path))
             await process.launch()
             ret = await process.wait()
