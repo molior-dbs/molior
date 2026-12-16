@@ -11,17 +11,21 @@ from ..model.database import Session
 from ..model.sourcerepository import SourceRepository
 from ..model.build import Build
 from ..molior.core import get_maintainer, get_target_config
+from ..molior.queues import buildlog, buildlogdone
+
+# The git commands run without a database session: they take seconds to minutes, and an open transaction would hold a
+# database connection all that time. They write the build log by build id (buildlog, no database).
 
 
-async def run_git(cmd, cwd, build, write_output_log=True):
-    await build.log("$: %s\n" % cmd)
+async def run_git(cmd, cwd, build_id, write_output_log=True):
+    await buildlog(build_id, "$: %s\n" % cmd)
 
     async def outh(line):
         if write_output_log:
-            await build.log(line + "\n")
+            await buildlog(build_id, line + "\n")
 
     async def errh(line):
-        await build.log(line + "\n")
+        await buildlog(build_id, line + "\n")
 
     env = os.environ.copy()
     env["GIT_SSL_NO_VERIFY"] = ""
@@ -31,9 +35,9 @@ async def run_git(cmd, cwd, build, write_output_log=True):
     return ret == 0
 
 
-async def run_git_cmds(git_commands, repo_path, build, write_output_log=True):
+async def run_git_cmds(git_commands, repo_path, build_id, write_output_log=True):
     for git_command in git_commands:
-        if not await run_git(git_command, str(repo_path), build, write_output_log):
+        if not await run_git(git_command, str(repo_path), build_id, write_output_log):
             logger.error("error running git command: %s", git_command)
             return False
     return True
@@ -44,7 +48,7 @@ async def GitClone(build_id, repo_id):
     with Session() as session:
         build = session.query(Build).filter(Build.id == build_id).first()
         if not build:
-            logger.error("get_latest_tag: build %d not found", build_id)
+            logger.error("git clone: build %d not found", build_id)
             return
 
         repo = session.query(SourceRepository).filter(SourceRepository.id == repo_id).first()
@@ -53,47 +57,51 @@ async def GitClone(build_id, repo_id):
             return
 
         repo.set_busy()
+        url = repo.url
+        repo_path = repo.path
+        src_path = repo.src_path
         session.commit()
 
-        logger.info("cloning repository '%s' into '%s'", repo.url, str(repo.src_path))
-        await build.log("I: cloning repository '{}'\n".format(repo.url))
+    logger.info("cloning repository '%s' into '%s'", url, str(src_path))
+    await buildlog(build_id, "I: cloning repository '{}'\n".format(url))
 
-        if not repo.path.exists():
-            repo.path.mkdir()
+    if not repo_path.exists():
+        repo_path.mkdir()
 
-        if repo.src_path.exists():
-            logger.info("clone task: removing git repo %s", str(repo.src_path))
-            shutil.rmtree(str(repo.src_path))
+    if src_path.exists():
+        logger.info("clone task: removing git repo %s", str(src_path))
+        shutil.rmtree(str(src_path))
 
-        if not await run_git("git clone --config http.sslVerify=false {} {}".format(repo.url, str(repo.src_path)),
-                             str(repo.path), build):
-            logger.error("error running git clone")
-            repo.set_error()
-            await build.set_failed()
-            await build.logdone()
+    ok = await run_git("git clone --config http.sslVerify=false {} {}".format(url, str(src_path)), str(repo_path),
+                       build_id)
+    if not ok:
+        logger.error("error running git clone")
+    else:
+        # --local: the lfs filter goes into the repo's .git/config. Without it every clone writes the global
+        # ~/.gitconfig, and parallel clones fail on its lock ("could not lock config file").
+        ok = await run_git_cmds(["git config http.sslverify false", "git lfs install --local"], src_path, build_id)
+
+    with Session() as session:
+        repo = session.query(SourceRepository).filter(SourceRepository.id == repo_id).first()
+        build = session.query(Build).filter(Build.id == build_id).first()
+        if not ok:
+            if repo:
+                repo.set_error()
+            if build:
+                await build.set_failed()
+            await buildlogdone(build_id)
             session.commit()
             return
 
-        # --local: the lfs filter goes into the repo's .git/config. Without it every clone writes the global
-        # ~/.gitconfig, and parallel clones fail on its lock ("could not lock config file").
-        git_commands = ["git config http.sslverify false", "git lfs install --local"]
-        for git_command in git_commands:
-            if not await run_git(git_command, str(repo.src_path), build):
-                logger.error("error running git command: %s", git_command)
-                repo.set_error()
-                await build.set_failed()
-                await build.logdone()
-                session.commit()
-                return
-
-        await build.log("\n")
-
-        repo.set_ready()
+        await buildlog(build_id, "\n")
+        if repo:
+            repo.set_ready()
         session.commit()
 
 
-async def GitCleanLocal(repo_path, build):
-    if not await run_git_cmds(["git reset --hard", "git clean -dffx", "git fetch -p"], repo_path, build, write_output_log=False):
+async def GitCleanLocal(repo_path, build_id):
+    if not await run_git_cmds(["git reset --hard", "git clean -dffx", "git fetch -p"], repo_path, build_id,
+                              write_output_log=False):
         return False
 
     default_branch = None
@@ -189,92 +197,76 @@ async def local_branches(repo_path):
 
 
 async def GitCheckout(repo_path, git_ref, build_id):
-    with Session() as session:
-        build = session.query(Build).filter(Build.id == build_id).first()
-        if not build:
-            logger.error("checkout: build %d not found", build_id)
-            return False
+    """Checks out git_ref in the clone, the output goes to the build log of build_id. No database session."""
+    # new and moved branches and tags, deleted ones removed
+    if not await run_git("git fetch --prune origin +refs/heads/*:refs/remotes/origin/* +refs/tags/*:refs/tags/*",
+                         repo_path, build_id, write_output_log=False):
+        return False
+    # no local branches: a branch name is checked out as a new branch from origin/<branch> (git checkout creates
+    # it), never from a local branch of an earlier checkout; a tag or commit hash is checked out detached
+    if not await run_git("git checkout --force --detach", repo_path, build_id, write_output_log=False):
+        return False
+    branches = await local_branches(repo_path)
+    if branches and not await run_git("git branch -D " + " ".join(branches), repo_path, build_id,
+                                      write_output_log=False):
+        return False
+    if not await run_git("git checkout --force {}".format(git_ref), repo_path, build_id, write_output_log=False):
+        return False
 
-        # new and moved branches and tags, deleted ones removed
-        if not await run_git("git fetch --prune origin +refs/heads/*:refs/remotes/origin/* +refs/tags/*:refs/tags/*",
-                             repo_path, build, write_output_log=False):
-            return False
-        # no local branches: a branch name is checked out as a new branch from origin/<branch> (git checkout creates
-        # it), never from a local branch of an earlier checkout; a tag or commit hash is checked out detached
-        if not await run_git("git checkout --force --detach", repo_path, build, write_output_log=False):
-            return False
-        branches = await local_branches(repo_path)
-        if branches and not await run_git("git branch -D " + " ".join(branches), repo_path, build, write_output_log=False):
-            return False
-        if not await run_git("git checkout --force {}".format(git_ref), repo_path, build, write_output_log=False):
-            return False
-
-        git_commands = ["git submodule sync --recursive",
-                        "git submodule update --init --recursive",
-                        "git clean -dffx",
-                        "git lfs pull"]
-        if not await run_git_cmds(git_commands, repo_path, build):
-            logger.error("Error checking out git ref '%s'" % git_ref)
-            return False
+    git_commands = ["git submodule sync --recursive",
+                    "git submodule update --init --recursive",
+                    "git clean -dffx",
+                    "git lfs pull"]
+    if not await run_git_cmds(git_commands, repo_path, build_id):
+        logger.error("Error checking out git ref '%s'" % git_ref)
+        return False
 
     return True
 
 
 async def get_latest_tag(repo_path, build_id):
     """
-    Returns latest tag from given git
-    repository.
-
-    Args:
-        path (str): Path to git repository
-
-    Returns:
-        tag (Git.tag): The latest git tag
+    Returns the latest valid version tag (by commit time) of the git repository at repo_path, or None. The git output
+    goes to the build log of build_id. No database session.
     """
+    if not await GitCleanLocal(repo_path, build_id):
+        return None
+
+    if not await run_git("git fetch --tags --prune --prune-tags --force", str(repo_path), build_id,
+                         write_output_log=False):
+        logger.error("error running git fetch: %s", str(repo_path))
+        return None
+
+    git_tags = []
+
+    async def outh(line):
+        git_tags.append(line.strip())
+
+    process = Launchy("git tag", outh, outh, cwd=str(repo_path))
+    await process.launch()
+    await process.wait()
+
+    # get commit timestamps
     valid_tags = {}
-    with Session() as session:
-        build = session.query(Build).filter(Build.id == build_id).first()
-        if not build:
-            logger.error("get_latest_tag: build %d not found", build_id)
-            return None
+    for tag in git_tags:
+        timestamp = None
 
-        if not await GitCleanLocal(repo_path, build):
-            return None
+        async def outh2(line):
+            nonlocal timestamp
+            line = line.strip()
+            if line:
+                timestamp = line
 
-        if not await run_git("git fetch --tags --prune --prune-tags --force", str(repo_path), build, write_output_log=False):
-            logger.error("error running git fetch: %s", str(repo_path))
-            return None
-
-        git_tags = []
-
-        async def outh(line):
-            nonlocal git_tags
-            git_tags.append(line.strip())
-
-        process = Launchy("git tag", outh, outh, cwd=str(repo_path))
+        process = Launchy("git log -1 --format=%ct {}".format(tag), outh2, outh2, cwd=str(repo_path))
         await process.launch()
         await process.wait()
 
-        # get commit timestamps
-        for tag in git_tags:
-            timestamp = None
+        if timestamp and validate_version_format(tag):
+            valid_tags[timestamp] = tag
 
-            async def outh2(line):
-                nonlocal timestamp
-                line = line.strip()
-                if line:
-                    timestamp = line
-
-            process = Launchy("git log -1 --format=%ct {}".format(tag), outh2, outh2, cwd=str(repo_path))
-            await process.launch()
-            await process.wait()
-
-            if timestamp and validate_version_format(tag):
-                valid_tags[timestamp] = tag
-
-        if not valid_tags:
-            logger.warning("no valid git tags found")
-            return None
+    if not valid_tags:
+        logger.warning("no valid git tags found")
+        return None
 
     return max(valid_tags.items(), key=operator.itemgetter(0))[1]
 
