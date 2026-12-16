@@ -43,6 +43,7 @@ def db():
     session = sessionmaker(bind=engine)()
     scheduler.retry_wait.clear()
     pickup_module.served.clear()
+    pickup_module.preparing.clear()
     yield session
     session.close()
 
@@ -69,7 +70,7 @@ def source(db, t, state="needs_build", pv=None):
     return b
 
 
-def run_pickup(db, max_source=None, max_chroots=None):
+def run_pickup(db, max_source=None, max_chroots=None, max_top=None):
     """Runs one pickup. Returns the started work: [("source", build_id), ("prepare", build_id), ("buildenv", ...)]."""
     started = []
 
@@ -82,7 +83,8 @@ def run_pickup(db, max_source=None, max_chroots=None):
     async def run_build_env(args):
         started.append(("buildenv", args[1]))
 
-    cfg = MagicMock(max_parallel_source_builds=max_source, max_parallel_chroots=max_chroots)
+    cfg = MagicMock(max_parallel_source_builds=max_source, max_parallel_chroots=max_chroots,
+                    max_parallel_top_builds=max_top)
     with patch.object(pickup_module, "run_source_build", run_source_build), \
          patch.object(pickup_module, "prepare_build", prepare_build), \
          patch.object(pickup_module, "run_build_env", run_build_env), \
@@ -128,6 +130,16 @@ def test_top_builds_one_per_repository(db):
     assert run_pickup(db) == [("prepare", tops[0].id), ("prepare", tops[2].id)]
     assert [t.buildstate for t in tops] == ["building", "new", "building"]
     assert r1.state == "busy" and r2.state == "busy"
+
+
+def test_top_builds_start_in_id_order_while_slots_are_free(db):
+    """max_parallel_top_builds: the other top builds stay new until a preparation ends (it runs the pickup)."""
+    tops = [top(db, repo(db, n=n), "new") for n in range(3)]
+    assert run_pickup(db, max_top=2) == [("prepare", tops[0].id), ("prepare", tops[1].id)]
+    assert [t.buildstate for t in tops] == ["building", "building", "new"]
+    assert run_pickup(db, max_top=2) == []
+    pickup_module.preparing.discard(tops[0].id)  # the preparation of the first one ended
+    assert run_pickup(db, max_top=2) == [("prepare", tops[2].id)]
 
 
 def test_top_build_waits_for_the_clone(db):

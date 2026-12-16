@@ -44,6 +44,9 @@ async def pickup(session):
     await pickup_build_envs(session)
 
 
+# top builds in their preparation (git checkout, build information, creating the builds), max_parallel_top_builds
+preparing = set()
+
 # projectversion id -> number of the pickup start of its last source build (the round robin of the source builds)
 served = {}
 starts = count(1)
@@ -118,7 +121,11 @@ async def pickup_source_builds(session):
 
 
 async def pickup_top_builds(session):
-    """Starts the preparation of the top builds in new (no source build yet), in id order, one per repository."""
+    """
+    Starts the preparation of the top builds in new (no source build yet), in id order, one per repository, at most
+    max_parallel_top_builds at the same time (the others stay new; a preparation runs the pickup when it ends).
+    """
+    max_parallel = limit(Configuration().max_parallel_top_builds)
     has_children = session.query(Build.parent_id).filter(Build.parent_id.isnot(None))
     builds = session.query(Build).filter(Build.buildtype == "build", Build.buildstate == "new",
                                          Build.sourcerepository_id.isnot(None),
@@ -138,10 +145,13 @@ async def pickup_top_builds(session):
             continue
         if repo.state != "ready":  # new or cloning (the clone runs the pickup), busy (the work runs it)
             continue
+        if max_parallel and len(preparing) >= max_parallel:
+            break
         taken.add(repo.id)
         repo.set_busy()
         await build.set_building()
         session.commit()
+        preparing.add(build.id)
         asyncio.ensure_future(prepare_build(build.id, repo.id))
 
 
@@ -232,6 +242,7 @@ async def prepare_build(build_id, repo_id):
         except Exception as exc2:
             logger.exception(exc2)
     finally:
+        preparing.discard(build_id)
         free_repo(repo_id)
         await scheduler.pickup(clear_retry=not retry)
 
