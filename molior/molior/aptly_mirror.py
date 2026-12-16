@@ -446,6 +446,22 @@ async def update_mirror(build_id, base_mirror, base_mirror_version, mirror, vers
                     logger.info("update_mirror: committed in early return path, returning None")
                     return None
 
+            # a published mirror: a dry run first, nothing to download means nothing changed: no update (no publish,
+            # no outdated builds), only last_update is stored
+            if published and mv.last_update and pv.mirror_state == "ready":
+                packages, size = await aptly.mirror_dry_run(base_mirror, base_mirror_version, mirror, version,
+                                                            components)
+                await build.log(f"I: dry run: {packages} package(s) to download ({format_size(size)})\n")
+                logger.info("mirror %s/%s: dry run: %d package(s) to download", mirror, version, packages)
+                if packages == 0:
+                    if release_date:
+                        mv.last_update = release_date
+                    await build.log("I: no new packages, not updating the mirror\n")
+                    await build.set_nothing_done()
+                    await pv.set_mirror_state("ready")
+                    session.commit()
+                    return None
+
     # FIXME: do not allow db cleanup while mirroring
     task_ids = await aptly.mirror_update(base_mirror, base_mirror_version, mirror, version, components)
 
@@ -1162,8 +1178,11 @@ class UpdateMirrorTask(AptlyTask):
                     logger.info("mirror already up to date — setting ready + successful")
                     await mirror.set_mirror_state("ready")
                     logger.info("mirror state set to ready")
-                    await build.set_successful()
-                    logger.info("build set to successful")
+                    # nothing to download (dry run, set by update_mirror in its own session): stays nothing_done
+                    session.refresh(build)
+                    if build.buildstate != "nothing_done":
+                        await build.set_successful()
+                    logger.info("build set to %s", build.buildstate)
                     session.commit()
                     logger.info("session committed with ready/successful")
                     await build.log("\n")
