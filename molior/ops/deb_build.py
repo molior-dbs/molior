@@ -1,4 +1,3 @@
-import asyncio
 import uuid
 import os
 import re
@@ -342,8 +341,11 @@ async def PrepareBuilds(session, parent, repo, git_ref, ci_branch, custom_target
     if not source_exists:
         await buildlog(parent.id, "I: git checkout {}\n".format(git_ref))
 
-        # Checkout
-        ret = await asyncio.ensure_future(GitCheckout(repo.src_path, git_ref, parent.id))
+        # Checkout, no transaction (database connection) open during the git commands
+        parent_id = parent.id
+        src_path = repo.src_path
+        session.commit()
+        ret = await GitCheckout(src_path, git_ref, parent_id)
         if not ret:
             await buildlog(parent.id, "E: git checkout failed\n")
             await buildlogtitle(parent.id, "Done", no_footer_newline=True, no_header_newline=False)
@@ -392,7 +394,9 @@ async def PrepareBuilds(session, parent, repo, git_ref, ci_branch, custom_target
                 nonlocal gittag
                 gittag += line
 
-            process = Launchy("git describe --tags --abbrev=40", outh, outh, cwd=str(repo.src_path))
+            src_path = repo.src_path
+            session.commit()  # no transaction open during the git command
+            process = Launchy("git describe --tags --abbrev=40", outh, outh, cwd=str(src_path))
             await process.launch()
             ret = await process.wait()
             if ret != 0:
