@@ -13,7 +13,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, BackgroundTasks
 from fastapi.responses import PlainTextResponse, Response
 from pydantic import BaseModel
-from sqlalchemy import func, or_, text
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session, aliased
 
 from ...auth import CurrentUser, authenticated, build_maintainer, require_admin, require_role
@@ -37,7 +37,7 @@ from ....molior.configuration import Configuration
 from ....aptly.api import get_aptly_connection
 from ....molior.queues import buildlog, buildlogdone, buildlogtitle
 from ....molior.scheduler import scheduler
-from ....molior.versions import older_version
+from ....molior.versions import latest_failed_builds, older_version
 from ....molior.rerelease import create_rerelease_builds, rerelease_list
 from ....ops.deb_build import find_buildorder_repo, get_dependencies_recursive
 from ....tools import array2db, db2array, escape_for_like, is_name_valid
@@ -826,20 +826,8 @@ async def retry_projectversion_builds(
     if pv.is_locked:
         raise HTTPException(status_code=400, detail="Projectversion is locked")
 
-    failed = ["build_failed", "publish_failed"]
-    debs = db.query(Build).filter(
-        Build.projectversion_id == pv.id,
-        Build.buildtype == "deb",
-        Build.buildstate.in_(failed),
-        or_(Build.is_deleted.is_(None), Build.is_deleted.is_(False)),
-    ).all()
-    # source builds of this projectversion (the array may contain several projectversions)
-    sources = db.query(Build).filter(
-        Build.buildtype == "source",
-        Build.buildstate.in_(failed),
-        or_(Build.is_deleted.is_(None), Build.is_deleted.is_(False)),
-        text("%d = ANY(build.projectversions)" % pv.id),
-    ).all()
+    # per repository only the failed builds of its latest top build, not every old failed build
+    debs, sources = latest_failed_builds(db, pv.id)
 
     tasks = []
     for build in debs + sources:

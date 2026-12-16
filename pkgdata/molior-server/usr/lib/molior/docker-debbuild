@@ -155,11 +155,25 @@ chown build src
 cd src
 
 if echo $srcfile | grep -q "\.git$"; then
-    su build -c "git clone -n ../$srcfile"
-    cd $srcfile
-    su build -c "git checkout -b build v$(echo $VERSION | tr '~' '-')"
+    # a re-release (<version>+u<N>) builds the same git ref as the release: the tag of the base version
+    gittag=v$(echo $VERSION | sed 's/+u[0-9]\+$//' | tr '~' '-')
+    if ! su build -c "git clone -n ../$srcfile"; then
+      echo "E: Error cloning $srcfile" >&2
+      exit 9
+    fi
+    if ! cd $srcfile; then
+      echo "E: Error changing to $srcfile" >&2
+      exit 9
+    fi
+    if ! su build -c "git checkout -b build $gittag"; then
+      echo "E: Error checking out $gittag" >&2
+      exit 9
+    fi
 else
-    su build -c "tar xf ../$srcfile"
+    if ! su build -c "tar xf ../$srcfile"; then
+      echo "E: Error extracting $srcfile" >&2
+      exit 9
+    fi
     cd `find . -maxdepth 1 -type d ! -name '.' | head -n 1`
 fi
 
