@@ -324,7 +324,7 @@ class CleanupTask(AptlyTask):
 
         async def log(msg):
             # every line with the time: the plan and the aptly db cleanup can take long
-            now = datetime.now().strftime("%H:%M:%S")
+            now = datetime.now(timezone.utc).strftime("%H:%M:%S UTC")
             lines = msg.splitlines(keepends=True)
             await buildlog(cleanup_build_id, "".join("%s %s" % (now, line) if line.strip() else line for line in lines))
 

@@ -23,3 +23,9 @@ Here's a quick check list if molior does not start building your packages after 
     - Have you configured the web hook to trigger molior correctly?
 
 If none of those hints help please contact an administrator.
+
+**Why does the weekly cleanup time differ from the time in the Builds list?**
+
+The cleanup schedule uses the Molior server's local timezone. The Builds list displays timestamps
+in your browser's timezone, and the cleanup log marks its timestamps in UTC. Changing the browser
+timezone does not change when cleanup runs.

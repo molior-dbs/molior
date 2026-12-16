@@ -1,6 +1,6 @@
 import asyncio
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 
 from shutil import rmtree
 from pathlib import Path
@@ -16,7 +16,6 @@ from ..molior.scheduler import scheduler
 
 from ..model.database import Session
 from ..model.build import Build
-from ..tools import get_local_tz
 from ..model.chroot import Chroot
 from ..model.sourcerepository import SourceRepository
 from ..model.sourepprover import SouRepProVer
@@ -298,7 +297,7 @@ class RebuildTask(Task):
             if self.oldstate in ("build_failed", "publish_failed", "successful"):
                 await build.reset_log()
                 ok = True
-                now = get_local_tz().localize(datetime.now(), is_dst=None)
+                now = datetime.now(timezone.utc)
                 build.startstamp = now
                 build.endstamp = None
                 chroot = session.query(Chroot).filter(Chroot.build_id == self.build_id).first()

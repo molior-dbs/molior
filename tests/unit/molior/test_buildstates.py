@@ -2,7 +2,10 @@ import asyncio
 import importlib
 import pkgutil
 
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock
+
+import pytest
 
 import molior.model
 
@@ -156,3 +159,29 @@ def test_deb_build_successful_other_failed():
 
     assert deb_build.buildstate == "successful"
     assert deb_build.parent.parent.buildstate != "successful"
+
+
+@pytest.mark.parametrize("finish", ("set_successful", "set_failed", "set_nothing_done"))
+def test_build_timestamps_are_utc_on_a_non_utc_server(monkeypatch, finish):
+    instant = datetime(2026, 7, 1, 2, 0, tzinfo=timezone.utc)
+    server_zone = timezone(timedelta(hours=2))
+
+    class ServerClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            if tz is None:
+                return instant.astimezone(server_zone).replace(tzinfo=None)
+            return instant.astimezone(tz)
+
+    monkeypatch.setattr("molior.model.build.datetime", ServerClock)
+    build = Build(buildtype="cleanup")
+    build.log_state = MagicMock()
+    build.build_changed = AsyncMock()
+
+    asyncio.run(build.set_building())
+    asyncio.run(getattr(build, finish)())
+
+    assert build.startstamp == instant
+    assert build.endstamp == instant
+    assert build.data()["startstamp"] == "2026-07-01T02:00:00.000000+0000"
+    assert build.data()["endstamp"] == "2026-07-01T02:00:00.000000+0000"

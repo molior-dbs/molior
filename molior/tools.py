@@ -1,12 +1,9 @@
 import re
-import pytz
 
 from launchy import Launchy
 
 from .logger import logger
 from .molior.configuration import Configuration
-
-local_tz = None
 
 
 def parse_int(value):
@@ -95,16 +92,6 @@ def strip_epoch_version(version):
     if m:
         version = m.groups()[0]
     return version
-
-
-def get_local_tz():
-    global local_tz
-    if local_tz:
-        return local_tz
-
-    timezone = "Etc/UTC"
-    local_tz = pytz.timezone(timezone)
-    return local_tz
 
 
 def array2db(array):

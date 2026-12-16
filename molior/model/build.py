@@ -1,9 +1,9 @@
 from sqlalchemy import Column, String, Integer, ForeignKey, DateTime, Enum, Boolean
 from sqlalchemy.orm import relationship, backref, object_session
-from datetime import datetime
+from datetime import datetime, timezone
 
 from ..logger import logger
-from ..tools import get_local_tz, db2array
+from ..tools import db2array
 from ..molior.notifier import Subject, Event, notify
 from ..molior.queues import buildlog, buildlogtitle, buildlogdone, buildlog_header
 
@@ -151,14 +151,14 @@ class Build(Base):
         # set start on new builds or on rebuilds
         if not self.startstamp and not self.endstamp or \
            self.startstamp and self.endstamp:
-            now = get_local_tz().localize(datetime.now(), is_dst=None)
+            now = datetime.now(timezone.utc)
             self.startstamp = now
         await self.build_changed()
 
     async def set_failed(self):
         self.log_state("failed")
         self.buildstate = "build_failed"
-        now = get_local_tz().localize(datetime.now(), is_dst=None)
+        now = datetime.now(timezone.utc)
         self.endstamp = now
         await self.build_changed()
         await self.abort_waiting_builds()
@@ -187,7 +187,7 @@ class Build(Base):
     async def set_needs_publish(self):
         self.log_state("needs publish")
         self.buildstate = "needs_publish"
-        now = get_local_tz().localize(datetime.now(), is_dst=None)
+        now = datetime.now(timezone.utc)
         self.endstamp = now
         await self.build_changed()
 
@@ -199,7 +199,7 @@ class Build(Base):
     async def set_publish_failed(self):
         self.log_state("publishing failed")
         self.buildstate = "publish_failed"
-        now = get_local_tz().localize(datetime.now(), is_dst=None)
+        now = datetime.now(timezone.utc)
         self.endstamp = now
         await self.build_changed()
         await self.abort_waiting_builds()
@@ -215,7 +215,7 @@ class Build(Base):
     async def set_successful(self):
         self.log_state("successful")
         self.buildstate = "successful"
-        now = get_local_tz().localize(datetime.now(), is_dst=None)
+        now = datetime.now(timezone.utc)
         self.endstamp = now
         await self.build_changed()
 
@@ -236,19 +236,19 @@ class Build(Base):
     async def set_already_exists(self):
         self.log_state("version already exists")
         self.buildstate = "already_exists"
-        self.endstamp = get_local_tz().localize(datetime.now(), is_dst=None)
+        self.endstamp = datetime.now(timezone.utc)
         await self.build_changed()
 
     async def set_already_failed(self):
         self.log_state("version already exists and build failed")
         self.buildstate = "already_failed"
-        self.endstamp = get_local_tz().localize(datetime.now(), is_dst=None)
+        self.endstamp = datetime.now(timezone.utc)
         await self.build_changed()
 
     async def set_nothing_done(self):
         self.log_state("nothing do to")
         self.buildstate = "nothing_done"
-        self.endstamp = get_local_tz().localize(datetime.now(), is_dst=None)
+        self.endstamp = datetime.now(timezone.utc)
         await self.build_changed()
 
     def can_rebuild(self, web_session, db_session):
