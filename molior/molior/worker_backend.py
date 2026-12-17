@@ -7,7 +7,7 @@ from .backend import Backend
 
 from ..model.database import Session
 from ..model.build import Build
-from ..model.buildtask import BuildTask
+from ..model.buildtask import delete_buildtasks
 
 # a deb build ends when the build Job reported its outcome and its build log is closed, in any order
 logging_done = set()  # build ids
@@ -123,10 +123,8 @@ class BuildTerminateTask(BackendTask):
                 await buildlogdone(build.id)
                 session.commit()
 
-                buildtask = session.query(BuildTask).filter(BuildTask.build == build).first()
-                if buildtask:
-                    session.delete(buildtask)
-                    session.commit()
+                delete_buildtasks(session, build.id)
+                session.commit()
 
 
 class BackendWorker:

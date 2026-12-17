@@ -326,7 +326,8 @@ def test_retry_only_the_failed_builds_of_the_latest_build_of_each_repository(db,
     db.commit()
     build_tree(db, pv, repo, "1.0", deb_states=["build_failed", "build_failed"])  # old: not retried
     _, _, latest = build_tree(db, pv, repo, "1.1", deb_states=["successful", "build_failed"])
-    _, other_source, _ = build_tree(db, pv, other, "2.0", source_state="build_failed")
+    # the source build failed, its deb build too (it was not built): the retry of the source builds it
+    _, other_source, _ = build_tree(db, pv, other, "2.0", source_state="build_failed", deb_states=["build_failed"])
     # a newer top build without a source build (its preparation failed): the 1.1 builds are still the latest
     db.add(Build(buildtype="build", buildstate="build_failed", sourcerepository=repo))
     db.commit()
