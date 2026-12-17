@@ -16,6 +16,7 @@ from ..molior.scheduler import scheduler
 
 from ..model.database import Session
 from ..model.build import Build
+from ..model.buildtask import delete_buildtasks
 from ..tools import get_local_tz
 from ..model.chroot import Chroot
 from ..model.sourcerepository import SourceRepository
@@ -78,8 +79,7 @@ async def cleanup_builds():
                 # its debs with a build Job are followed again
                 continue
             await build.set_failed()
-            if build.buildtask:
-                session.delete(build.buildtask)
+            delete_buildtasks(session, build.id)
             cleaned_up = True
 
         # "needs_publish" builds are kept on purpose, they are not lost: they stay in the DB and are queued
@@ -91,8 +91,7 @@ async def cleanup_builds():
                 continue  # see above, startup_mirror
             logger.warning("cleanup: build %d was publishing at startup, setting publish_failed", build.id)
             await build.set_publish_failed()
-            if build.buildtask:
-                session.delete(build.buildtask)
+            delete_buildtasks(session, build.id)
             cleaned_up = True
 
         builds = session.query(Build).filter(Build.buildstate == "scheduled", Build.buildtype == "deb").all()
@@ -106,6 +105,15 @@ async def cleanup_builds():
         for build in builds:
             await build.set_failed()
             cleaned_up = True
+
+        # deb builds which wait for a failed source build (failed before the deb builds of a failed source build
+        # stayed new and blocked the builds waiting for their repository)
+        sources = {build.parent for build in session.query(Build).filter(Build.buildstate == "new",
+                                                                         Build.buildtype == "deb").all()}
+        for source in sources:
+            if source and source.buildstate in ("build_failed", "publish_failed"):
+                await source.fail_new_debs()
+                cleaned_up = True
 
         if cleaned_up:
             session.commit()

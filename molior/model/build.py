@@ -174,6 +174,7 @@ class Build(Base):
                 await self.parent.parent.logdone()
         elif self.buildtype == "source":
             await self.parent.set_failed()
+            await self.fail_new_debs()
 
     async def abort_waiting_builds(self):
         """Aborts the builds waiting on this failed deb or source build (build order dependency)"""
@@ -187,6 +188,22 @@ class Build(Base):
             await deb_build.abort_waiting_builds(self, session)
         except Exception as exc:
             logger.exception(exc)
+
+    async def fail_new_debs(self):
+        """
+        A failed source build: its deb builds waiting for it (new) fail too. Else they stay new and block the builds
+        waiting for their repository (build order, the scheduler counts new as running). A retry of the source build
+        sets them to needs_build again (publish of the source package).
+        """
+        for deb in self.children:
+            if deb.buildstate == "new":
+                # not set_failed: the source build has aborted the waiting builds, the top build is failed
+                deb.log_state("failed")
+                deb.buildstate = "build_failed"
+                deb.endstamp = get_local_tz().localize(datetime.now(), is_dst=None)
+                await deb.build_changed()
+                await deb.log("E: source build failed\n")
+                await deb.logdone()
 
     async def set_needs_publish(self):
         self.log_state("needs publish")
@@ -215,6 +232,7 @@ class Build(Base):
                 await self.parent.parent.logdone()
         elif self.buildtype == "source":
             await self.parent.set_failed()
+            await self.fail_new_debs()
 
     async def set_successful(self):
         self.log_state("successful")

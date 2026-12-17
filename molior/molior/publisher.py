@@ -24,6 +24,7 @@ from .rerelease import TOP_BUILD_RUNNING, auto_rerelease_after_build
 
 from ..model.database import Session
 from ..model.build import Build
+from ..model.buildtask import delete_buildtasks
 from ..model.projectversion import ProjectVersion
 
 # build logs closed during the current publish; every batch runs in its own asyncio task with its own value
@@ -511,7 +512,6 @@ class Publisher:
                     logger.warning("publisher: build with id %d not found", build_id)
                     continue
                 build.debianpackages = []
-                if build.buildtask:
-                    session.delete(build.buildtask)
+                delete_buildtasks(session, build.id)
                 session.delete(build)
             session.commit()

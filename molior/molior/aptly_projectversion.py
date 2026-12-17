@@ -19,7 +19,7 @@ from .configuration import Configuration
 from ..model.database import Session
 from ..model.build import Build
 from ..model.projectversion import ProjectVersion, get_projectversion_byid
-from ..model.buildtask import BuildTask
+from ..model.buildtask import delete_buildtasks
 from ..model.sourepprover import SouRepProVer
 
 
@@ -263,9 +263,7 @@ class DeleteRepositoryTask(AptlyTask):
                     todelete.append(sourcebuild)
 
             def deletebuild(build):
-                buildtasks = db.query(BuildTask).filter(BuildTask.build == build).all()
-                for buildtask in buildtasks:
-                    db.delete(buildtask)
+                delete_buildtasks(db, build.id)
                 build_ids.append(build.id)
                 db.delete(build)
 

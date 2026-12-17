@@ -107,6 +107,9 @@ def run_worker(function, builds):
     session = FakeSession(builds)
     queued = []
 
+    def delete_buildtasks(_session, build_id):
+        session.deleted.extend(b.buildtask for b in builds if b.id == build_id and b.buildtask)
+
     async def enqueue_aptly(task):
         queued.append(("aptly", task))
 
@@ -121,6 +124,7 @@ def run_worker(function, builds):
         "molior.molior.publisher": MagicMock(PublishTask=PublishTask),
         "molior.model.database": MagicMock(Session=lambda: session),
         "molior.model.build": MagicMock(Build=StubBuild),
+        "molior.model.buildtask": MagicMock(delete_buildtasks=delete_buildtasks),
         "molior.model.chroot": MagicMock(),
         "molior.model.sourcerepository": MagicMock(),
         "molior.model.sourepprover": MagicMock(),

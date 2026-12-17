@@ -45,7 +45,8 @@ def latest_failed_builds(session, projectversion_id):
     """
     The failed builds of a projectversion to retry: (deb builds, source builds). Per source repository only the ones
     of its latest top build (by id) with a deb or source build in the projectversion: older failed builds of the
-    repository are not built again. Deb builds without a repository (uploads) are all kept.
+    repository are not built again. Deb builds without a repository (uploads) are all kept. Deb builds of a source
+    build which is not built are left out (the retry of the source build builds them).
     """
     def in_pv(build):
         return str(projectversion_id) in [str(p) for p in db2array(build.projectversions)]
@@ -82,6 +83,8 @@ def latest_failed_builds(session, projectversion_id):
     def is_latest(build):
         return build.sourcerepository_id is None or top_id(build) == latest.get(build.sourcerepository_id)
 
+    # a deb build of a source build which is not built: the retry of the source build builds it (its publish)
+    debs = [b for b in debs if b.parent and b.parent.buildstate == "successful"]
     return [b for b in debs if is_latest(b)], [b for b in sources if is_latest(b)]
 
 
