@@ -222,7 +222,8 @@ async def DownloadDebSrc(repo_id, sourcedir, sourcename, build_id, version, base
             await process.launch()
             ret = await process.wait()
         elif sourcetype == "git":
-            cmd = f"git clone -b v{version.replace('~', '-')} {filepath} {sourcedir}"
+            # the HEAD of the bundle is the commit the source package was built from (as dpkg-source -x)
+            cmd = f"git clone {filepath} {sourcedir}"
             await buildlog(build_id, "$ {}\n".format(cmd))
             process = Launchy(cmd, outh, outh, cwd=tmpdir)
             await process.launch()
