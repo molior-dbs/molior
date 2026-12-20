@@ -1,0 +1,14 @@
+#!/bin/sh
+
+# A re-release of a projectversion runs as one round: the build rerelease_projectversion is building while the top
+# builds of the round run. build.rerelease_id: the re-release build of the round that created the top build.
+
+psql -v ON_ERROR_STOP=1 molior <<EOSQL
+
+ALTER TYPE buildtype_enum ADD VALUE 'rerelease_projectversion';
+
+ALTER TABLE build ADD COLUMN rerelease_id integer;
+
+CREATE INDEX ix_build_rerelease_id ON build USING btree (rerelease_id) WHERE rerelease_id IS NOT NULL;
+
+EOSQL

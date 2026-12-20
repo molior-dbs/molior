@@ -72,6 +72,9 @@ async def cleanup_builds():
             if build.buildtype == "mirror":
                 # the aptly worker continues it if its tasks still run on aptly, or fails it (startup_mirror)
                 continue
+            if build.buildtype == "rerelease_projectversion":
+                # its round: rerelease.finish_rounds ends it when its top builds have ended
+                continue
             if build.id in resumed:
                 continue
             if build.buildtype == "build" and has_pending_work(build, resumed):

@@ -28,7 +28,8 @@ BUILD_STATES = [
     "nothing_done",
 ]
 
-BUILD_TYPES = ["build", "source", "deb", "chroot", "mirror", "copy_projectversion", "delete_projectversion", "cleanup"]
+BUILD_TYPES = ["build", "source", "deb", "chroot", "mirror", "copy_projectversion", "delete_projectversion", "cleanup",
+               "rerelease_projectversion"]
 
 DATETIME_FORMAT = "%Y-%m-%dT%H:%M:%S.%f%z"
 
@@ -73,6 +74,8 @@ class Build(Base):
     # deb build: built (or building, publishing) on a rolling mirror that was updated since (mark_outdated_builds);
     # cleared when its build Job is created (upgrade-82)
     outdated = Column(Boolean, default=False)
+    # top build: the re-release build (rerelease_projectversion) of the round that created it (upgrade-84)
+    rerelease_id = Column(Integer)
     buildtask = relationship(BuildTask, uselist=False, back_populates="build")
     architecture = Column(String)
     debianpackages = relationship(Debianpackage, secondary=BuildDebianpackage)
@@ -291,8 +294,8 @@ class Build(Base):
         if not is_failed:
             return False
 
-        # copy and delete jobs and the cleanup cannot be retried (a retry would queue a rebuild)
-        if self.buildtype in ("copy_projectversion", "delete_projectversion", "cleanup"):
+        # copy and delete jobs, the cleanup and a re-release cannot be retried (a retry would queue a rebuild)
+        if self.buildtype in ("copy_projectversion", "delete_projectversion", "cleanup", "rerelease_projectversion"):
             return False
         if self.buildtype == "mirror" and self.title == "Delete Mirror":
             return False
@@ -338,6 +341,8 @@ class Build(Base):
                 if self.buildtype == "mirror":
                     data.update({"architectures": db2array(pv.mirror_architectures),
                                  "mirror_state": pv.mirror_state})
+            elif self.buildtype == "rerelease_projectversion":
+                data.update({"project": {"name": pv.project.name, "version": pv.name}})
             elif self.buildtype == "deb" or self.buildtype == "chroot":
                 data.update({"architecture": self.architecture})
                 data.update({

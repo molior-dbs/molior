@@ -85,6 +85,12 @@ def wait_build(admin, build_id):
                     in DONE and b)
 
 
+def rerelease_builds(admin, pv):
+    """the re-release builds (rounds) of the projectversion"""
+    builds = admin.get("/api/builds", params={"project": pv, "page_size": 200}).json()["results"]
+    return [b for b in builds if b["buildtype"] == "rerelease_projectversion"]
+
+
 def candidates(admin, pv):
     r = admin.get(f"/api2/project/{pv}/rerelease")
     assert r.status_code == 200, r.text
@@ -216,6 +222,12 @@ def test_mirror_update_rereleases_with_the_option_on(admin, setup):
             assert versions[0].startswith(f"{version}+git") and versions[0] != before[0]["version"], (name, versions)
         assert all(b["outdated"] for b in debs(admin, setup["pvs"][name])[:len(before)]), name
         assert candidates(admin, setup["pvs"][name]) == [], name
+        # one round, ended when its builds had ended
+        rounds = wait_for(f"re-release of {name} ended", lambda: (r := rerelease_builds(admin, setup["pvs"][name]))
+                          and all(b["buildstate"] in DONE for b in r) and r)
+        assert [b["buildstate"] for b in rounds] == ["successful"], (name, rounds)
+        tops = 2 if history == "release-ci" else 1
+        assert f"I: {tops} of {tops} build(s) successful" in build_log(rounds[0]["id"]), name
 
 
 def test_option_off_lists_the_outdated_builds(admin, setup):

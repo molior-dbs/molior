@@ -10,7 +10,7 @@ Runs on an in-memory SQLite database, the versions are compared with dpkg.
 """
 import asyncio
 import importlib
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 import pkgutil
 import shutil
 
@@ -292,13 +292,49 @@ def test_auto_rerelease_after_the_last_mirror_update(db, pv, repo):
         assert asyncio.run(rerelease.auto_rerelease(db, base.id)) == 0
         security.mirror_state = "ready"
         db.commit()
-        with patch.object(Build, "build_added", AsyncMock()), \
+        with patch.object(Build, "build_added", AsyncMock()), patch.object(Build, "log", AsyncMock()), \
+                patch.object(Build, "log_state"), patch("molior.model.build.notify", AsyncMock()), \
                 patch("molior.molior.scheduler.scheduler.pickup", AsyncMock()):
             assert asyncio.run(rerelease.auto_rerelease(db, security.id)) == 1
-            # its re-release has not ended yet: not started again by the next mirror update
+            # its round has not ended yet: no new round after the next mirror update, the manual one is refused
+            outdated_deb(db, pv, repo, "1.0", architecture="arm64")
             assert asyncio.run(rerelease.auto_rerelease(db, base.id)) == 0
+            with pytest.raises(rerelease.RoundRunning):
+                rerelease.create_rerelease_builds(db, pv, "user")
+    [round_build] = db.query(Build).filter(Build.buildtype == "rerelease_projectversion").all()
     [build] = db.query(Build).filter(Build.buildtype == "build").all()
-    assert (build.force_version, build.requested_by) == ("1.0+u1", "auto-rerelease")
+    assert (round_build.buildstate, round_build.projectversion, round_build.requested_by) == \
+        ("building", pv, "auto-rerelease")
+    assert (build.force_version, build.requested_by, build.rerelease_id) == ("1.0+u1", "auto-rerelease", round_build.id)
+
+
+def test_end_of_the_rerelease_round_starts_the_next_one(db, pv, repo):
+    pv.auto_rerelease = True
+    pv.sourcerepositories.append(repo)
+    db.commit()
+    outdated_deb(db, pv, repo, "1.0")
+    session = MagicMock(wraps=db)
+    session.__enter__ = MagicMock(return_value=db)
+    session.__exit__ = MagicMock(return_value=False)
+    with patch.object(rerelease, "maintenance_active", return_value=False), \
+            patch.object(Build, "build_added", AsyncMock()), patch.object(Build, "log", AsyncMock()), \
+            patch.object(Build, "logtitle", AsyncMock()), patch.object(Build, "logdone", AsyncMock()), \
+            patch.object(Build, "log_state"), patch("molior.model.build.notify", AsyncMock()), \
+            patch("molior.molior.scheduler.scheduler.pickup", AsyncMock()), \
+            patch("molior.model.database.Session", return_value=session):
+        assert asyncio.run(rerelease.auto_rerelease_enabled(db, pv)) == 1
+        [first] = db.query(Build).filter(Build.buildtype == "rerelease_projectversion").all()
+        [top] = db.query(Build).filter(Build.rerelease_id == first.id).all()
+        asyncio.run(rerelease.finish_rounds())  # its top build runs: the round runs
+        assert first.buildstate == "building"
+        # the top build fails; a mirror update during the round flagged the build of the version before it
+        top.buildstate = "build_failed"
+        db.commit()
+        asyncio.run(rerelease.finish_rounds())
+        assert first.buildstate == "build_failed"
+        second = db.query(Build).filter(Build.buildtype == "rerelease_projectversion", Build.id != first.id).one()
+        assert (second.buildstate, db.query(Build).filter(Build.rerelease_id == second.id).one().force_version) == \
+            ("building", "1.0+u2")
 
 
 def build_tree(db, pv, repo, version, source_state="successful", deb_states=()):
