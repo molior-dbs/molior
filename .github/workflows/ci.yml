@@ -64,7 +64,7 @@ jobs:
     env:
       CI_IMAGE: ghcr.io/${{ github.repository }}/molior-ci:latest
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Build
         shell: bash
@@ -74,7 +74,7 @@ jobs:
           docker build -t "$CI_IMAGE" -f docker/ci.Dockerfile . 2>&1 | tee build-ci.log
 
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@74a5d142397b4f367a81961eba4e8cd7edddf772 # v3.4.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -100,7 +100,7 @@ jobs:
       molior-version: ${{ steps.version.outputs.molior-version }}
       target: ${{ steps.version.outputs.target }}
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # One version for the deb packages (debian/changelog, set with make set-version), the docker images and the
       # helm chart: <changelog version, ~ as ->-<UTC date and time>-<commit>, e.g. 1.5.0-beta46-20260101120000-0123abcd
@@ -139,13 +139,13 @@ jobs:
     env:
       TEST_IMAGE: ghcr.io/${{ github.repository }}/molior-ci:latest
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install docker
         run: sh .github/scripts/install-tools.sh "$HOME/.local/bin" docker
 
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@74a5d142397b4f367a81961eba4e8cd7edddf772 # v3.4.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -171,13 +171,13 @@ jobs:
     env:
       TEST_IMAGE: ghcr.io/${{ github.repository }}/molior-ci:latest
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install docker
         run: sh .github/scripts/install-tools.sh "$HOME/.local/bin" docker
 
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@74a5d142397b4f367a81961eba4e8cd7edddf772 # v3.4.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -219,7 +219,7 @@ jobs:
       MOLIOR_VERSION: ${{ needs.configure.outputs.molior-version }}
       RESULTS_DIR: ${{ github.workspace }}/system-test-results
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           lfs: true   # tests/system/ctzpos-cups.tar.xz, the repository of test_mirror
 
@@ -229,7 +229,7 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@74a5d142397b4f367a81961eba4e8cd7edddf772 # v3.4.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -278,7 +278,7 @@ jobs:
       MOLIOR_VERSION: ${{ needs.configure.outputs.molior-version }}
       RESULTS_DIR: ${{ github.workspace }}/deploy-test-results
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install docker, qemu, k3d, helm, kubectl
         run: |
@@ -289,7 +289,7 @@ jobs:
         run: sh .github/scripts/install-molior-tools.sh "$MOLIOR_TOOLS_VERSION"
 
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@74a5d142397b4f367a81961eba4e8cd7edddf772 # v3.4.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -363,7 +363,7 @@ jobs:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -425,7 +425,7 @@ jobs:
       PUSHED: ${{ !startsWith(github.ref_name, 'dependabot/') && 'pushed to' || 'not pushed (dependabot), would be' }}
       LATEST: ${{ needs.configure.outputs.target != 'dev' && ' and :latest' || '' }}
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install docker, qemu, k3d, helm, kubectl
         run: |
@@ -433,7 +433,7 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@74a5d142397b4f367a81961eba4e8cd7edddf772 # v3.4.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -490,7 +490,7 @@ jobs:
       CHART_PREFIX: ghcr.io/${{ github.repository_owner }}/${{ needs.configure.outputs.target }}/charts
       PUSHED: ${{ !startsWith(github.ref_name, 'dependabot/') && 'pushed to' || 'not pushed (dependabot), would be' }}
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install helm
         run: |
