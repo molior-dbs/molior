@@ -31,4 +31,4 @@ Results (junit xml, screenshots of failed UI tests, server logs (`<container>-pr
 | `pytest_output.py` | result lines (start time, number, location, result, time) and the start line with the eta of a run of all tests (`RUN_MINUTES` in `conftest.py`, 25); also used by `tests/deploy` |
 | `smoke/` | smoke tests: API and web UI, no mirror and no build |
 | `valid-1.4/` | the validation tests of molior 1.4, ported to the current API (not changed for new tests) |
-| `1.5/` | tests of molior 1.5 features and fixes: API and web UI; a few build a test repository (`test_trigger_build_version.py`, `test_rerelease.py`: re-release after a rolling mirror update, with a mirror of the `test_mirror` repository) |
+| `1.5/` | tests of molior 1.5 features and fixes: API and web UI; a few build a test repository (`test_trigger_build_version.py`, `test_overlay_pinning.py`: a build in an overlay pins the overlay, `test_rerelease.py`: re-release after a rolling mirror update, with a mirror of the `test_mirror` repository) |

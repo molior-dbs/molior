@@ -254,7 +254,7 @@ create ──► develop (CI + release builds) ──► lock  or  snapshot ─�
 | **Lock** | owner | the version is frozen: no new builds, repositories or dependencies, and no CI builds. Only possible when all its dependencies are locked as well, so the release can be rebuilt completely from frozen inputs. A version can be unlocked again |
 | **Snapshot** | owner | a new, locked version containing the latest successful build of every repository. The original version continues to be developed. The usual way to cut a release |
 | **Copy** | owner | a new version with the same repositories and dependencies, optionally on another base mirror or with other architectures, optionally rebuilding the latest releases. Used for the next release line and for moving to a new base mirror |
-| **Overlay** | owner | a new version on top of a (released) version that depends on it. Used for **hotfixes**: only the fixed packages are built into the overlay; everything else comes from the released version, which stays untouched |
+| **Overlay** | owner | a new version on top of a (released) version that depends on it. Used for **hotfixes**: only the fixed packages are built into the overlay; everything else comes from the released version, which stays untouched. In builds in the overlay, its packages are preferred over the released version, even with a lower version |
 | **Delete** | owner | removes a version that is not locked and has no running builds |
 
 An owner can also **retry all failed builds** of a version, or **abort** its running builds.
@@ -862,7 +862,7 @@ Endpoints are grouped by the chapters above. `/api` is the original API, `/api2`
 | POST | `/api2/project/{p}/{v}/overlay` | owner | create a hotfix overlay |
 | POST | `/api2/project/{p}/{v}/retry` | owner | retry all failed builds |
 | POST | `/api2/project/{p}/{v}/abort` | owner | abort running builds |
-| GET | `/api2/project/{p}/{v}/aptsources` | public | APT sources of the version and its dependencies |
+| GET | `/api2/project/{p}/{v}/aptsources` | public | APT sources of the version and its dependencies; the repos of an overlay are marked `# overlay=true` |
 | GET | `/api/projectsources/{p}/{v}` | public | APT sources (original API) |
 | GET | `/api2/project/{p}/{v}/export` | public | export a version definition |
 | POST | `/api2/projectbase/projectversion/import` | owner | import a version definition |
