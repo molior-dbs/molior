@@ -1028,7 +1028,7 @@ class InitMirrorTask(AptlyTask):
                     await build.log("I: adding GPG keys {} from {}\n".format(keyids, keyserver))
                     ret, msg = await aptly.gpg_add_key(key_server=keyserver, keys=keyids)
                     if not ret:
-                        await build.log("E: Error adding gpg keys\n{msg}\n")
+                        await build.log(f"E: Error adding gpg keys\n{msg}\n")
                         await build.set_failed()
                         await build.logdone()
                         await mirror.set_mirror_state("init_error")
