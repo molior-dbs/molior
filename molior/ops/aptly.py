@@ -13,7 +13,7 @@ from ..molior.queues import buildlog
 
 from ..model.database import Session
 from ..model.build import Build
-from ..model.buildtask import BuildTask
+from ..model.buildtask import delete_buildtasks
 from ..model.debianpackage import Debianpackage
 
 
@@ -153,10 +153,8 @@ def remove_files(files):
 
 def delete_buildtask(build_id):
     with Session() as session:
-        buildtask = session.query(BuildTask).filter(BuildTask.build_id == build_id).first()
-        if buildtask:
-            session.delete(buildtask)
-            session.commit()
+        delete_buildtasks(session, build_id)
+        session.commit()
 
 
 def repository(projectversion):

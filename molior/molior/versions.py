@@ -10,6 +10,7 @@ import re
 from sqlalchemy import or_
 
 from ..model.build import Build
+from ..tools import db2array
 
 
 async def version_lower(version, other):
@@ -38,6 +39,53 @@ def latest_release_build(session, projectversion_id, sourcerepository_id=None, s
     if exclude_parent_id is not None:
         query = query.filter(or_(Build.parent_id.is_(None), Build.parent_id != exclude_parent_id))
     return query.order_by(Build.id.desc()).first()
+
+
+def latest_failed_builds(session, projectversion_id):
+    """
+    The failed builds of a projectversion to retry: (deb builds, source builds). Per source repository only the ones
+    of its latest top build (by id) with a deb or source build in the projectversion: older failed builds of the
+    repository are not built again. Deb builds without a repository (uploads) are all kept. Deb builds of a source
+    build which is not built are left out (the retry of the source build builds them).
+    """
+    def in_pv(build):
+        return str(projectversion_id) in [str(p) for p in db2array(build.projectversions)]
+
+    def top_id(build):
+        if build.buildtype == "source":
+            return build.parent_id
+        return build.parent.parent_id if build.parent else None
+
+    failed = ["build_failed", "publish_failed"]
+    debs = session.query(Build).filter(Build.projectversion_id == projectversion_id,
+                                       Build.buildtype == "deb",
+                                       Build.buildstate.in_(failed),
+                                       Build.is_deleted.isnot(True)).all()
+    sources = [b for b in session.query(Build).filter(Build.buildtype == "source",
+                                                      Build.buildstate.in_(failed),
+                                                      Build.is_deleted.isnot(True)).all() if in_pv(b)]
+
+    repo_ids = {b.sourcerepository_id for b in debs + sources if b.sourcerepository_id is not None}
+    latest = {}  # repository id -> id of its latest top build with a deb or source build in the projectversion
+    if repo_ids:
+        newer = session.query(Build).filter(Build.buildtype == "deb",
+                                            Build.projectversion_id == projectversion_id,
+                                            Build.sourcerepository_id.in_(repo_ids),
+                                            Build.is_deleted.isnot(True)).all()
+        newer += [b for b in session.query(Build).filter(Build.buildtype == "source",
+                                                         Build.sourcerepository_id.in_(repo_ids),
+                                                         Build.is_deleted.isnot(True)).all() if in_pv(b)]
+        for build in newer:
+            top = top_id(build)
+            if top and top > latest.get(build.sourcerepository_id, 0):
+                latest[build.sourcerepository_id] = top
+
+    def is_latest(build):
+        return build.sourcerepository_id is None or top_id(build) == latest.get(build.sourcerepository_id)
+
+    # a deb build of a source build which is not built: the retry of the source build builds it (its publish)
+    debs = [b for b in debs if b.parent and b.parent.buildstate == "successful"]
+    return [b for b in debs if is_latest(b)], [b for b in sources if is_latest(b)]
 
 
 def latest_release_version(session, projectversion_id, sourcerepository_id=None, sourcename=None,

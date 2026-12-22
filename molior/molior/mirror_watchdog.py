@@ -12,6 +12,9 @@ check, without comparing the release date (last_update is the time of the last s
 mirror does not stop silently: each attempt is in the build list. An external repository is not updated
 automatically. In maintenance mode the watchdog only sleeps (no mirror query, no check, no log); after it every mirror
 starts a new interval.
+
+Every tick (outside maintenance mode) it also ends the re-release rounds whose top builds have ended
+(rerelease.finish_rounds), which start the next round.
 """
 import asyncio
 
@@ -25,6 +28,7 @@ from ..model.mirror import MIRROR_RETRY_STATES, MirrorVersion, mirror_can_update
 from ..model.projectversion import ProjectVersion
 from .mirror_update import start_mirror_update
 from .aptly_mirror import fetch_mirror_release_date
+from .rerelease import finish_rounds
 
 # update intervals in minutes offered in the web UI; DAILY is checked once a day at DAILY_AT
 UPDATE_INTERVALS = (30, 60, 1440)
@@ -128,6 +132,8 @@ async def run_mirror_watchdog(now=datetime.now, tick=TICK):
             for mirror_id, interval in mirrors.items():
                 if mirror_id not in due or due[mirror_id][0] != interval:
                     due[mirror_id] = (interval, next_check(current, interval))
+            # the re-release rounds whose top builds have ended (not mirror related, the same tick)
+            await finish_rounds()
             for mirror_id, (interval, at) in sorted(due.items(), key=lambda item: item[1][1]):
                 if at > current:
                     continue

@@ -38,7 +38,7 @@ const PAGE_SIZE = 20;
 
 // Indentation depths for the tree view
 const TYPE_INDENT = { build: 0, source: 1, deb: 2, mirror: 0, debootstrap: 0, chroot: 1,
-                       copy_projectversion: 0, delete_projectversion: 0, cleanup: 0 };
+                       copy_projectversion: 0, delete_projectversion: 0, cleanup: 0, rerelease_projectversion: 0 };
 
 export default function BuildTable({ projectversion, repository }) {
   const navigate = useNavigate();

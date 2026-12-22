@@ -18,6 +18,7 @@ from .queues import buildlog
 
 from ..model.database import Session
 from ..model.build import Build
+from ..model.buildtask import delete_buildtasks
 from ..model.project import Project
 from ..model.projectversion import ProjectVersion
 from ..model.metadata import MetaData, maintenance_active
@@ -419,16 +420,16 @@ class CleanupTask(AptlyTask):
                         [deb_id for deb_id, pv_id in deb_pvs.items() if pv_id not in failed_pvs])).all()
                     ids, _ = retention_delete(debs)
                 for build_id in ids:
-                    rmtree("/var/lib/molior/buildout/%d" % build_id, ignore_errors=True)
-                for build_id in ids:
                     build = session.query(Build).filter(Build.id == build_id).first()
                     if not build:
                         continue
                     build.debianpackages = []
-                    if build.buildtask:
-                        session.delete(build.buildtask)
+                    delete_buildtasks(session, build.id)
                     session.delete(build)
                 session.commit()
+            # after the commit: a failed delete keeps the builds with their logs
+            for build_id in ids:
+                rmtree("/var/lib/molior/buildout/%d" % build_id, ignore_errors=True)
             return ids
 
         try:

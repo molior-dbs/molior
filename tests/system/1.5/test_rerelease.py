@@ -10,7 +10,8 @@ auto_rerelease on or off:
     ci               CI build                                 CI build
     ci-release       CI build (lower version), then release   release; the CI build is outdated by the release
 
-The update of the mirror flags all their deb builds as outdated. With the option on they are re-released when the
+An update without new packages (dry run: nothing to download) does not update the mirror and flags nothing. The
+update of the mirror flags all their deb builds as outdated. With the option on they are re-released when the
 mirror update ends, with the option off they are listed and not built until the option is turned on. A CI build lower
 than the latest release is refused. Uses the ready base mirror of the valid-1.4 suite, which runs before."""
 import subprocess
@@ -82,6 +83,12 @@ def trigger(admin, pv, build_type, version):
 def wait_build(admin, build_id):
     return wait_for(f"build {build_id} done", lambda: (b := admin.get(f"/api2/build/{build_id}").json())["buildstate"]
                     in DONE and b)
+
+
+def rerelease_builds(admin, pv):
+    """the re-release builds (rounds) of the projectversion"""
+    builds = admin.get("/api/builds", params={"project": pv, "page_size": 200}).json()["results"]
+    return [b for b in builds if b["buildtype"] == "rerelease_projectversion"]
 
 
 def candidates(admin, pv):
@@ -168,14 +175,35 @@ def test_lower_ci_build_is_refused(admin, setup):
     assert "version 3.9+git" in log and "is not newer than the last build 4.0, trigger a version above 4.0" in log
 
 
-def test_mirror_update_rereleases_with_the_option_on(admin, setup):
-    sql(f"UPDATE mirrorversion SET last_update = NULL WHERE projectversion_id = {int(setup['mirror_id'])}")
+def update_mirror(admin, setup):
+    """starts an update of the mirror and waits for it, returns the build"""
     r = admin.post(f"/api/mirror/{setup['mirror_id']}/update")
     assert r.status_code == 200, r.text
     builds = admin.get("/api/builds", params={"project_version_id": setup["mirror_id"], "page_size": 20}).json()
     update = max(b["id"] for b in builds["results"] if b["buildtype"] == "mirror")
-    assert wait_build(admin, update)["buildstate"] == "successful", build_log(update)
-    assert "deb build(s) using this mirror are outdated now" in build_log(update)
+    return wait_build(admin, update)
+
+
+def test_mirror_update_without_new_packages(admin, setup):
+    """an update of the unchanged repository (older last update): the dry run has nothing to download, no update"""
+    sql(f"UPDATE mirrorversion SET last_update = '2000-01-01' WHERE projectversion_id = {int(setup['mirror_id'])}")
+    build = update_mirror(admin, setup)
+    log = build_log(build["id"])
+    assert build["buildstate"] == "nothing_done", log
+    assert "I: dry run: 0 package(s) to download" in log and "outdated now" not in log, log
+    assert admin.get(f"/api2/mirror/{setup['mirror']}/1").json()["state"] == "ready"
+    for name, pv in setup["pvs"].items():
+        builds = debs(admin, pv)
+        assert [b["id"] for b in builds] == [b["id"] for b in setup["before"][name]], (name, builds)
+        assert [b["outdated"] for b in builds] == [b["outdated"] for b in setup["before"][name]], (name, builds)
+
+
+def test_mirror_update_rereleases_with_the_option_on(admin, setup):
+    # no last update: a full update without dry run (the repository does not change)
+    sql(f"UPDATE mirrorversion SET last_update = NULL WHERE projectversion_id = {int(setup['mirror_id'])}")
+    build = update_mirror(admin, setup)
+    assert build["buildstate"] == "successful", build_log(build["id"])
+    assert "deb build(s) using this mirror are outdated now" in build_log(build["id"])
 
     for name, (history, auto, version) in CASES.items():
         if not auto:
@@ -194,6 +222,12 @@ def test_mirror_update_rereleases_with_the_option_on(admin, setup):
             assert versions[0].startswith(f"{version}+git") and versions[0] != before[0]["version"], (name, versions)
         assert all(b["outdated"] for b in debs(admin, setup["pvs"][name])[:len(before)]), name
         assert candidates(admin, setup["pvs"][name]) == [], name
+        # one round, ended when its builds had ended
+        rounds = wait_for(f"re-release of {name} ended", lambda: (r := rerelease_builds(admin, setup["pvs"][name]))
+                          and all(b["buildstate"] in DONE for b in r) and r)
+        assert [b["buildstate"] for b in rounds] == ["successful"], (name, rounds)
+        tops = 2 if history == "release-ci" else 1
+        assert f"I: {tops} of {tops} build(s) successful" in build_log(rounds[0]["id"]), name
 
 
 def test_option_off_lists_the_outdated_builds(admin, setup):

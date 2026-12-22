@@ -16,7 +16,9 @@ else
 endif
 K3D_WEB_PORT ?= 8000
 K3D_APTLY_PORT ?= 8080
+# the aptly package: release or ci (repo.aptly.info), or file:<path> of an aptly deb (copied to docker/aptly/debs)
 APTLY_TARGET ?= ci  # FIXME: switch to release once aptly 1.6.4 is released
+APTLY_DEB = $(patsubst file:%,%,$(filter file:%,$(APTLY_TARGET)))
 K3D_REGISTRY = k3d-$(K3D_CLUSTER)-registry
 
 ifndef MOLIOR_REGISTRY
@@ -112,6 +114,7 @@ docker-image-base:
 docker-images: docker-image-base  ## Build the images (molior, molior-postgres, aptly, molior-nginx)
 	$(DOCKERCMD) build $(IMAGE_LABEL) -f docker/molior/molior-dev.Dockerfile -t molior:dev .
 	$(DOCKERCMD) build $(IMAGE_LABEL) -f docker/molior/postgres.Dockerfile -t molior-postgres:dev .
+	rm -f docker/aptly/debs/*.deb $(if $(APTLY_DEB),&& cp $(APTLY_DEB) docker/aptly/debs/)
 	$(DOCKERCMD) build $(IMAGE_LABEL) --build-arg APTLY_TARGET=$(APTLY_TARGET) -f docker/aptly/aptly.Dockerfile -t aptly:dev .
 	$(DOCKERCMD) build $(IMAGE_LABEL) -f docker/aptly/nginx.Dockerfile -t molior-nginx:dev .
 
@@ -119,6 +122,7 @@ docker-images-nocache:  ## Build all images without cache
 	$(DOCKERCMD) build --no-cache $(IMAGE_LABEL) -f docker/molior/molior-base.Dockerfile -t molior-base:dev .
 	$(DOCKERCMD) build --no-cache $(IMAGE_LABEL) -f docker/molior/molior-dev.Dockerfile -t molior:dev .
 	$(DOCKERCMD) build --no-cache $(IMAGE_LABEL) -f docker/molior/postgres.Dockerfile -t molior-postgres:dev .
+	rm -f docker/aptly/debs/*.deb $(if $(APTLY_DEB),&& cp $(APTLY_DEB) docker/aptly/debs/)
 	$(DOCKERCMD) build --no-cache $(IMAGE_LABEL) --build-arg APTLY_TARGET=$(APTLY_TARGET) -f docker/aptly/aptly.Dockerfile -t aptly:dev .
 	$(DOCKERCMD) build --no-cache $(IMAGE_LABEL) -f docker/aptly/nginx.Dockerfile -t molior-nginx:dev .
 

@@ -33,6 +33,7 @@ export function buildTypeIcon(buildtype) {
     case 'chroot':                return 'bi-diagram-3';
     case 'copy_projectversion':   return 'bi-copy';
     case 'delete_projectversion': return 'bi-trash';
+    case 'rerelease_projectversion': return 'bi-arrow-repeat';
     case 'cleanup':               return 'bi-brush';
     default:                      return 'bi-question';
   }
@@ -49,6 +50,7 @@ export function buildTypeLabel(buildtype) {
     case 'chroot':                return 'Schroot Archive';
     case 'copy_projectversion':   return 'Copy Projectversion';
     case 'delete_projectversion': return 'Delete Projectversion';
+    case 'rerelease_projectversion': return 'Re-release Projectversion';
     case 'cleanup':               return 'Cleanup Task';
     default:                      return buildtype;
   }
@@ -66,7 +68,8 @@ export function buildLabel(build) {
     case 'chroot':                return { text: build.architecture, bold: true };
     case 'cleanup':
     case 'copy_projectversion':
-    case 'delete_projectversion': return { text: build.sourcename, bold: true };
+    case 'delete_projectversion':
+    case 'rerelease_projectversion': return { text: build.sourcename, bold: true };
     default:                      return { text: build.sourcename, bold: false };
   }
 }
@@ -78,6 +81,7 @@ export function rowBackground(buildtype) {
     case 'cleanup':
     case 'copy_projectversion':
     case 'delete_projectversion':
+    case 'rerelease_projectversion':
     case 'mirror':
       return '#F5F5F5';
     default:

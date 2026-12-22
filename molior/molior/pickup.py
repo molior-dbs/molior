@@ -21,6 +21,7 @@ from ..tools import db2array
 from ..ops import get_latest_tag, find_buildorder_repo, pending_waiters, count_waiters
 from ..ops import PrepareBuilds, BuildPreparationState, CreateBuilds, BuildSourcePackage, CreateBuildEnv
 from .configuration import Configuration
+from .queues import buildlog
 from .scheduler import scheduler
 
 from ..model.database import Session
@@ -42,6 +43,9 @@ async def pickup(session):
     await pickup_top_builds(session)
     await pickup_build_envs(session)
 
+
+# top builds in their preparation (git checkout, build information, creating the builds), max_parallel_top_builds
+preparing = set()
 
 # projectversion id -> number of the pickup start of its last source build (the round robin of the source builds)
 served = {}
@@ -117,7 +121,11 @@ async def pickup_source_builds(session):
 
 
 async def pickup_top_builds(session):
-    """Starts the preparation of the top builds in new (no source build yet), in id order, one per repository."""
+    """
+    Starts the preparation of the top builds in new (no source build yet), in id order, one per repository, at most
+    max_parallel_top_builds at the same time (the others stay new; a preparation runs the pickup when it ends).
+    """
+    max_parallel = limit(Configuration().max_parallel_top_builds)
     has_children = session.query(Build.parent_id).filter(Build.parent_id.isnot(None))
     builds = session.query(Build).filter(Build.buildtype == "build", Build.buildstate == "new",
                                          Build.sourcerepository_id.isnot(None),
@@ -137,10 +145,13 @@ async def pickup_top_builds(session):
             continue
         if repo.state != "ready":  # new or cloning (the clone runs the pickup), busy (the work runs it)
             continue
+        if max_parallel and len(preparing) >= max_parallel:
+            break
         taken.add(repo.id)
         repo.set_busy()
         await build.set_building()
         session.commit()
+        preparing.add(build.id)
         asyncio.ensure_future(prepare_build(build.id, repo.id))
 
 
@@ -200,6 +211,13 @@ async def run_build_env(args):
         await scheduler.pickup()
 
 
+def error_text(exc):
+    """The message of an exception for the build log, without the SQL statement and the link of SQLAlchemy errors."""
+    lines = [line for line in str(exc).splitlines()
+             if line.strip() and not line.startswith(("[SQL:", "[parameters:", "(Background on this error"))]
+    return " ".join(line.strip() for line in lines) or type(exc).__name__
+
+
 async def prepare_build(build_id, repo_id):
     """Prepares a top build (latest tag, checkout, build information, creates the builds), frees the repository and
     runs the pickup."""
@@ -212,14 +230,19 @@ async def prepare_build(build_id, repo_id):
                 retry = await prepare(session, build, repo)
     except Exception as exc:
         logger.exception(exc)
-        with Session() as session:
-            build = session.query(Build).filter(Build.id == build_id).first()
-            if build and build.buildstate == "building" and not build.children:
-                await build.log("E: error preparing build\n")
-                await build.set_failed()
-                await build.logdone()
-                session.commit()
+        # by build id (no database): the error may be that the database is not reachable
+        await buildlog(build_id, "E: error preparing build: {}\n".format(error_text(exc)))
+        try:
+            with Session() as session:
+                build = session.query(Build).filter(Build.id == build_id).first()
+                if build and build.buildstate == "building" and not build.children:
+                    await build.set_failed()
+                    await build.logdone()
+                    session.commit()
+        except Exception as exc2:
+            logger.exception(exc2)
     finally:
+        preparing.discard(build_id)
         free_repo(repo_id)
         await scheduler.pickup(clear_retry=not retry)
 
@@ -230,9 +253,12 @@ async def prepare(session, build, repo):
     targets = db2array(build.targets)
     if not git_ref:
         await build.log("I: fetching git tags\n")
+        build_id = build.id
+        src_path = repo.src_path
+        session.commit()  # no transaction (database connection) open during the git commands
         latest_tag = None
         try:
-            latest_tag = await get_latest_tag(repo.src_path, build.id)  # does a git fetch
+            latest_tag = await get_latest_tag(src_path, build_id)  # does a git fetch
         except Exception as exc:
             logger.exception(exc)
             await build.log("E: Error getting git tags\n")

@@ -27,6 +27,9 @@ molior:
   maxParallelChroots: 4
   # source builds running at the same time inside the molior pod (git, dpkg-buildpackage -S, download); 0: no limit
   maxParallelSourceBuilds: 4
+  # top builds in their preparation at the same time inside the molior pod (git checkout, build information,
+  # creating the source and deb builds); a running top build counts only during its preparation; 0: no limit
+  maxParallelTopBuilds: 4
   # aptly tasks running at the same time (publishing, repository and mirror work); the tasks of the same
   # projectversion or mirror run one after the other
   maxParallelAptlyTasks: 4

@@ -232,11 +232,12 @@ def test_failed_deb_build_aborts_the_waiting_builds(db, logs, method, state):
 
 @pytest.mark.parametrize("method", ["set_failed", "set_publish_failed"])
 def test_failed_source_build_aborts_the_waiting_builds(db, logs, method):
-    """the deb builds of a failed source build stay new, they are never built"""
+    """the deb builds of a failed source build are failed with it, they are never built"""
     pv, _ = make_projectversion(db)
     dep = make_dependency(db, pv, deb_state="new", src_state="building")
     waiting = make_deb_build(db, pv, ["test-track"])
     assert fail(dep.parent, method) == [abort_task(waiting, dep.parent)]
+    assert dep.buildstate == "build_failed"
 
 
 def test_waiting_build_of_a_projectversion_depending_on_it_is_aborted(db, logs):

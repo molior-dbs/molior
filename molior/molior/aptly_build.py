@@ -16,6 +16,7 @@ from .scheduler import scheduler
 
 from ..model.database import Session
 from ..model.build import Build
+from ..model.buildtask import delete_buildtasks
 from ..model.projectversion import get_projectversion_byid
 
 
@@ -164,8 +165,7 @@ class DeleteBuildTask(AptlyTask):
 
             for build in to_delete:
                 build.debianpackages = []
-                if build.buildtask:
-                    session.delete(build.buildtask)
+                delete_buildtasks(session, build.id)
                 session.delete(build)
             session.commit()
 
@@ -234,8 +234,7 @@ class AbortTask(AptlyTask):
                 if deb.buildstate in ["needs_publish", "publishing"]:
                     await deb.set_publish_failed()
 
-                if deb.buildtask:
-                    session.delete(deb.buildtask)
+                delete_buildtasks(session, deb.id)
 
             await topbuild.set_failed()
             session.commit()
@@ -261,8 +260,7 @@ class AbortProjectversionTask(AptlyTask):
             for deb in debs:
                 if deb.buildstate in ["building", "scheduled"]:
                     await scheduler.abort_build_job(deb.id)
-                if deb.buildtask:
-                    session.delete(deb.buildtask)
+                delete_buildtasks(session, deb.id)
                 topbuild = deb.parent.parent if deb.parent else None
                 if topbuild:
                     await topbuild.log("E: aborting build on user request\n")

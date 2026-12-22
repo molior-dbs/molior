@@ -10,7 +10,7 @@ Runs on an in-memory SQLite database, the versions are compared with dpkg.
 """
 import asyncio
 import importlib
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 import pkgutil
 import shutil
 
@@ -35,7 +35,8 @@ from molior.model.sourcerepository import SourceRepository  # noqa: E402
 from molior.model.projectversiondependency import ProjectVersionDependency  # noqa: E402
 from molior.molior import rerelease  # noqa: E402
 from molior.molior.versions import (  # noqa: E402
-    ci_base_version, mark_replaced_ci_builds, older_version, rerelease_candidates, rerelease_version, version_lower)
+    ci_base_version, latest_failed_builds, mark_replaced_ci_builds, older_version, rerelease_candidates, rerelease_version,
+    version_lower)
 
 
 @pytest.fixture
@@ -291,10 +292,82 @@ def test_auto_rerelease_after_the_last_mirror_update(db, pv, repo):
         assert asyncio.run(rerelease.auto_rerelease(db, base.id)) == 0
         security.mirror_state = "ready"
         db.commit()
-        with patch.object(Build, "build_added", AsyncMock()), \
+        with patch.object(Build, "build_added", AsyncMock()), patch.object(Build, "log", AsyncMock()), \
+                patch.object(Build, "log_state"), patch("molior.model.build.notify", AsyncMock()), \
                 patch("molior.molior.scheduler.scheduler.pickup", AsyncMock()):
             assert asyncio.run(rerelease.auto_rerelease(db, security.id)) == 1
-            # its re-release has not ended yet: not started again by the next mirror update
+            # its round has not ended yet: no new round after the next mirror update, the manual one is refused
+            outdated_deb(db, pv, repo, "1.0", architecture="arm64")
             assert asyncio.run(rerelease.auto_rerelease(db, base.id)) == 0
+            with pytest.raises(rerelease.RoundRunning):
+                rerelease.create_rerelease_builds(db, pv, "user")
+    [round_build] = db.query(Build).filter(Build.buildtype == "rerelease_projectversion").all()
     [build] = db.query(Build).filter(Build.buildtype == "build").all()
-    assert (build.force_version, build.requested_by) == ("1.0+u1", "auto-rerelease")
+    assert (round_build.buildstate, round_build.projectversion, round_build.requested_by) == \
+        ("building", pv, "auto-rerelease")
+    assert (build.force_version, build.requested_by, build.rerelease_id) == ("1.0+u1", "auto-rerelease", round_build.id)
+
+
+def test_end_of_the_rerelease_round_starts_the_next_one(db, pv, repo):
+    pv.auto_rerelease = True
+    pv.sourcerepositories.append(repo)
+    db.commit()
+    outdated_deb(db, pv, repo, "1.0")
+    session = MagicMock(wraps=db)
+    session.__enter__ = MagicMock(return_value=db)
+    session.__exit__ = MagicMock(return_value=False)
+    with patch.object(rerelease, "maintenance_active", return_value=False), \
+            patch.object(Build, "build_added", AsyncMock()), patch.object(Build, "log", AsyncMock()), \
+            patch.object(Build, "logtitle", AsyncMock()), patch.object(Build, "logdone", AsyncMock()), \
+            patch.object(Build, "log_state"), patch("molior.model.build.notify", AsyncMock()), \
+            patch("molior.molior.scheduler.scheduler.pickup", AsyncMock()), \
+            patch("molior.model.database.Session", return_value=session):
+        assert asyncio.run(rerelease.auto_rerelease_enabled(db, pv)) == 1
+        [first] = db.query(Build).filter(Build.buildtype == "rerelease_projectversion").all()
+        [top] = db.query(Build).filter(Build.rerelease_id == first.id).all()
+        asyncio.run(rerelease.finish_rounds())  # its top build runs: the round runs
+        assert first.buildstate == "building"
+        # the top build fails; a mirror update during the round flagged the build of the version before it
+        top.buildstate = "build_failed"
+        db.commit()
+        asyncio.run(rerelease.finish_rounds())
+        assert first.buildstate == "build_failed"
+        second = db.query(Build).filter(Build.buildtype == "rerelease_projectversion", Build.id != first.id).one()
+        assert (second.buildstate, db.query(Build).filter(Build.rerelease_id == second.id).one().force_version) == \
+            ("building", "1.0+u2")
+
+
+def build_tree(db, pv, repo, version, source_state="successful", deb_states=()):
+    """A top build with its source build (for pv) and one deb build per state (amd64, arm64, ...)."""
+    top = Build(buildtype="build", buildstate="building", version=version, sourcerepository=repo)
+    db.add(top)
+    db.commit()
+    source = Build(buildtype="source", buildstate=source_state, version=version, sourcerepository=repo,
+                   parent_id=top.id, projectversions="{%d}" % pv.id)
+    db.add(source)
+    db.commit()
+    debs = []
+    for arch, state in zip(["amd64", "arm64"], deb_states):
+        build = Build(buildtype="deb", buildstate=state, version=version, sourcerepository=repo, projectversion=pv,
+                      architecture=arch, parent_id=source.id)
+        db.add(build)
+        debs.append(build)
+    db.commit()
+    return top, source, debs
+
+
+def test_retry_only_the_failed_builds_of_the_latest_build_of_each_repository(db, pv, repo):
+    other = SourceRepository(name="other", url="https://git.example.com/other.git")
+    db.add(other)
+    db.commit()
+    build_tree(db, pv, repo, "1.0", deb_states=["build_failed", "build_failed"])  # old: not retried
+    _, _, latest = build_tree(db, pv, repo, "1.1", deb_states=["successful", "build_failed"])
+    # the source build failed, its deb build too (it was not built): the retry of the source builds it
+    _, other_source, _ = build_tree(db, pv, other, "2.0", source_state="build_failed", deb_states=["build_failed"])
+    # a newer top build without a source build (its preparation failed): the 1.1 builds are still the latest
+    db.add(Build(buildtype="build", buildstate="build_failed", sourcerepository=repo))
+    db.commit()
+
+    debs, sources = latest_failed_builds(db, pv.id)
+    assert [b.id for b in debs] == [latest[1].id]
+    assert [b.id for b in sources] == [other_source.id]

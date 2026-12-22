@@ -13,7 +13,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, BackgroundTasks
 from fastapi.responses import PlainTextResponse, Response
 from pydantic import BaseModel
-from sqlalchemy import func, or_, text
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session, aliased
 
 from ...auth import CurrentUser, authenticated, build_maintainer, require_admin, require_role
@@ -37,8 +37,8 @@ from ....molior.configuration import Configuration
 from ....aptly.api import get_aptly_connection
 from ....molior.queues import buildlog, buildlogdone, buildlogtitle
 from ....molior.scheduler import scheduler
-from ....molior.versions import older_version
-from ....molior.rerelease import create_rerelease_builds, rerelease_list
+from ....molior.versions import latest_failed_builds, older_version
+from ....molior.rerelease import RoundRunning, create_rerelease_builds, rerelease_list, start_round
 from ....ops.deb_build import find_buildorder_repo, get_dependencies_recursive
 from ....tools import array2db, db2array, escape_for_like, is_name_valid
 
@@ -826,20 +826,8 @@ async def retry_projectversion_builds(
     if pv.is_locked:
         raise HTTPException(status_code=400, detail="Projectversion is locked")
 
-    failed = ["build_failed", "publish_failed"]
-    debs = db.query(Build).filter(
-        Build.projectversion_id == pv.id,
-        Build.buildtype == "deb",
-        Build.buildstate.in_(failed),
-        or_(Build.is_deleted.is_(None), Build.is_deleted.is_(False)),
-    ).all()
-    # source builds of this projectversion (the array may contain several projectversions)
-    sources = db.query(Build).filter(
-        Build.buildtype == "source",
-        Build.buildstate.in_(failed),
-        or_(Build.is_deleted.is_(None), Build.is_deleted.is_(False)),
-        text("%d = ANY(build.projectversions)" % pv.id),
-    ).all()
+    # per repository only the failed builds of its latest top build, not every old failed build
+    debs, sources = latest_failed_builds(db, pv.id)
 
     tasks = []
     for build in debs + sources:
@@ -892,22 +880,22 @@ async def rerelease_builds(
     db: Session = Depends(get_db),
 ):
     """
-    Builds the out of date builds of this projectversion again (rerelease_candidates): per repository the latest
-    release as <version>+u<N> and the latest CI build after it as a new CI build, each from the exact commit of the
-    build. Uses the build trigger with a version (POST /api/build): PrepareBuilds writes the version to
-    debian/changelog (CI builds: plus the CI suffix).
+    Builds the out of date builds of this projectversion again (rerelease_candidates) as a re-release round (the
+    re-release build): per repository the latest release as <version>+u<N> and the latest CI build after it as a new
+    CI build, each from the exact commit of the build. PrepareBuilds writes the version to debian/changelog (CI builds:
+    plus the CI suffix). Refused while a round of the projectversion runs.
     """
     if maintenance_active(db):
         raise HTTPException(status_code=503, detail="Maintenance Mode")
     pv = _rerelease_pv(project_id, projectversion_id, db)
-    builds, candidates = create_rerelease_builds(db, pv, current_user.username)
+    try:
+        rerelease, builds, candidates, why = create_rerelease_builds(db, pv, current_user.username)
+    except RoundRunning as exc:
+        raise HTTPException(status_code=400, detail=f"Re-release {exc.build.id} is running, try again when it has ended")
     db.commit()
-    for build in builds:
-        await build.build_added()
-    if builds:
-        await scheduler.pickup()  # prepares them when the repositories are ready
+    await start_round(db, rerelease, builds, candidates, why, "manual re-release")
     logger.info("re-releasing %d builds of projectversion %d", len(builds), pv.id)
-    return {"build_ids": [build.id for build in builds],
+    return {"rerelease_id": rerelease.id if rerelease else None, "build_ids": [build.id for build in builds],
             "skipped": [_rerelease_data(c) for c in candidates if c["skipped"]]}
 
 
