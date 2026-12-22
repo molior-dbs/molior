@@ -53,7 +53,7 @@ def _pv(id, is_mirror=False):
     return SimpleNamespace(
         id=id, name="v%d" % id, description="", project=project, mirror_architectures="{amd64}", is_locked=False,
         dependency_policy="strict", dependencies=[], dependents=[], projectversiontype="regular",
-        ci_builds_enabled=False, retention_successful_builds=1, retention_failed_builds=7, publish_s3=False,
+        ci_builds_enabled=False, auto_rerelease=False, retention_successful_builds=1, retention_failed_builds=7, publish_s3=False,
         s3_endpoint="", s3_path="", basemirror=None, mirror_state=None,
         get_apt_repo=lambda url_only=False: "apt",
     )

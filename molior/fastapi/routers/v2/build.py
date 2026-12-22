@@ -60,6 +60,7 @@ def get_build(
         "branch": build.ci_branch,
         "git_ref": build.git_ref,
         "architecture": build.architecture,
+        "outdated": bool(build.outdated),
         "project": project,
         "parent_id": build.parent_id,
         "children": [{"id": c.id, "sourcename": c.sourcename} for c in build.children],

@@ -38,6 +38,7 @@ from ....aptly.api import get_aptly_connection
 from ....molior.queues import buildlog, buildlogdone, buildlogtitle
 from ....molior.scheduler import scheduler
 from ....molior.versions import older_version
+from ....molior.rerelease import create_rerelease_builds, rerelease_list
 from ....ops.deb_build import find_buildorder_repo, get_dependencies_recursive
 from ....tools import array2db, db2array, escape_for_like, is_name_valid
 
@@ -445,6 +446,7 @@ class CopyBody(BaseModel):
     baseproject: Optional[str] = None
     architectures: List[str]
     cibuilds: Optional[bool] = False
+    auto_rerelease: Optional[bool] = False
     buildlatest: Optional[bool] = False
     retention_successful_builds: Optional[int] = None
     retention_failed_builds: Optional[int] = None
@@ -492,7 +494,8 @@ async def copy_projectversion(
         raise HTTPException(status_code=400, detail=err)
 
     new_pv = pv.copy(db, body.name, body.description, body.dependency_policy,
-                     bm.id, body.architectures, body.cibuilds, retention_ok, retention_fail)
+                     bm.id, body.architectures, body.cibuilds, retention_ok, retention_fail,
+                     auto_rerelease=bool(body.auto_rerelease))
 
     if body.baseproject:
         db.add(ProjectVersionDependency(
@@ -851,6 +854,61 @@ async def retry_projectversion_builds(
         await scheduler.schedule()
     logger.info("retrying %d deb and %d source builds of projectversion %d", len(debs), len(sources), pv.id)
     return {"deb_builds": len(debs), "source_builds": len(sources)}
+
+
+def _rerelease_data(candidate):
+    return {"repository_id": candidate["repository"].id, "repository": candidate["repository"].url,
+            "sourcename": candidate["sourcename"], "version": candidate["version"],
+            "commit": candidate["commit"], "is_ci": candidate["is_ci"], "new_version": candidate["new_version"],
+            "skipped": candidate["skipped"]}
+
+
+def _rerelease_pv(project_id, projectversion_id, db):
+    pv = resolve_projectversion(project_id, projectversion_id, db)
+    if not pv:
+        raise HTTPException(status_code=400, detail="Projectversion not found")
+    if pv.is_locked:
+        raise HTTPException(status_code=400, detail="Projectversion is locked")
+    return pv
+
+
+@router.get("/project/{project_id}/{projectversion_id}/rerelease")
+def list_rerelease(
+    project_id: str,
+    projectversion_id: str,
+    current_user: CurrentUser = Depends(require_role("owner")),
+    db: Session = Depends(get_db),
+):
+    """The out of date builds a re-release would build again, with their new version (rerelease_candidates)."""
+    pv = _rerelease_pv(project_id, projectversion_id, db)
+    return {"results": [_rerelease_data(c) for c in rerelease_list(db, pv)]}
+
+
+@router.post("/project/{project_id}/{projectversion_id}/rerelease")
+async def rerelease_builds(
+    project_id: str,
+    projectversion_id: str,
+    current_user: CurrentUser = Depends(require_role("owner")),
+    db: Session = Depends(get_db),
+):
+    """
+    Builds the out of date builds of this projectversion again (rerelease_candidates): per repository the latest
+    release as <version>+u<N> and the latest CI build after it as a new CI build, each from the exact commit of the
+    build. Uses the build trigger with a version (POST /api/build): PrepareBuilds writes the version to
+    debian/changelog (CI builds: plus the CI suffix).
+    """
+    if maintenance_active(db):
+        raise HTTPException(status_code=503, detail="Maintenance Mode")
+    pv = _rerelease_pv(project_id, projectversion_id, db)
+    builds, candidates = create_rerelease_builds(db, pv, current_user.username)
+    db.commit()
+    for build in builds:
+        await build.build_added()
+    if builds:
+        await scheduler.pickup()  # prepares them when the repositories are ready
+    logger.info("re-releasing %d builds of projectversion %d", len(builds), pv.id)
+    return {"build_ids": [build.id for build in builds],
+            "skipped": [_rerelease_data(c) for c in candidates if c["skipped"]]}
 
 
 # ---------------------------------------------------------------------------

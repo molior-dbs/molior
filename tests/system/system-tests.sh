@@ -13,7 +13,7 @@
 #   TEST_TIMEOUT  seconds per test (pytest-timeout), a test that takes longer fails and the run goes on (default 3600)
 #   RUN_TIMEOUT   seconds for the whole pytest run; when reached pytest is killed and the run fails (default 14400)
 #
-# Requires the image molior-base:dev (make docker-images, or make system-tests). Nothing outside docker is written except RESULTS_DIR,
+# Requires the images of make docker-images (make system-tests builds them). Nothing outside docker is written except RESULTS_DIR,
 # and the cluster, registry, their volumes and the temp files are removed at the end
 # (also on failure or Ctrl-C). Stale clusters of earlier runs whose script is no longer running are removed first.
 # The current kubectl context and ~/.kube/config are not touched.
@@ -120,22 +120,24 @@ log "cluster $ID"
 TMPDIR=$WORK k3d cluster create "$ID" --registry-use "$REGISTRY:$PORT" --registry-config "$WORK/registries.yaml" \
     --no-lb --wait --timeout 300s \
     --kubeconfig-update-default=false --kubeconfig-switch-context=false \
-    --k3s-arg "--disable=traefik@server:0" --k3s-arg "--disable=metrics-server@server:0" >/dev/null
+    --k3s-arg "--disable=traefik@server:0" >/dev/null
 k3d kubeconfig get "$ID" > "$KUBECONFIG"
 chmod 600 "$KUBECONFIG"
 
-log "building images (in parallel)"
+log "pushing the images of make docker-images"
 cd "$TOP"
+make --no-print-directory push DOCKERCMD=docker MOLIOR_REGISTRY="localhost:$PORT" MOLIOR_VERSION=dev >"$WORK/push.log" 2>&1 ||
+    { cat "$WORK/push.log"; exit 1; }
+
+log "building the test images (in parallel)"
 build() {  # build <dockerfile> <image>: push it to the test registry, keep no local tag (the build cache stays)
     docker build -q -f "$1" -t "localhost:$PORT/$2:dev" . >/dev/null 2>"$WORK/build-$2.err" &&
         docker push -q "localhost:$PORT/$2:dev" >/dev/null 2>>"$WORK/build-$2.err" &&
         docker rmi "localhost:$PORT/$2:dev" >/dev/null 2>>"$WORK/build-$2.err" || return 1
     log "  $2"
 }
-# the images do not depend on each other (molior-base:dev and debian:trixie-slim are their bases)
-for spec in tests/system/test.Dockerfile:molior docker/molior/postgres.Dockerfile:molior-postgres \
-            docker/aptly/aptly.Dockerfile:aptly docker/aptly/nginx.Dockerfile:molior-nginx \
-            tests/system/test-web.Dockerfile:molior-test-web; do
+# molior with server coverage replaces molior:dev of make push
+for spec in tests/system/test.Dockerfile:molior tests/system/test-web.Dockerfile:molior-test-web; do
     build "${spec%%:*}" "${spec##*:}" &
     pids="$pids $!:${spec##*:}"
 done
@@ -304,6 +306,11 @@ kubectl -n molior cp test-runner:/tmp/results "$RESULTS_DIR" >/dev/null 2>&1 || 
 kubectl -n molior logs deploy/molior -c molior-server > "$RESULTS_DIR/molior-server.log" 2>&1 || true
 kubectl -n molior logs deploy/molior -c molior-postgres > "$RESULTS_DIR/molior-postgres.log" 2>&1 || true
 kubectl -n molior logs deploy/aptly -c aptly-server > "$RESULTS_DIR/aptly-server.log" 2>&1 || true
+# the log of a container before its last restart (a crash in the run), only if it restarted
+for c in molior/molior-server molior/molior-postgres aptly/aptly-server; do
+    kubectl -n molior logs --previous "deploy/${c%/*}" -c "${c#*/}" > "$RESULTS_DIR/${c#*/}-previous.log" 2>/dev/null ||
+        rm -f "$RESULTS_DIR/${c#*/}-previous.log"
+done
 kubectl -n molior cp -c molior-server "$(kubectl -n molior get pod -l app=molior -o jsonpath='{.items[0].metadata.name}')":/var/lib/molior/buildout \
     "$RESULTS_DIR/buildout" >/dev/null 2>&1 || true
 

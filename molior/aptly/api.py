@@ -50,16 +50,19 @@ class AptlyApi:
             self.auth = None
 
     @staticmethod
-    def __raise_aptly_error(response):
+    async def __raise_aptly_error(response):
         """
-        Raises an aptly error with
-        the give response data.
-
-        Raises:
-            molior.aptly.errors.NotFoundError: If webserver returned 404.
-            molior.aptly.errors.UnauthorizedError: If webserver returned 401.
+        Raises an AptlyError with the HTTP status, the request and the reply of aptly (its "error" field if the
+        reply is JSON, else the text).
         """
-        raise AptlyError(response.text, "")
+        text = await response.text()
+        try:
+            reply = json.loads(text)
+            if isinstance(reply, dict) and reply.get("error"):
+                text = reply["error"]
+        except ValueError:
+            pass
+        raise AptlyError(f"HTTP {response.status} {response.method} {response.url.path}: {text.strip()}", "")
 
     def __check_status_code(self, status_code):
         """
@@ -130,7 +133,7 @@ class AptlyApi:
         async with aiohttp.ClientSession() as http:
             async with http.get(self.url + apipath, auth=self.auth, params=params) as resp:
                 if not self.__check_status_code(resp.status):
-                    self.__raise_aptly_error(resp)
+                    await self.__raise_aptly_error(resp)
                 return json.loads(await resp.text())
 
     async def POST(self, apipath, data=None):
@@ -153,7 +156,7 @@ class AptlyApi:
         async with aiohttp.ClientSession() as http:
             async with http.delete(self.url + apipath, auth=self.auth, headers=headers, params=params, data=data) as resp:
                 if not self.__check_status_code(resp.status):
-                    self.__raise_aptly_error(resp)
+                    await self.__raise_aptly_error(resp)
                 return json.loads(await resp.text())
 
     async def PUT(self, apipath, data=None):
@@ -162,7 +165,7 @@ class AptlyApi:
         async with aiohttp.ClientSession() as http:
             async with http.put(self.url + apipath, auth=self.auth, headers=headers, params=params, data=data) as resp:
                 if not self.__check_status_code(resp.status):
-                    self.__raise_aptly_error(resp)
+                    await self.__raise_aptly_error(resp)
                 return json.loads(await resp.text())
 
     async def get_tasks(self):
@@ -625,6 +628,24 @@ class AptlyApi:
                     return False
                 raise AptlyError(f"snapshot lookup '{name}' failed: HTTP {resp.status}", await resp.text())
 
+    async def publish_exists(self, prefix, dist):
+        """
+        Checks if a publish point exists.
+
+        Returns:
+            bool: True if aptly has the publish point <prefix>/<dist>, False if aptly answers 404.
+
+        Raises:
+            AptlyError: on any other answer, so that an error is not taken for "not published".
+        """
+        async with aiohttp.ClientSession() as http:
+            async with http.get(f"{self.url}/publish/{prefix}/{dist}", auth=self.auth) as resp:
+                if resp.status in self.SUCCESS:
+                    return True
+                if resp.status == 404:
+                    return False
+                raise AptlyError(f"publish point lookup '{prefix}/{dist}' failed: HTTP {resp.status}", await resp.text())
+
     async def snapshot_publish(self, name, component, archs, dist, destination):
         """
         Publishes a snapshot.
@@ -1002,7 +1023,7 @@ class AptlyApi:
             try:
                 async with http.get(self.url + "/version", auth=self.auth) as resp:
                     if not self.__check_status_code(resp.status):
-                        self.__raise_aptly_error(resp)
+                        await self.__raise_aptly_error(resp)
                     data = json.loads(await resp.text())
                     version = data.get("Version", "unknown")
             except Exception as exc:
@@ -1021,7 +1042,7 @@ class AptlyApi:
             try:
                 async with http.get(self.url + "/s3", auth=self.auth) as resp:
                     if not self.__check_status_code(resp.status):
-                        self.__raise_aptly_error(resp)
+                        await self.__raise_aptly_error(resp)
                     s3_endpoints = json.loads(await resp.text())
             except Exception as exc:
                 logger.exception(exc)

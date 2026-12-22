@@ -63,6 +63,8 @@ class ProjectVersion(Base):
     mirror_filter_with_deps = Column(Boolean, default=False)
     is_locked = Column(Boolean, default=False)
     ci_builds_enabled = Column(Boolean, default=False)
+    # re-release the out of date builds automatically when the mirrors are updated (auto_rerelease.py, upgrade-83)
+    auto_rerelease = Column(Boolean, default=False)
     is_deleted = Column(Boolean, default=False)
     dependency_policy = Column(Enum(*DEPENDENCY_POLICIES, name="dependencypolicy_enum"), default="strict")
     projectversiontype = Column(Enum(*PROJECTVERSION_TYPES, name="projectversion_enum"), default="regular")
@@ -212,6 +214,7 @@ class ProjectVersion(Base):
         else:
             data.update({
                 "ci_builds_enabled": self.ci_builds_enabled,
+                "auto_rerelease": bool(self.auto_rerelease),
                 "retention_successful_builds": self.retention_successful_builds,
                 "retention_failed_builds": self.retention_failed_builds,
                 "publish_s3": self.publish_s3,
@@ -233,7 +236,7 @@ class ProjectVersion(Base):
         return [pv.data(counts.get(pv.id)) for pv in projectversions]
 
     def copy(self, db, version, description, dependency_policy, basemirror_id, architectures,
-             cibuilds, retention_successful_builds, retention_failed_builds):
+             cibuilds, retention_successful_builds, retention_failed_builds, auto_rerelease=False):
         new_projectversion = ProjectVersion(
             name=version,
             project=self.project,
@@ -243,6 +246,7 @@ class ProjectVersion(Base):
             basemirror_id=basemirror_id,
             sourcerepositories=self.sourcerepositories,
             ci_builds_enabled=cibuilds,
+            auto_rerelease=auto_rerelease,
             retention_successful_builds=retention_successful_builds,
             retention_failed_builds=retention_failed_builds,
         )
@@ -305,7 +309,7 @@ def get_projectversion_deps(projectversion_id, session):
         list: A list of ProjectVersions).
     """
     query = text("""
-    WITH RECURSIVE getparents(projectversion_id, dependency_id) AS (
+    WITH RECURSIVE getparents(projectversion_id, dependency_id, use_cibuilds) AS (
         SELECT projectversion_id, dependency_id, use_cibuilds
         FROM projectversiondependency
         WHERE projectversion_id = :projectversion_id

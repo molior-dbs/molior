@@ -1,0 +1,9 @@
+#!/bin/sh
+
+# build.outdated: a deb build built (or building, publishing) on a rolling mirror that was updated since.
+
+psql -v ON_ERROR_STOP=1 molior <<EOSQL
+
+ALTER TABLE build ADD COLUMN outdated boolean DEFAULT false;
+
+EOSQL

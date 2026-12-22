@@ -43,6 +43,8 @@ def backend():
         "molior.molior.configuration": MagicMock(),
         "molior.molior.queues": MagicMock(),
         "molior.molior.scheduler": MagicMock(),
+        "molior.model": MagicMock(),
+        "molior.model.build": MagicMock(),
         "molior.tools": MagicMock(),
     }
     with patch.dict(sys.modules, stubs):

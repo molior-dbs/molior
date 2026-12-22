@@ -28,7 +28,7 @@ from ..model.chroot import Chroot
 from ..model.projectversion import ProjectVersion
 from ..molior.core import get_target_arch, get_targets, get_buildorder, get_apt_repos, get_apt_keys
 from ..molior.configuration import Configuration
-from ..molior.versions import older_version, latest_release_version, version_lower
+from ..molior.versions import ci_base_version, older_version, latest_release_version, version_lower
 from ..molior.queues import buildlog, buildlogtitle, buildlogdone
 from ..molior.scheduler import scheduler
 
@@ -294,7 +294,8 @@ async def PrepareBuilds(session, parent, repo, git_ref, ci_branch, custom_target
     force_ci, force_release: a CI or release build, otherwise a CI build if no git tag matches the version of
     debian/changelog. force_version: the version to build instead of the one in debian/changelog (CI builds: plus the
     CI suffix), the built version (with the CI suffix) must be newer than the latest release build of the repository
-    in each target projectversion.
+    in each target projectversion. A CI build without force_version is based on the highest latest release build of
+    the targets if debian/changelog is lower (ci_base_version).
     """
     info = None
     source_exists = False
@@ -417,11 +418,23 @@ async def PrepareBuilds(session, parent, repo, git_ref, ci_branch, custom_target
             session.commit()
             return BuildPreparationState.ERROR, info
 
+    # plain targets emtpy FIXME
+    targets = get_targets(info.plain_targets, repo, custom_targets, session)
+
     # set CI version
     if is_ci:
-        # create CI version with git hash suffix
-        info.origversion = info.version
-        info.version += "+git{}.{}".format(datetime.now().strftime("%Y%m%d%H%M%S"), info.commit_hash[:6])
+        # an existing source build: the version of the parent has the CI suffix already
+        if not source_exists:
+            info.origversion = info.version
+            # without a given version: not below the latest release (a branch with an older debian/changelog)
+            if not force_version:
+                info.version = await ci_base_version(session, info.version, [t.projectversion_id for t in targets],
+                                                     repo.id)
+                if info.version != info.origversion:
+                    await buildlog(parent.id, f"I: CI build based on the latest release {info.version} "
+                                              f"(debian/changelog: {info.origversion})\n")
+            # create CI version with git hash suffix
+            info.version += "+git{}.{}".format(datetime.now().strftime("%Y%m%d%H%M%S"), info.commit_hash[:6])
 
     # check for existing source builds with real version
     if not force_ci and not source_exists:
@@ -439,9 +452,6 @@ async def PrepareBuilds(session, parent, repo, git_ref, ci_branch, custom_target
                 await parent.log(f"E: abort because of src build ({existing_src_build.id}) in state failed\n")
                 return BuildPreparationState.ERROR, info
 
-    # plain targets emtpy FIXME
-    targets = get_targets(info.plain_targets, repo, custom_targets, session)
-
     if force_version and targets and not source_exists:
         for target in targets:
             existing = latest_release_version(session, target.projectversion_id, sourcerepository_id=repo.id)
@@ -450,7 +460,7 @@ async def PrepareBuilds(session, parent, repo, git_ref, ci_branch, custom_target
                 projectversion = session.query(ProjectVersion).filter(
                         ProjectVersion.id == target.projectversion_id).first()
                 await parent.log(f"E: {projectversion.fullname}: version {info.version} is not newer than the last "
-                                 f"build {existing}\n")
+                                 f"build {existing}, trigger a version above {existing}\n")
                 return BuildPreparationState.ERROR, info
 
     if not targets:
@@ -576,7 +586,8 @@ async def CreateBuilds(session, parent, repo, info, git_ref, ci_branch, custom_t
                 ))
             continue
 
-        # prevent building older versions, also CI builds (CI builds do not count as the existing version)
+        # prevent building older versions (CI builds do not count as the existing version; a CI build is based on the
+        # latest release in PrepareBuilds, a given version is checked there)
         existing = await older_version(session, info.version, projectversion.id, sourcerepository_id=repo.id)
         if existing:
             await parent.log(f"E: {projectversion.fullname}: version {info.version} is lower "

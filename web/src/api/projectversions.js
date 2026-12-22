@@ -28,7 +28,7 @@ export async function createProjectVersion(projectName, body) {
 }
 
 export async function editProjectVersion(projectName, versionName, body) {
-  // PUT /api2/project/{project_id}/{projectversion_id} — accepts description, dependency_policy, cibuilds, retention_*
+  // PUT /api2/project/{project_id}/{projectversion_id} — accepts description, dependency_policy, cibuilds, auto_rerelease, retention_*
   const res = await fetch(apiUrl(`/api2/project/${projectName}/${versionName}`), {
     method: 'PUT', credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
@@ -239,6 +239,21 @@ export async function abortProjectVersionBuilds(projectName, versionName) {
 
 export async function retryProjectVersionBuilds(projectName, versionName) {
   const res = await fetch(apiUrl(`/api2/project/${projectName}/${versionName}/retry`), {
+    method: 'POST', credentials: 'same-origin',
+  });
+  if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.detail || res.status); }
+  return res.json();
+}
+
+export async function fetchRereleaseBuilds(projectName, versionName) {
+  // GET: the out of date builds a re-release builds again, with their new version (+u<N>)
+  const res = await fetch(apiUrl(`/api2/project/${projectName}/${versionName}/rerelease`), { credentials: 'same-origin' });
+  if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.detail || res.status); }
+  return res.json();
+}
+
+export async function rereleaseBuilds(projectName, versionName) {
+  const res = await fetch(apiUrl(`/api2/project/${projectName}/${versionName}/rerelease`), {
     method: 'POST', credentials: 'same-origin',
   });
   if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.detail || res.status); }

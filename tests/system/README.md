@@ -15,7 +15,7 @@ KEEP=1 tests/system/system-tests.sh     # keep the cluster for debugging, remove
 
 Needs docker, k3d, helm, kubectl, python3 and the image `molior-base:dev` (`make system-tests` builds it when it is
 missing, or `make docker-images`).
-Results (junit xml, screenshots of failed UI tests, server logs, server coverage) go to `RESULTS_DIR`
+Results (junit xml, screenshots of failed UI tests, server logs (`<container>-previous.log`: the log before a container restart), server coverage) go to `RESULTS_DIR`
 (default `./system-test-results`).
 
 | File | What |
@@ -31,4 +31,4 @@ Results (junit xml, screenshots of failed UI tests, server logs, server coverage
 | `pytest_output.py` | result lines (start time, number, location, result, time) and the start line with the eta of a run of all tests (`RUN_MINUTES` in `conftest.py`, 25); also used by `tests/deploy` |
 | `smoke/` | smoke tests: API and web UI, no mirror and no build |
 | `valid-1.4/` | the validation tests of molior 1.4, ported to the current API (not changed for new tests) |
-| `1.5/` | tests of molior 1.5 features and fixes: API and web UI, no real mirror and no build |
+| `1.5/` | tests of molior 1.5 features and fixes: API and web UI; a few build a test repository (`test_trigger_build_version.py`, `test_rerelease.py`: re-release after a rolling mirror update, with a mirror of the `test_mirror` repository) |

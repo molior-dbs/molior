@@ -186,6 +186,10 @@ A project version can only build once the build environment for its base mirror 
 
 Because a mirror is frozen, a new upstream state (a Debian point release, new security fixes) is a **new mirror version**, e.g. *trixie 13.9* next to *trixie 13.8*. Existing project versions keep building on the old one. A project moves to the new base mirror by **copying** its version onto it (see [5.5](#55-release-lifecycle-of-a-version)), which rebuilds its packages on the new base.
 
+A **rolling** mirror (not locked) is the exception: it is updated in place. After a successful update molior flags the deb builds that may still use its old state as **outdated** (`build.outdated`, a warning icon "outdated" in the web UI). These are the deb builds of the project versions that use the mirror (as base mirror, or as a dependency, directly or through other project versions) and are scheduled, building, waiting for or in publishing, or successful. A build gets the flag cleared when its build Job is created, because the Job gets the current mirror. So a build that had not started when the update finished counts as clean, and a retry is clean again. A Job created between the aptly publish switch and the flagging is flagged too: a false "outdated", never a missed one.
+
+**Re-release Out of Date Builds** (project version menu, owner, not on a locked project version) builds them again. Per repository of the project version, each at most once (not once per architecture): the latest release build (not CI), if a deb build of it is outdated, and the latest CI build after that release, if a deb build of it is outdated. Outdated can be a successful build or one that is scheduled, building or (waiting for) publishing; a latest version that failed or has not started yet is not outdated, and an older version is not re-released then (molior refuses a version lower than the latest). CI builds from before the latest release are not re-released, the release replaced them. Each build uses the exact commit of the build (its commit hash, checked out detached, never a branch or tag that may have moved). The release gets the version `<version>+u<N>`: `<version>` is the latest version without a `+u<N>` suffix, N is one higher than the highest N of `<version>+u<N>` used by any build of the source in any project version (source packages are unique), also by their CI builds. So `1.0-1` becomes `1.0-1+u1`, and a re-release of `1.0-1+u1` becomes `1.0-1+u2`. The CI build is built as a new CI build (new CI suffix); a CI build of the latest release version (`1.0+git…`) is built as a CI build of the re-released version (`1.0+u1+git…`), so it stays newer than the re-release. The suffix sorts after the version and before the next one (`1.0 < 1.0+u1 < 1.0.1`, `1.0-1 < 1.0-1+u1 < 1.0-1.1 < 1.0-2`, `1.0~beta1 < 1.0~beta1+u1 < 1.0~beta2`), also with the CI suffix (`1.0+u1 < 1.0+u1+git… < 1.0.1`); `.u<N>` does not (`1.0.u1 > 1.0.1`). One case sorts wrong with any suffix: a next version that only appends a number to a version ending in a letter (`1.0+dfsg+u1 > 1.0+dfsg1`), that next version is refused as not newer and needs a higher one (`1.0+dfsg.1`, `1.0+dfsg2` is refused too). Builds without a commit hash (old 1.4 builds with a tag name or no git ref) are listed as skipped. Uploaded builds have no repository and are not included. The dialog shows the builds and their new versions first (`GET /api2/project/{project}/{version}/rerelease`); Ok creates them (`POST`, refused in maintenance mode) through the trigger with a version, like `POST /api/build`. A re-release of a scheduled or building build does not stop that build.
+
 ---
 
 ## 5. Projects and Versions
@@ -283,7 +287,7 @@ Molior distinguishes two kinds of builds, decided by the git state:
 | | Release build | CI build |
 |---|---|---|
 | Trigger | a **git tag** that matches the version in `debian/changelog` (e.g. tag `v1.2.3` for version `1.2.3`) | any other commit, e.g. a push to a branch |
-| Version | the changelog version | the changelog version plus date and commit, so it is always newer and always unique |
+| Version | the changelog version | the changelog version plus date and commit, so it is always newer and always unique; based on the latest release if the changelog version is lower |
 | Published to | **release channel** (stable) | **CI channel** (unstable) |
 | Uses | released dependencies | released dependencies, plus CI channels where configured |
 | Allowed | always (unless the version is locked) | only if CI builds are enabled for the system and the version |
@@ -295,8 +299,10 @@ This lets developers test every change as an installable package without affecti
 Rules that protect releases:
 
 - The same version is built only once. A second trigger for an already built version reuses the existing result.
-- A version lower than one already released in the same project version is refused, for release and CI builds
-  (a CI build of `1.0` after the release `1.1` is refused; CI builds do not count as released).
+- A version lower than one already released in the same project version is refused, for release builds and for CI
+  builds of a given version (CI builds do not count as released). A CI build without a given version is based on the
+  latest release if `debian/changelog` is lower: a branch with `1.0` after the release `1.1` builds `1.1+git...`
+  (with several project versions, the highest of their latest releases).
 - Locked versions receive no builds.
 
 Builds are triggered:
