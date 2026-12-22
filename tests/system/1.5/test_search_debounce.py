@@ -29,6 +29,9 @@ window.fetch = async (url, opts = {}) => {
 };
 """
 
+# DEBOUNCE_MS of web/src/lib/useDebounce.js, in seconds
+DEBOUNCE = 1.0
+
 LISTS = [
     ("/builds", "Name / Version", "/api/builds?", "search="),
     ("/projects", "Name", "/api/projects?", "q="),
@@ -72,13 +75,13 @@ def test_search_debounce(browser, path, placeholder, api, param):
 @pytest.mark.parametrize("path, placeholder, api, param", LISTS)
 def test_search_waits_for_response(browser, path, placeholder, api, param):
     field = open_list(browser, path, placeholder)
-    browser.execute_script("window.__delay = 2000;")
+    browser.execute_script("window.__delay = 3000;")
     field.send_keys("a")
-    time.sleep(0.8)  # the request for "a" is sent and waits for its response
+    time.sleep(DEBOUNCE + 0.5)  # the request for "a" is sent and waits for its response
     field.send_keys("b")
-    time.sleep(0.8)
-    field.send_keys("c")
-    time.sleep(5)
+    time.sleep(DEBOUNCE / 3)  # "ab" is not sent
+    field.send_keys("c")  # "abc" is due while the request for "a" still runs
+    time.sleep(7)
 
     gets = list_requests(browser, api)
     urls = [r["url"] for r in gets]
