@@ -36,6 +36,19 @@ spec:
                 configMapKeyRef:
                   key: REPOSIGN_NAME
                   name: env
+            # S3 credentials of the s3PublishEndpoints without access_key_id/secret_access_key (optional keys)
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  key: aws-access-key-id
+                  name: molior-passwords
+                  optional: true
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  key: aws-secret-access-key
+                  name: molior-passwords
+                  optional: true
           ports:
             - containerPort: 3143
               protocol: TCP

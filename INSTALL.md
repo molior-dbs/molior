@@ -152,6 +152,11 @@ The passwords are not chart values: they are read from the Secret `molior-passwo
 prints them. `make set-passwords` changes them on the cluster of the current kubectl context: it asks for the
 passwords (an empty answer keeps the current one).
 
+For S3 publishing (`aptly.s3PublishEndpoints`), keep the credentials out of the values: `make set-s3-credentials` asks
+for the optional keys `aws-access-key-id` and `aws-secret-access-key` of the same Secret, which the aptly container gets as
+`AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. aptly uses them for every S3 endpoint without its own
+`access_key_id`. The aptly pod reads them at start, so restart it after a change.
+
 ### Build pods
 
 The build Jobs run in the namespace `<release namespace>-builds` (e.g. `molior-builds`), which the chart creates:

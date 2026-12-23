@@ -85,6 +85,8 @@ aptly:
   #     acl: private
   #     access_key_id: ""
   #     secret_access_key: ""
+  # Without access_key_id/secret_access_key aptly reads AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY, set from
+  # the keys aws-access-key-id and aws-secret-access-key of the Secret molior-passwords (make set-s3-credentials).
   gcsPublishEndpoints: {}
   swiftPublishEndpoints: {}
   azurePublishEndpoints: {}

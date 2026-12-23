@@ -366,6 +366,9 @@ restart-aptly:  ## Restart the aptly pod
 set-passwords:  ## Set the molior, aptly and registry passwords in the Secret molior-passwords (will ask for passwords)
 	@NAMESPACE="$(NAMESPACE)" sh scripts/set-passwords
 
+set-s3-credentials:  ## Set the S3 credentials of aptly in the Secret molior-passwords (optional, will ask for them)
+	@NAMESPACE="$(NAMESPACE)" KEYS="aws-access-key-id aws-secret-access-key" sh scripts/set-passwords
+
 # hold-molior, release-molior: the hold file (after the next pod start only postgres runs), used by scripts/import-db;
 # release-molior also after a failed import-db
 hold-molior:
@@ -379,4 +382,4 @@ release-molior:
 	kubectl -n $(NAMESPACE) exec deploy/molior -c molior-server -- rm -f /var/lib/molior/molior-hold
 
 # Update with: echo .PHONY: `grep ^[a-z-]*: Makefile | cut -d: -f1` >> Makefile
-.PHONY: help install-deps create-cluster docker-image-base docker-images docker-images-nocache deploy deploy-molior install upgrade reload redeploy uninstall delete-cluster docker-image-ci lint unit-tests system-tests deploy-tests set-version tag-images docker-images-prod push chart rsync install-nginx install-registry passwd-registry uninstall-registry install-docker install-containerd-trust configure-cluster install-local-path-provisioner list watch logs shell-molior shell-aptly psql restart restart-molior restart-aptly set-passwords hold-molior import-db release-molior auth-proxy-test
+.PHONY: help install-deps create-cluster docker-image-base docker-images docker-images-nocache deploy deploy-molior install upgrade reload redeploy uninstall delete-cluster docker-image-ci lint unit-tests system-tests deploy-tests set-version tag-images docker-images-prod push chart rsync install-nginx install-registry passwd-registry uninstall-registry install-docker install-containerd-trust configure-cluster install-local-path-provisioner list watch logs shell-molior shell-aptly psql restart restart-molior restart-aptly set-passwords set-s3-credentials hold-molior import-db release-molior auth-proxy-test
