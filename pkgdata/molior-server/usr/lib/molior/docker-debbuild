@@ -82,6 +82,13 @@ if [ "$?" -ne 0 ]; then
 fi
 cat /etc/apt/sources.list | sed -e '/^#/d' -e '/^$/d' -e 's/^/ - /'
 
+# pin the repos marked '# overlay=true' over the base: aptly sets the Release Label to '<prefix> <dist>', the prefix
+# is the end of the url (<basemirror>/<version>/repos/<project>/<version>); below 1000 nothing is downgraded
+awk '/^deb .*# overlay=true/ { n = split($2, p, "/")
+  printf "Package: *\nPin: release l=%s/%s/%s/%s/%s %s\nPin-Priority: 700\n\n", p[n-4], p[n-3], p[n-2], p[n-1], p[n], $3 }' \
+  /etc/apt/sources.list > /etc/apt/preferences.d/molior-overlay.pref
+sed -n 's/^Pin: release l=/ - pinned: /p' /etc/apt/preferences.d/molior-overlay.pref
+
 for aptkey in $APT_KEYS
 do
     tmpkey="/tmp/molior-repo-$idx.asc"

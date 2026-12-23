@@ -276,9 +276,11 @@ def get_aptsources(
         if not dep:
             logger.error("projectsources: projectversion %d not found", dep_id)
             continue
-        sources += "{}\n".format(dep.get_apt_repo(internal=internal))
+        # the repos of an overlay get a comment: docker-debbuild pins them over the base
+        marker = " # overlay=true" if dep.id == pv.id and pv.projectversiontype == "overlay" else ""
+        sources += "{}{}\n".format(dep.get_apt_repo(internal=internal), marker)
         if unstable and use_ci and dep.ci_builds_enabled:
-            sources += "{}\n".format(dep.get_apt_repo(dist="unstable", internal=internal))
+            sources += "{}{}\n".format(dep.get_apt_repo(dist="unstable", internal=internal), marker)
     return sources
 
 
