@@ -82,7 +82,10 @@ spec:
         - name: init-molior
           image: {{ .Values.registry.host }}{{ with .Values.registry.port }}:{{ . }}{{ end }}/molior:{{ .Values.molior.version }}
           imagePullPolicy: Always
-          command: ["/bin/sh", "-c", "test -e /data/buildout || ( echo Initializing Molior; cp -ar /var/lib/molior/* /data/; chown molior /data; chmod 755 /data )"]
+          # the glob leaves out .ssh: without its config, git can't clone over ssh (host key verification failed)
+          command: ["/bin/sh", "-c",
+            "test -e /data/buildout || ( echo Initializing Molior; cp -ar /var/lib/molior/* /data/; chown molior /data; chmod 755 /data );
+            test -e /data/.ssh/config || ( echo Initializing SSH config; mkdir -p /data/.ssh; cp -a /var/lib/molior/.ssh/config /data/.ssh/; chown molior /data/.ssh )"]
           volumeMounts:
             - mountPath: /data
               name: molior
