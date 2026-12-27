@@ -468,10 +468,53 @@ class KubernetesBackend:
 
         try:
             batch_v1 = client.BatchV1Api()
-            batch_v1.create_namespaced_job(body=job, namespace=namespace)
+            try:
+                batch_v1.create_namespaced_job(body=job, namespace=namespace)
+            except ApiException as exc:
+                if exc.status != 409 or not self.clear_finished_job(batch_v1, job_name, namespace):
+                    raise
+                match = JOB_BUILD_ID.match(job_name)
+                if match and int(match.group(1)) in self.aborted:
+                    return False
+                batch_v1.create_namespaced_job(body=job, namespace=namespace)
             return True
         except ApiException as e:
             logger.error(f"Error creating Job: {e}")
+        return False
+
+    def clear_finished_job(self, batch_v1, job_name, namespace):
+        """On a name conflict, wait for a finished build Job and its pods to disappear before reusing the name."""
+        old = self.read_job(job_name, namespace)
+        if old is None:
+            return True
+        uid = old.metadata.uid
+        if not uid:
+            return False
+
+        if not old.metadata.deletion_timestamp:
+            if not job_state(old)[0]:
+                return False
+            containers = old.spec.template.spec.containers
+            if not any(c.name == job_name and c.args == ["/app/docker-build"] for c in containers):
+                return False
+            # Another worker may have replaced the Job between the read and the delete.
+            options = client.V1DeleteOptions(propagation_policy="Foreground", preconditions=client.V1Preconditions(uid=uid))
+            try:
+                batch_v1.delete_namespaced_job(name=job_name, namespace=namespace, body=options)
+            except ApiException as exc:
+                if exc.status == 404:
+                    return True
+                raise
+
+        # This runs in the build executor. Bound the wait if a finalizer blocks deletion.
+        for attempt in range(6):
+            if attempt:
+                time.sleep(self.poll_interval)
+            current = self.read_job(job_name, namespace)
+            if current is None:
+                return True
+            if current.metadata.uid != uid:
+                return False
         return False
 
     def count_nodes(self, node_label):
