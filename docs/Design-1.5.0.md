@@ -551,6 +551,8 @@ The repository server runs independently of the molior server. When molior resta
 - **builds that were running** continue: their build Jobs keep running on the cluster, and molior follows them again, takes their result and continues their build log. A running build is never started a second time;
 - **builds without a build Job** any more are marked failed and can be retried; build Jobs that no build follows any more are deleted.
 
+If a retry encounters a finished build Job with the same name, Molior waits for foreground deletion of the old Job and its pods, then tries to create the Job once more. A name conflict with a running Job leaves it untouched.
+
 ---
 
 ## 9. Relationship with aptly

@@ -173,6 +173,104 @@ def job(conditions=None):
     return ns(status=ns(conditions=conditions))
 
 
+def previous_job(uid="old", complete=True, deleting=False):
+    previous = job([ns(type="Complete", status="True")] if complete else [])
+    previous.metadata = ns(uid=uid, deletion_timestamp="now" if deleting else None)
+    container = ns(name="build-1-x", args=["/app/docker-build"])
+    previous.spec = ns(template=ns(spec=ns(containers=[container])))
+    return previous
+
+
+@pytest.mark.parametrize("deleting", [False, True])
+def test_create_waits_for_old_job_to_disappear(backend, deleting):
+    kube, client = backend
+    api = client.BatchV1Api()
+    api.create_namespaced_job.side_effect = [FakeApiException(409), None]
+    api.read_namespaced_job.side_effect = [
+        previous_job(complete=not deleting, deleting=deleting), previous_job(deleting=True), FakeApiException(404)
+    ]
+    assert kube.create_kubernetes_job("molior", "build-1-x", "image", [], "arch=amd64")
+    if deleting:
+        api.delete_namespaced_job.assert_not_called()
+    else:
+        client.V1Preconditions.assert_called_once_with(uid="old")
+        client.V1DeleteOptions.assert_called_once_with(
+            propagation_policy="Foreground", preconditions=client.V1Preconditions.return_value)
+        api.delete_namespaced_job.assert_called_once_with(
+            name="build-1-x", namespace="molior", body=client.V1DeleteOptions.return_value)
+    assert api.read_namespaced_job.call_count == 3
+    assert api.create_namespaced_job.call_count == 2
+    assert api.create_namespaced_job.call_args_list[0] == api.create_namespaced_job.call_args_list[1]
+
+
+def test_create_does_not_delete_active_or_unrelated_job(backend):
+    kube, client = backend
+    api = client.BatchV1Api()
+    api.create_namespaced_job.side_effect = FakeApiException(409)
+    unrelated = previous_job()
+    unrelated.spec.template.spec.containers[0].args = ["other"]
+    for existing in [previous_job(complete=False), unrelated]:
+        api.read_namespaced_job.return_value = existing
+        assert not kube.create_kubernetes_job("molior", "build-1-x", "image", [], "arch=amd64")
+    api.delete_namespaced_job.assert_not_called()
+    assert api.create_namespaced_job.call_count == 2
+
+
+def test_job_disappears_before_read_and_retry_conflicts(backend):
+    kube, client = backend
+    api = client.BatchV1Api()
+    api.create_namespaced_job.side_effect = FakeApiException(409)
+    api.read_namespaced_job.side_effect = FakeApiException(404)
+    assert not kube.create_kubernetes_job("molior", "build-1-x", "image", [], "arch=amd64")
+    assert api.create_namespaced_job.call_count == 2
+    api.delete_namespaced_job.assert_not_called()
+
+
+def test_job_create_permission_error_is_not_retried(backend):
+    kube, client = backend
+    api = client.BatchV1Api()
+    api.create_namespaced_job.side_effect = FakeApiException(403)
+    assert not kube.create_kubernetes_job("molior", "build-1-x", "image", [], "arch=amd64")
+    api.read_namespaced_job.assert_not_called()
+    api.delete_namespaced_job.assert_not_called()
+    assert api.create_namespaced_job.call_count == 1
+
+
+def test_job_deletion_wait_is_bounded(backend):
+    kube, client = backend
+    api = client.BatchV1Api()
+    api.create_namespaced_job.side_effect = FakeApiException(409)
+    api.read_namespaced_job.return_value = previous_job(deleting=True)
+    assert not kube.create_kubernetes_job("molior", "build-1-x", "image", [], "arch=amd64")
+    assert api.read_namespaced_job.call_count == 7
+    api.delete_namespaced_job.assert_not_called()
+    assert api.create_namespaced_job.call_count == 1
+
+
+def test_abort_during_job_cleanup_prevents_retry(backend):
+    kube, client = backend
+    api = client.BatchV1Api()
+    api.create_namespaced_job.side_effect = FakeApiException(409)
+
+    def disappeared(**kwargs):
+        kube.aborted.add(1)
+        raise FakeApiException(404)
+
+    api.read_namespaced_job.side_effect = disappeared
+    assert not kube.create_kubernetes_job("molior", "build-1-x", "image", [], "arch=amd64")
+    assert api.create_namespaced_job.call_count == 1
+
+
+def test_job_replaced_during_cleanup(backend):
+    kube, client = backend
+    api = client.BatchV1Api()
+    api.create_namespaced_job.side_effect = FakeApiException(409)
+    api.read_namespaced_job.side_effect = [previous_job(), previous_job(uid="new")]
+    assert not kube.create_kubernetes_job("molior", "build-1-x", "image", [], "arch=amd64")
+    assert api.delete_namespaced_job.call_count == 1
+    assert api.create_namespaced_job.call_count == 1
+
+
 def node(ready=True, unschedulable=False, taints=None):
     return ns(spec=ns(unschedulable=unschedulable, taints=taints),
               status=ns(conditions=[ns(type="Ready", status="True" if ready else "False")]))
