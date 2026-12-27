@@ -91,6 +91,26 @@ export async function deleteToken(id) {
   }
 }
 
+// ── GitHub App ───────────────────────────────────────────────────────────────
+// configured (boolean), and if so: name, url, install_url
+export async function fetchGithubApp() {
+  return request('GET', apiUrl('/api2/integrations/github'));
+}
+
+// the url and manifest to post to GitHub (as a form of the browser, not with fetch)
+export async function registerGithubApp(organization) {
+  return request('POST', apiUrl('/api2/integrations/github/register'), { organization });
+}
+
+// the code and state GitHub sent the browser back with
+export async function completeGithubApp(code, state) {
+  return request('POST', apiUrl('/api2/integrations/github/complete'), { code, state });
+}
+
+export async function deleteGithubApp() {
+  return request('DELETE', apiUrl('/api2/integrations/github'));
+}
+
 // ── Nodes ────────────────────────────────────────────────────────────────────
 // the nodes of the build backend (Kubernetes) with their build pods, usage from metrics-server if installed
 export async function fetchNodes() {

@@ -5,11 +5,13 @@ import os
 
 from launchy import Launchy
 
+from ..giturl import url_without_login
 from ..logger import logger
 from ..tools import get_changelog_attr, validate_version_format
 from ..model.database import Session
 from ..model.sourcerepository import SourceRepository
 from ..model.build import Build
+from ..molior import github_app
 from ..molior.core import get_maintainer, get_target_config
 from ..molior.queues import buildlog, buildlogdone
 
@@ -17,7 +19,54 @@ from ..molior.queues import buildlog, buildlogdone
 # database connection all that time. They write the build log by build id (buildlog, no database).
 
 
-async def run_git(cmd, cwd, build_id, write_output_log=True):
+async def git_env(url, build_id):
+    """
+    The environment of the git commands that access the remote url: with an access token of the GitHub App, if there is
+    one for it. None if GitHub gives no token because of an error. The build log says which of them it is (nothing if
+    there is no App, or for a URL it is not used for).
+    """
+    try:
+        config = await github_app.git_config(url)
+        repository = github_app.github_repository(url) if config or github_app.load_app() else None
+    except Exception as exc:
+        logger.exception(exc)
+        await buildlog(build_id, "E: GitHub App: no access token (%s)\n" % (str(exc) or type(exc).__name__))
+        return None
+
+    if repository:
+        # no warning without access: a public repository does not need it
+        await buildlog(build_id, "I: GitHub App: %s %s\n" % (
+            "using an access token for" if config else "trying without an access token, the App has no access to",
+            "/".join(repository)))
+
+    env = os.environ.copy()
+    if config:
+        env.update(config)
+        env.pop("GIT_SSL_NO_VERIFY", None)  # the token is only sent to a server with a valid certificate
+    else:
+        env["GIT_SSL_NO_VERIFY"] = ""
+    return env
+
+
+async def remote_url(repo_path):
+    """The URL the clone fetches from, empty if it has none."""
+    url = ""
+
+    async def outh(line):
+        nonlocal url
+        url = line.strip()
+
+    async def errh(line):
+        logger.error("git config: %s", line)
+
+    process = Launchy("git config --get remote.origin.url", outh, errh, cwd=str(repo_path))
+    await process.launch()
+    await process.wait()
+    return url
+
+
+async def run_git(cmd, cwd, build_id, write_output_log=True, env=None):
+    """env: from git_env, for the commands that access the remote."""
     await buildlog(build_id, "$: %s\n" % cmd)
 
     async def outh(line):
@@ -27,17 +76,18 @@ async def run_git(cmd, cwd, build_id, write_output_log=True):
     async def errh(line):
         await buildlog(build_id, line + "\n")
 
-    env = os.environ.copy()
-    env["GIT_SSL_NO_VERIFY"] = ""
+    if env is None:
+        env = os.environ.copy()
+        env["GIT_SSL_NO_VERIFY"] = ""
     process = Launchy(cmd, outh, errh, cwd=cwd, env=env)
     await process.launch()
     ret = await process.wait()
     return ret == 0
 
 
-async def run_git_cmds(git_commands, repo_path, build_id, write_output_log=True):
+async def run_git_cmds(git_commands, repo_path, build_id, write_output_log=True, env=None):
     for git_command in git_commands:
-        if not await run_git(git_command, str(repo_path), build_id, write_output_log):
+        if not await run_git(git_command, str(repo_path), build_id, write_output_log, env):
             logger.error("error running git command: %s", git_command)
             return False
     return True
@@ -72,8 +122,9 @@ async def GitClone(build_id, repo_id):
         logger.info("clone task: removing git repo %s", str(src_path))
         shutil.rmtree(str(src_path))
 
-    ok = await run_git("git clone --config http.sslVerify=false {} {}".format(url, str(src_path)), str(repo_path),
-                       build_id)
+    env = await git_env(url, build_id)
+    ok = env is not None and await run_git("git clone --config http.sslVerify=false {} {}".format(url, str(src_path)),
+                                           str(repo_path), build_id, env=env)
     if not ok:
         logger.error("error running git clone")
     else:
@@ -99,9 +150,10 @@ async def GitClone(build_id, repo_id):
         session.commit()
 
 
-async def GitCleanLocal(repo_path, build_id):
+async def GitCleanLocal(repo_path, build_id, env):
+    """env: from git_env, also for the reset and checkout: they download git lfs files."""
     if not await run_git_cmds(["git reset --hard", "git clean -dffx", "git fetch -p"], repo_path, build_id,
-                              write_output_log=False):
+                              write_output_log=False, env=env):
         return False
 
     default_branch = None
@@ -123,7 +175,7 @@ async def GitCleanLocal(repo_path, build_id):
 
     default_branch = default_branch.replace("refs/remotes/", "")
 
-    process = Launchy("git checkout {}".format(default_branch), outh_null, outh_null, cwd=str(repo_path))
+    process = Launchy("git checkout {}".format(default_branch), outh_null, outh_null, cwd=str(repo_path), env=env)
     await process.launch()
     ret = await process.wait()
     if ret != 0:
@@ -198,26 +250,32 @@ async def local_branches(repo_path):
 
 async def GitCheckout(repo_path, git_ref, build_id):
     """Checks out git_ref in the clone, the output goes to the build log of build_id. No database session."""
+    url = await remote_url(repo_path)
+    await buildlog(build_id, "I: git checkout {} from {}\n".format(git_ref, url_without_login(url)))
+    env = await git_env(url, build_id)
+    if env is None:
+        return False
     # new and moved branches and tags, deleted ones removed
     if not await run_git("git fetch --prune origin +refs/heads/*:refs/remotes/origin/* +refs/tags/*:refs/tags/*",
-                         repo_path, build_id, write_output_log=False):
+                         repo_path, build_id, write_output_log=False, env=env):
         return False
     # no local branches: a branch name is checked out as a new branch from origin/<branch> (git checkout creates
     # it), never from a local branch of an earlier checkout; a tag or commit hash is checked out detached
-    if not await run_git("git checkout --force --detach", repo_path, build_id, write_output_log=False):
+    if not await run_git("git checkout --force --detach", repo_path, build_id, write_output_log=False, env=env):
         return False
     branches = await local_branches(repo_path)
     if branches and not await run_git("git branch -D " + " ".join(branches), repo_path, build_id,
                                       write_output_log=False):
         return False
-    if not await run_git("git checkout --force {}".format(git_ref), repo_path, build_id, write_output_log=False):
+    if not await run_git("git checkout --force {}".format(git_ref), repo_path, build_id, write_output_log=False,
+                         env=env):
         return False
 
     git_commands = ["git submodule sync --recursive",
                     "git submodule update --init --recursive",
                     "git clean -dffx",
                     "git lfs pull"]
-    if not await run_git_cmds(git_commands, repo_path, build_id):
+    if not await run_git_cmds(git_commands, repo_path, build_id, env=env):
         logger.error("Error checking out git ref '%s'" % git_ref)
         return False
 
@@ -229,11 +287,12 @@ async def get_latest_tag(repo_path, build_id):
     Returns the latest valid version tag (by commit time) of the git repository at repo_path, or None. The git output
     goes to the build log of build_id. No database session.
     """
-    if not await GitCleanLocal(repo_path, build_id):
+    env = await git_env(await remote_url(repo_path), build_id)
+    if env is None or not await GitCleanLocal(repo_path, build_id, env):
         return None
 
     if not await run_git("git fetch --tags --prune --prune-tags --force", str(repo_path), build_id,
-                         write_output_log=False):
+                         write_output_log=False, env=env):
         logger.error("error running git fetch: %s", str(repo_path))
         return None
 

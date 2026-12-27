@@ -340,8 +340,6 @@ async def PrepareBuilds(session, parent, repo, git_ref, ci_branch, custom_target
 
     # otherwise get info from git
     if not source_exists:
-        await buildlog(parent.id, "I: git checkout {}\n".format(git_ref))
-
         # Checkout and build information, no transaction (database connection) open during the git commands: up to
         # GetBuildInfo only parent_id and src_path, no ORM attribute (an expired attribute opens a new transaction)
         parent_id = parent.id

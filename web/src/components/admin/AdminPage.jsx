@@ -6,6 +6,7 @@
  *   Cleanup Job      → /admin          (reads/writes GET|PUT /api2/cleanup)
  *   Package Retention → /retention     (reads/writes GET|PUT /api2/retention)
  *   Maintenance      → /maintenance_config (reads/writes GET|PUT /api2/maintenance)
+ *   Integrations     → /integrations   (IntegrationsTab.jsx, /api2/integrations/github)
  *
  * Each tab shows the current settings and opens an inline edit modal on "Edit Settings".
  */
@@ -16,6 +17,7 @@ import {
   fetchRetention,  saveRetention,
   fetchMaintenance, saveMaintenance,
 } from '../../api/admin';
+import IntegrationsTab from './IntegrationsTab';
 
 const PRIMARY = '#571845';
 const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
@@ -631,6 +633,7 @@ export default function AdminPage() {
     { label: 'Cleanup Job',        path: '/admin' },
     { label: 'Package Retention',  path: '/retention' },
     { label: 'Maintenance',        path: '/maintenance_config' },
+    { label: 'Integrations',       path: '/integrations' },
   ];
 
   return (
@@ -657,6 +660,7 @@ export default function AdminPage() {
 
       {location.pathname.startsWith('/retention')         ? <RetentionTab />   :
        location.pathname.startsWith('/maintenance_config') ? <MaintenanceTab /> :
+       location.pathname.startsWith('/integrations')      ? <IntegrationsTab /> :
        <CleanupTab />}
     </div>
   );
