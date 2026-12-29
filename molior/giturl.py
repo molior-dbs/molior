@@ -38,3 +38,8 @@ def parse_git_url(url):
         if match and match.group("name"):
             return GitUrl(match.group("resource"), match.group("owner"), match.group("name"))
     raise GitUrlError("Invalid git URL '{}'".format(url))
+
+
+def url_without_login(url):
+    """The URL for a log: without the user and password (or token) of an http(s) URL. SSH URLs keep their user."""
+    return re.sub(r"^(https?://)[^/]*@", r"\1", url, flags=re.IGNORECASE)

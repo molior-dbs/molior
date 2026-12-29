@@ -35,6 +35,7 @@ import {
   recloneRepository,
   fetchAptSources,
 } from '../../api/projectversions';
+import { fetchGithubApp } from '../../api/admin';
 
 const PRIMARY  = '#571845';
 const TH       = { backgroundColor: PRIMARY, color: 'white' };
@@ -257,6 +258,13 @@ function RepoFormModal({ pv, repo, onClose }) {
   });
   useEffect(() => { searchUrl(); }, [qUrl, isEdit, pv]);
 
+  // where to give molior access to a private GitHub repository, if molior has a GitHub App
+  const [installUrl, setInstallUrl] = useState('');
+  useEffect(() => {
+    if (isEdit) return;
+    fetchGithubApp().then(app => setInstallUrl(app?.install_url ?? '')).catch(() => {});
+  }, [isEdit]);
+
   function toggleArch(arch) {
     setArchs(prev => prev.includes(arch) ? prev.filter(a => a !== arch) : [...prev, arch]);
   }
@@ -299,6 +307,13 @@ function RepoFormModal({ pv, repo, onClose }) {
                        onChange={e => setUrl(e.target.value)}
                        onBlur={() => touch('url')} />
                 {touched.url && urlError && <div className="invalid-feedback">{urlError}</div>}
+                {installUrl && (
+                  <div className="form-text">
+                    Private GitHub repository?{' '}
+                    <a href={installUrl} target="_blank" rel="noopener noreferrer">Give molior access on GitHub</a>{' '}
+                    first, then add its https:// URL.
+                  </div>
+                )}
                 {urlHints.length > 0 && (
                   <ul className="list-group mt-1" style={{ fontSize: 13 }}>
                     {urlHints.map(h => (

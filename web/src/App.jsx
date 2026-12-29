@@ -60,6 +60,7 @@ export default function App() {
             <Route path="/admin"                     element={<AdminPage />} />
             <Route path="/retention"                 element={<AdminPage />} />
             <Route path="/maintenance_config"        element={<AdminPage />} />
+            <Route path="/integrations"              element={<AdminPage />} />
           </Route>
 
           {/* Default redirect — same as Angular ** → /builds */}

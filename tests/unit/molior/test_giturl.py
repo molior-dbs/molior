@@ -2,7 +2,7 @@
 two marked cases where giturlparse was wrong."""
 import pytest
 
-from molior.giturl import parse_git_url, GitUrlError
+from molior.giturl import parse_git_url, url_without_login, GitUrlError
 
 
 @pytest.mark.parametrize("url,expected", [
@@ -38,6 +38,19 @@ def test_parse(url, expected):
 def test_invalid(url):
     with pytest.raises(GitUrlError):
         parse_git_url(url)
+
+
+@pytest.mark.parametrize("url,expected", [
+    ("https://github.com/acme/private.git", "https://github.com/acme/private.git"),
+    ("https://user:secret@example.com/owner/repo.git", "https://example.com/owner/repo.git"),
+    ("http://user:se@cret@example.com:8080/repo.git", "http://example.com:8080/repo.git"),
+    ("https://token@example.com/owner/repo.git", "https://example.com/owner/repo.git"),
+    ("git@github.com:acme/private.git", "git@github.com:acme/private.git"),
+    ("ssh://git@example.com:7999/proj/repo.git", "ssh://git@example.com:7999/proj/repo.git"),
+    ("", ""),
+])
+def test_url_without_login(url, expected):
+    assert url_without_login(url) == expected
 
 
 def test_error_is_a_value_error():
