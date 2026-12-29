@@ -11,7 +11,8 @@ import stat
 import subprocess
 import time
 
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs, urlparse
 
 import jwt
@@ -114,6 +115,16 @@ def test_app_is_stored_for_molior_only():
     assert stat.S_IMODE(os.stat(github_app.app_path()).st_mode) == 0o600
     github_app.delete_app()
     assert github_app.load_app() is None
+
+
+DAMAGED = ['{"id": 7, ', "[]", '{"id": 7}']
+
+
+@pytest.mark.parametrize("content", DAMAGED)
+def test_damaged_app_file(content):
+    github_app.app_path().write_text(content)
+    with pytest.raises(github_app.GithubAppError, match="github-app.json"):
+        github_app.load_app()
 
 
 # ---------------------------------------------------------------------------
@@ -263,6 +274,20 @@ def test_github_errors():
     run_with_github(test)
 
 
+def test_github_is_reached_through_the_proxy_of_the_environment(tmp_path):
+    (tmp_path / "netrc").write_text("default login someone password else\n")
+
+    async def test(github):
+        github_app.save_app(APP)
+        proxy = {"http_proxy": github_app.API_URL, "no_proxy": "", "NETRC": str(tmp_path / "netrc")}
+        with patch.dict(os.environ, proxy), patch.object(github_app, "API_URL", "http://api.github.invalid"):
+            # the fake GitHub is the proxy here. It checks the JWT: the login of .netrc must not replace it
+            assert await github_app.installation_token("https://github.com/acme/private.git") == TOKEN
+            with patch.dict(os.environ, {"no_proxy": "api.github.invalid"}), pytest.raises(github_app.GithubAppError):
+                await github_app.installation_token("https://github.com/acme/private.git")
+    run_with_github(test)
+
+
 # ---------------------------------------------------------------------------
 # The git commands
 # ---------------------------------------------------------------------------
@@ -339,10 +364,94 @@ def test_checkout_logs_the_url_of_the_clone_without_its_login(tmp_path):
     assert log == ["I: git checkout v1.0.0 from https://example.com/acme/private.git\n"]
 
 
-def test_git_stops_if_github_gives_no_token():
+def test_git_runs_without_token_after_an_error_of_github():
     env, log = _git_env(github_app.GithubAppError("GitHub: HTTP 500"))
-    assert env is None
-    assert log == "E: GitHub App: no access token (GitHub: HTTP 500)\n"
+    assert env == {**os.environ, "GIT_SSL_NO_VERIFY": ""}
+    assert log == "W: GitHub App: trying without an access token for acme/private (GitHub: HTTP 500)\n"
+
+
+@pytest.mark.parametrize("content", DAMAGED)
+def test_a_damaged_app_file_does_not_stop_git(content):
+    github_app.app_path().write_text(content)
+    log = []
+
+    async def buildlog(_, line):
+        log.append(line)
+
+    with patch.object(git, "buildlog", buildlog):
+        for url in ("git@github.com:acme/private.git", "https://example.com/acme/private.git"):
+            assert asyncio.run(git.git_env(url, 1)) == {**os.environ, "GIT_SSL_NO_VERIFY": ""}
+        assert log == []
+        assert asyncio.run(git.git_env("https://github.com/acme/public.git", 1)) is not None
+    assert len(log) == 1 and log[0].startswith("W: GitHub App: ") and "github-app.json" in log[0]
+
+
+def test_git_keeps_the_settings_of_the_environment(tmp_path):
+    with patch.dict(os.environ, {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "http.proxy",
+                                 "GIT_CONFIG_VALUE_0": "http://proxy.example.com"}):
+        env, _ = _git_env(TOKEN)
+    url = "https://github.com/acme/private.git"
+    subprocess.run(["git", "init", "-q", str(tmp_path / "repo")], check=True)
+    for setting, expected in (("http.proxy", "http://proxy.example.com"), ("http.sslVerify", "true")):
+        assert _git(tmp_path / "repo", env, "config", "--get-urlmatch", setting, url) == expected
+    assert _git(tmp_path / "repo", env, "config", "--get-urlmatch", "http.extraHeader", url).startswith("Authorization: ")
+
+
+def _git_commands(operation):
+    """Runs operation with a token and without real git. Returns {command: it has the token in its environment}."""
+    commands = {}
+    output = {"git config --get remote.origin.url": "https://github.com/acme/private.git",
+              "git symbolic-ref refs/remotes/origin/HEAD": "refs/remotes/origin/main"}
+
+    class FakeLaunchy:
+        def __init__(self, cmd, outh, errh, cwd=None, env=None):
+            commands[cmd] = any(key.startswith("GIT_CONFIG_KEY_") for key in env or {})
+            self.cmd, self.outh = cmd, outh
+
+        async def launch(self):
+            pass
+
+        async def wait(self):
+            if self.cmd in output:
+                await self.outh(output[self.cmd])
+            return 0
+
+    async def installation_token(_):
+        return TOKEN
+
+    async def buildlog(*_):
+        pass
+
+    with patch.object(github_app, "installation_token", installation_token), patch.object(git, "buildlog", buildlog), \
+            patch.object(git, "Launchy", FakeLaunchy):
+        asyncio.run(operation())
+    return commands
+
+
+def test_clone_uses_the_token(tmp_path):
+    repo = SimpleNamespace(url="https://github.com/acme/private.git", path=tmp_path, src_path=tmp_path / "src",
+                           set_busy=MagicMock(), set_ready=MagicMock(), set_error=MagicMock())
+    session = MagicMock()
+    session.return_value.__enter__.return_value.query.return_value.filter.return_value.first.return_value = repo
+    with patch.object(git, "Session", session):
+        commands = _git_commands(lambda: git.GitClone(1, 1))
+    assert [token for cmd, token in commands.items() if cmd.startswith("git clone ")] == [True]
+    assert not any(TOKEN in cmd for cmd in commands)
+    repo.set_ready.assert_called_once()
+
+
+def test_checkout_uses_the_token(tmp_path):
+    commands = _git_commands(lambda: git.GitCheckout(tmp_path, "v1.0.0", 1))
+    # also the checkouts: they download git lfs files
+    for start in ("git fetch ", "git checkout --force v1.0.0", "git submodule update ", "git lfs pull"):
+        assert [token for cmd, token in commands.items() if cmd.startswith(start)] == [True], start
+
+
+def test_latest_tag_uses_the_token(tmp_path):
+    commands = _git_commands(lambda: git.get_latest_tag(tmp_path, 1))
+    for cmd in ("git reset --hard", "git fetch -p", "git checkout origin/main",
+                "git fetch --tags --prune --prune-tags --force"):
+        assert commands[cmd], cmd
 
 
 def test_remote_url(tmp_path):

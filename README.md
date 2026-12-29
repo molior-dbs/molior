@@ -218,12 +218,14 @@ read-only access to the contents of the repositories it is installed on, and the
 - Choose a name on GitHub, GitHub returns to molior
 - Click Install on repositories and select the repositories
 
-The owners of other repositories add them to the App on their own, with the link in the form that adds a source repo. In an
-organization, GitHub lets the administrators of a repository do this, unless the organization restricts it to its owners.
-Then add the source repo with its https URL: https://github.com/owner/name.git
+The App can only be installed on repositories of the GitHub user or organization that owns it. In an organization, the
+administrators of other repositories add them to the App on their own, with the link in the form that adds a source repo,
+unless the organization restricts this to its owners. Then add the source repo with its https URL:
+https://github.com/owner/name.git
 
 If molior already has the repository with its SSH URL, adding the https URL keeps using the SSH one: change the URL on the
-Repos page instead (Edit). The build log shows the URL and whether an access token of the App is used.
+Repos page instead (Edit). The build log shows the URL and whether an access token of the App is used. If GitHub gives no
+token because of an error, the build log has a warning and molior tries without one: this works for public repositories.
 
 `molior.serverUrl` (Helm) has to be the URL of the web UI in the browser. GitHub does not have to reach it. Repositories
 with an SSH URL still use the SSH key. Private git submodules are not supported.

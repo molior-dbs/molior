@@ -22,22 +22,27 @@ from ..molior.queues import buildlog, buildlogdone
 async def git_env(url, build_id):
     """
     The environment of the git commands that access the remote url: with an access token of the GitHub App, if there is
-    one for it. None if GitHub gives no token because of an error. The build log says which of them it is (nothing if
-    there is no App, or for a URL it is not used for).
-    """
-    try:
-        config = await github_app.git_config(url)
-        repository = github_app.github_repository(url) if config or github_app.load_app() else None
-    except Exception as exc:
-        logger.exception(exc)
-        await buildlog(build_id, "E: GitHub App: no access token (%s)\n" % (str(exc) or type(exc).__name__))
-        return None
+    one for it. The build log says whether there is (nothing if there is no App, or for a URL it is not used for).
 
+    Without a token because of an error git runs as well: a public repository does not need one. For a private one git
+    fails, and the warning in the build log says why.
+    """
+    config = {}
+    repository = github_app.github_repository(url)
     if repository:
-        # no warning without access: a public repository does not need it
-        await buildlog(build_id, "I: GitHub App: %s %s\n" % (
-            "using an access token for" if config else "trying without an access token, the App has no access to",
-            "/".join(repository)))
+        name = "/".join(repository)
+        try:
+            config = await github_app.git_config(url)
+            if config:
+                await buildlog(build_id, "I: GitHub App: using an access token for %s\n" % name)
+            elif github_app.load_app():
+                # no warning: a public repository does not need the App
+                await buildlog(build_id,
+                               "I: GitHub App: trying without an access token, the App has no access to %s\n" % name)
+        except Exception as exc:
+            logger.exception(exc)
+            await buildlog(build_id, "W: GitHub App: trying without an access token for %s (%s)\n" % (
+                name, str(exc) or type(exc).__name__))
 
     env = os.environ.copy()
     if config:
@@ -123,8 +128,8 @@ async def GitClone(build_id, repo_id):
         shutil.rmtree(str(src_path))
 
     env = await git_env(url, build_id)
-    ok = env is not None and await run_git("git clone --config http.sslVerify=false {} {}".format(url, str(src_path)),
-                                           str(repo_path), build_id, env=env)
+    ok = await run_git("git clone --config http.sslVerify=false {} {}".format(url, str(src_path)), str(repo_path), build_id,
+                       env=env)
     if not ok:
         logger.error("error running git clone")
     else:
@@ -253,8 +258,6 @@ async def GitCheckout(repo_path, git_ref, build_id):
     url = await remote_url(repo_path)
     await buildlog(build_id, "I: git checkout {} from {}\n".format(git_ref, url_without_login(url)))
     env = await git_env(url, build_id)
-    if env is None:
-        return False
     # new and moved branches and tags, deleted ones removed
     if not await run_git("git fetch --prune origin +refs/heads/*:refs/remotes/origin/* +refs/tags/*:refs/tags/*",
                          repo_path, build_id, write_output_log=False, env=env):
@@ -288,7 +291,7 @@ async def get_latest_tag(repo_path, build_id):
     goes to the build log of build_id. No database session.
     """
     env = await git_env(await remote_url(repo_path), build_id)
-    if env is None or not await GitCleanLocal(repo_path, build_id, env):
+    if not await GitCleanLocal(repo_path, build_id, env):
         return None
 
     if not await run_git("git fetch --tags --prune --prune-tags --force", str(repo_path), build_id,

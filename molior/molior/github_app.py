@@ -9,7 +9,8 @@ For each clone or fetch of an https://github.com/ URL molior asks GitHub for an 
 read-only, valid for one hour. Git gets it through its environment. It is never part of the URL, the command or
 .git/config, because URLs and commands are written to the build log.
 
-Without an App, or for a repository the App is not installed on, git runs as before.
+Without an App, for a repository the App is not installed on, or if GitHub gives no token because of an error, git runs as
+before.
 
 The private key is stored in the working directory (/var/lib/molior/github-app.json, mode 0600), next to the SSH and GPG
 keys of molior. The API never returns it.
@@ -23,6 +24,7 @@ import time
 
 from pathlib import Path
 from urllib.parse import quote, urlparse
+from urllib.request import getproxies, proxy_bypass
 
 import aiohttp
 import jwt
@@ -52,12 +54,22 @@ class GithubAppError(Exception):
     """GitHub refused a request or the App is not usable. The message is shown to the user: no secrets."""
 
 
+def _proxy(url):
+    """
+    The proxy for url from the environment (HTTPS_PROXY, NO_PROXY), as git uses it, or None.
+
+    Not trust_env of aiohttp: that also reads ~/.netrc, and a login found there would replace the one of the App.
+    """
+    parsed = urlparse(url)
+    return None if proxy_bypass(parsed.hostname) else getproxies().get(parsed.scheme)
+
+
 async def _request(method, path, headers=None, body=None):
     """Calls the GitHub API. Returns the HTTP status and the JSON object of the answer ({} if there is none)."""
     timeout = aiohttp.ClientTimeout(total=API_TIMEOUT)
     try:
         async with aiohttp.ClientSession(timeout=timeout, headers={**API_HEADERS, **(headers or {})}) as session:
-            async with session.request(method, API_URL + path, json=body) as r:
+            async with session.request(method, API_URL + path, json=body, proxy=_proxy(API_URL)) as r:
                 try:
                     data = await r.json(content_type=None)
                 except ValueError:
@@ -77,11 +89,16 @@ def app_path():
 
 
 def load_app():
-    """The App (a dict with APP_FIELDS), None if there is none."""
+    """The App (a dict with APP_FIELDS), None if there is none. Raises GithubAppError if its file is damaged."""
     try:
-        return json.loads(app_path().read_text())
+        app = json.loads(app_path().read_text())
     except FileNotFoundError:
         return None
+    except (OSError, ValueError) as exc:
+        raise GithubAppError(f"{APP_FILE} is not readable ({type(exc).__name__})") from None
+    if not isinstance(app, dict) or not all(app.get(field) for field in APP_FIELDS):
+        raise GithubAppError(f"{APP_FILE} is incomplete")
+    return app
 
 
 def save_app(app):
@@ -194,9 +211,11 @@ async def installation_token(url):
     None if there is no App, if url is not a plain https://github.com/ URL, or if the App is not installed on the
     repository. Raises GithubAppError for every other answer of GitHub.
     """
-    app = load_app()
     repository = github_repository(url)
-    if not app or not repository:
+    if not repository:
+        return None
+    app = load_app()
+    if not app:
         return None
     owner, name = repository
     headers = {"Authorization": f"Bearer {app_jwt(app['client_id'], app['pem'])}"}
@@ -223,15 +242,18 @@ async def git_config(url):
 
     They have the effect of `git -c`: they win over .git/config and are not stored. For GitHub the certificate is always
     checked, also in clones that have http.sslVerify=false: git prefers the setting with the more specific URL.
+
+    They are numbered after the settings that the environment of molior already has.
     """
     token = await installation_token(url)
     if not token:
         return {}
     credentials = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+    count = int(os.environ.get("GIT_CONFIG_COUNT") or 0)
     return {
-        "GIT_CONFIG_COUNT": "2",
-        "GIT_CONFIG_KEY_0": f"http.{GITHUB_URL}/.extraHeader",
-        "GIT_CONFIG_VALUE_0": f"Authorization: Basic {credentials}",
-        "GIT_CONFIG_KEY_1": f"http.{GITHUB_URL}/.sslVerify",
-        "GIT_CONFIG_VALUE_1": "true",
+        "GIT_CONFIG_COUNT": str(count + 2),
+        f"GIT_CONFIG_KEY_{count}": f"http.{GITHUB_URL}/.extraHeader",
+        f"GIT_CONFIG_VALUE_{count}": f"Authorization: Basic {credentials}",
+        f"GIT_CONFIG_KEY_{count + 1}": f"http.{GITHUB_URL}/.sslVerify",
+        f"GIT_CONFIG_VALUE_{count + 1}": "true",
     }

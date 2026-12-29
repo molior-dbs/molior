@@ -29,7 +29,10 @@ def _app_info(app):
 
 @router.get("/integrations/github")
 def get_github_app(_: CurrentUser = Depends(authenticated)):
-    return _app_info(github_app.load_app())
+    try:
+        return _app_info(github_app.load_app())
+    except github_app.GithubAppError as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
 
 
 class RegisterBody(BaseModel):
