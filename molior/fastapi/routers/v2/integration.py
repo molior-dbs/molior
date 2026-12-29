@@ -32,7 +32,8 @@ def get_github_app(_: CurrentUser = Depends(authenticated)):
     try:
         return _app_info(github_app.load_app())
     except github_app.GithubAppError as exc:
-        raise HTTPException(status_code=500, detail=str(exc))
+        # not an HTTP error: the page offers to remove the App
+        return {"configured": False, "error": str(exc)}
 
 
 class RegisterBody(BaseModel):

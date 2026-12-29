@@ -61,7 +61,9 @@ def _proxy(url):
     Not trust_env of aiohttp: that also reads ~/.netrc, and a login found there would replace the one of the App.
     """
     parsed = urlparse(url)
-    return None if proxy_bypass(parsed.hostname) else getproxies().get(parsed.scheme)
+    proxy = None if proxy_bypass(parsed.hostname) else getproxies().get(parsed.scheme)
+    # git accepts host:port as well, aiohttp needs a URL
+    return f"http://{proxy}" if proxy and "://" not in proxy else proxy
 
 
 async def _request(method, path, headers=None, body=None):

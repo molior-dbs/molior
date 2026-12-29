@@ -209,6 +209,17 @@ def test_api():
     }
 
 
+def test_api_removes_a_damaged_app():
+    pytest.importorskip("fastapi")
+    from molior.fastapi.routers.v2 import integration
+
+    github_app.app_path().write_text("damaged")
+    info = integration.get_github_app(None)
+    assert info["configured"] is False and "github-app.json" in info["error"]
+    integration.delete_github_app(None)
+    assert integration.get_github_app(None) == {"configured": False}
+
+
 # ---------------------------------------------------------------------------
 # Access tokens
 # ---------------------------------------------------------------------------
@@ -283,6 +294,8 @@ def test_github_is_reached_through_the_proxy_of_the_environment(tmp_path):
         with patch.dict(os.environ, proxy), patch.object(github_app, "API_URL", "http://api.github.invalid"):
             # the fake GitHub is the proxy here. It checks the JWT: the login of .netrc must not replace it
             assert await github_app.installation_token("https://github.com/acme/private.git") == TOKEN
+            with patch.dict(os.environ, {"http_proxy": proxy["http_proxy"].removeprefix("http://")}):  # host:port
+                assert await github_app.installation_token("https://github.com/acme/private.git") == TOKEN
             with patch.dict(os.environ, {"no_proxy": "api.github.invalid"}), pytest.raises(github_app.GithubAppError):
                 await github_app.installation_token("https://github.com/acme/private.git")
     run_with_github(test)

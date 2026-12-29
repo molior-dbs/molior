@@ -77,12 +77,17 @@ export default function IntegrationsTab() {
       {removing && (
         <ConfirmModal
           title="Remove GitHub App"
-          body={`Remove '${app.name}' from molior? Private GitHub repositories can't be fetched any more. `
+          body={(app.error
+            ? 'Remove the GitHub App from molior? This deletes its stored private key, which can\'t be undone. '
+            : `Remove '${app.name}' from molior? Private GitHub repositories can't be fetched any more. `)
                 + 'The App itself stays on GitHub until you delete it there.'}
           onConfirm={deleteGithubApp}
           onClose={removed => {
             setRemoving(false);
-            if (removed) setApp({ configured: false });
+            if (removed) {
+              setError('');
+              setApp({ configured: false });
+            }
           }}
         />
       )}
@@ -91,7 +96,17 @@ export default function IntegrationsTab() {
       {error && <div className="alert alert-danger py-2" style={{ maxWidth: 600 }}>{error}</div>}
       {!app && !error && <div className="text-muted py-3">Loading…</div>}
 
-      {app && (
+      {app?.error && (
+        <>
+          <div className="alert alert-danger py-2" style={{ maxWidth: 600 }}>
+            Molior can't use its GitHub App: {app.error}. Repair the file on the server, or remove the App and create a
+            new one.
+          </div>
+          <button className="btn btn-outline-danger" onClick={() => setRemoving(true)}>Remove</button>
+        </>
+      )}
+
+      {app && !app.error && (
         <div className="card card-body py-3 px-4 mb-3" style={{ maxWidth: 600, fontSize: 14 }}>
           {app.configured ? (
             <>
@@ -125,7 +140,7 @@ export default function IntegrationsTab() {
         </div>
       )}
 
-      {app && (app.configured ? (
+      {app && !app.error && (app.configured ? (
         <div className="d-flex gap-2">
           <a className="btn btn-primary" href={app.install_url}>Install on repositories</a>
           <button className="btn btn-outline-danger" onClick={() => setRemoving(true)}>Remove</button>
