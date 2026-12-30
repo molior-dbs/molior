@@ -17,7 +17,7 @@ from ..molior.queues import buildlog, buildlogdone
 # database connection all that time. They write the build log by build id (buildlog, no database).
 
 
-async def run_git(cmd, cwd, build_id, write_output_log=True):
+async def run_git(cmd, cwd, build_id, write_output_log=True, ignore_failure=False):
     await buildlog(build_id, "$: %s\n" % cmd)
 
     async def outh(line):
@@ -32,7 +32,13 @@ async def run_git(cmd, cwd, build_id, write_output_log=True):
     process = Launchy(cmd, outh, errh, cwd=cwd, env=env)
     await process.launch()
     ret = await process.wait()
-    return ret == 0
+    return ret == 0 or ignore_failure
+
+
+async def clear_legacy_ssl_verify_disable(repo_path, build_id):
+    """Drop http.sslverify=false left in .git/config by older molior versions."""
+    await run_git("git config --unset http.sslverify", repo_path, build_id,
+                  write_output_log=False, ignore_failure=True)
 
 
 async def run_git_cmds(git_commands, repo_path, build_id, write_output_log=True):
@@ -72,14 +78,13 @@ async def GitClone(build_id, repo_id):
         logger.info("clone task: removing git repo %s", str(src_path))
         shutil.rmtree(str(src_path))
 
-    ok = await run_git("git clone --config http.sslVerify=false {} {}".format(url, str(src_path)), str(repo_path),
-                       build_id)
+    ok = await run_git("git clone {} {}".format(url, str(src_path)), str(repo_path), build_id)
     if not ok:
         logger.error("error running git clone")
     else:
         # --local: the lfs filter goes into the repo's .git/config. Without it every clone writes the global
         # ~/.gitconfig, and parallel clones fail on its lock ("could not lock config file").
-        ok = await run_git_cmds(["git config http.sslverify false", "git lfs install --local"], src_path, build_id)
+        ok = await run_git_cmds(["git lfs install --local"], src_path, build_id)
 
     with Session() as session:
         repo = session.query(SourceRepository).filter(SourceRepository.id == repo_id).first()
@@ -100,6 +105,7 @@ async def GitClone(build_id, repo_id):
 
 
 async def GitCleanLocal(repo_path, build_id):
+    await clear_legacy_ssl_verify_disable(repo_path, build_id)
     if not await run_git_cmds(["git reset --hard", "git clean -dffx", "git fetch -p"], repo_path, build_id,
                               write_output_log=False):
         return False
@@ -198,6 +204,7 @@ async def local_branches(repo_path):
 
 async def GitCheckout(repo_path, git_ref, build_id):
     """Checks out git_ref in the clone, the output goes to the build log of build_id. No database session."""
+    await clear_legacy_ssl_verify_disable(repo_path, build_id)
     # new and moved branches and tags, deleted ones removed
     if not await run_git("git fetch --prune origin +refs/heads/*:refs/remotes/origin/* +refs/tags/*:refs/tags/*",
                          repo_path, build_id, write_output_log=False):
