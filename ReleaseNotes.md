@@ -22,4 +22,5 @@
 - improved dev environment using docker-compose and life reload servers for molior, altpy and web
 - provide Admin page for configuration
 - fix API documentation
+- some API routes moved or were removed, see [API changes from 1.4 to 1.5](docs/API-changes-1.5.md)
 - bugfixes and small improvement, cleanup
