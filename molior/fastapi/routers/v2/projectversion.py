@@ -34,6 +34,7 @@ from ....model.projectversiondependency import ProjectVersionDependency
 from ....model.sourcerepository import SourceRepository
 from ....model.sourepprover import SouRepProVer
 from ....molior.configuration import Configuration
+from ....molior.core import TARGET_ARCH_ORDER
 from ....aptly.api import get_aptly_connection
 from ....molior.queues import buildlog, buildlogdone, buildlogtitle
 from ....molior.scheduler import scheduler
@@ -1296,8 +1297,17 @@ async def s3_endpoints(
 # ---------------------------------------------------------------------------
 
 
+def _upload_arch_for_all(architectures):
+    """The architecture an uploaded "all" package is recorded as: the first of TARGET_ARCH_ORDER that the
+    projectversion has, like get_target_arch. amd64 if the projectversion lists no architectures."""
+    for arch in TARGET_ARCH_ORDER:
+        if arch in architectures:
+            return arch
+    return "amd64"
+
+
 def _upload_arch_ok(arch, architectures):
-    """An uploaded file must be for an architecture of the projectversion, or for all (built as amd64).
+    """An uploaded file must be for an architecture of the projectversion, or for all.
     Without architectures in the projectversion nothing is checked."""
     return arch == "all" or not architectures or arch in architectures
 
@@ -1321,7 +1331,7 @@ async def _finalize_extbuild(build_id, projectversion_id, srcbuild_id, files, ar
 
     async def get_debbuild(arch, version, srcbuild_id, projectversion_id):
         if arch == "all":
-            arch = "amd64"
+            arch = _upload_arch_for_all(architectures)
         with _bg_session() as db:
             debbuild = db.query(Build).filter(
                 Build.version == version,
