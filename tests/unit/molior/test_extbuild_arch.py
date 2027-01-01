@@ -196,3 +196,10 @@ def test_without_architectures_nothing_is_checked(tmp_path):
     ok, logs, files, enqueue_aptly = run(tmp_path, names, [])
     assert ok is True
     assert [b.architecture for b in FakeBuild.created] == ["armhf"]
+
+
+def test_all_uses_an_architecture_of_the_projectversion(tmp_path):
+    names = ["hello_1.0_all.deb", "hello_1.0_all.changes", "hello_1.0_all.buildinfo"]
+    ok, logs, files, enqueue_aptly = run(tmp_path, names, ["arm64"])
+    assert ok is True
+    assert [b.architecture for b in FakeBuild.created] == ["arm64"]
