@@ -133,8 +133,10 @@ def get_builds(
     if buildstate:
         # the web UI sends a group of states as one comma-separated value
         buildstate = [s for value in buildstate for s in value.split(",")]
-        if set(buildstate).issubset(set(BUILD_STATES)):
-            builds = builds.filter(or_(*[Build.buildstate == s for s in buildstate]))
+        unknown = sorted(set(buildstate) - set(BUILD_STATES))
+        if unknown:
+            raise HTTPException(status_code=422, detail="Unknown buildstate: %s" % ", ".join(unknown))
+        builds = builds.filter(or_(*[Build.buildstate == s for s in buildstate]))
 
     if search or search_project or project:
         child_cte = builds.cte("childs")
