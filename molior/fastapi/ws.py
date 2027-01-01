@@ -150,6 +150,15 @@ class _BuildLogger:
             build = session.query(Build).filter(Build.id == self._build_id).first()
             return (not build) or (build.buildstate in _TERMINAL_STATES)
 
+    def _log_written(self) -> bool:
+        """True once the build log writer has written everything and ended.
+
+        The build state can be final while the writer still has queued lines
+        to write, so the stream must not stop on the build state alone.
+        """
+        from ..molior.queues import buildlogs
+        return self._build_id not in buildlogs
+
     async def run(self):
         from aiofile import AIOFile, Reader
         self._running = True
@@ -172,7 +181,16 @@ class _BuildLogger:
                         ticks += 1
                         if ticks % 100 == 0:
                             ticks = 0
-                            if self._is_done():
+                            if self._is_done() and self._log_written():
+                                # the writer may have written more after the last read
+                                async for chunk in reader:
+                                    msg = {
+                                        "subject": Subject.buildlog.value,
+                                        "event": Event.added.value,
+                                        "data": chunk.decode("utf-8", errors="ignore"),
+                                        "build_id": self._build_id,
+                                    }
+                                    await self._send(json.dumps(msg))
                                 self.stop()
                                 break
                         await asyncio.sleep(0.1)
